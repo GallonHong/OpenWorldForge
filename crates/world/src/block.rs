@@ -63,6 +63,8 @@ pub enum BlockStateError {
     InvalidId(String),
     /// A property key was empty.
     EmptyPropertyKey,
+    /// A strict property sequence contained the same key more than once.
+    DuplicatePropertyKey(String),
 }
 
 impl fmt::Display for BlockStateError {
@@ -70,6 +72,9 @@ impl fmt::Display for BlockStateError {
         match self {
             Self::InvalidId(id) => write!(f, "invalid namespaced block id: {id:?}"),
             Self::EmptyPropertyKey => f.write_str("block state property key must not be empty"),
+            Self::DuplicatePropertyKey(key) => {
+                write!(f, "duplicate block state property key: {key:?}")
+            }
         }
     }
 }
@@ -145,6 +150,57 @@ impl BlockState {
             id,
             properties: BTreeMap::new(),
         })
+    }
+
+    /// Creates a new block state from a validated ID and a strict property sequence.
+    ///
+    /// Rejects invalid IDs ([`BlockStateError::InvalidId`]), empty property keys
+    /// ([`BlockStateError::EmptyPropertyKey`]), and duplicate property keys
+    /// ([`BlockStateError::DuplicatePropertyKey`]). Unlike [`set_property`](Self::set_property),
+    /// duplicate keys are never silently overwritten.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use owf_world::block::{BlockState, BlockStateError, PropertyValue};
+    ///
+    /// let state = BlockState::with_properties(
+    ///     "minecraft:oak_stairs",
+    ///     [
+    ///         ("facing", PropertyValue::from("north")),
+    ///         ("waterlogged", PropertyValue::Bool(false)),
+    ///     ],
+    /// )?;
+    /// assert_eq!(state.property("facing"), Some(&PropertyValue::from("north")));
+    ///
+    /// let dup = BlockState::with_properties(
+    ///     "minecraft:oak_stairs",
+    ///     [("facing", "north"), ("facing", "south")],
+    /// );
+    /// assert_eq!(dup, Err(BlockStateError::DuplicatePropertyKey(String::from("facing"))));
+    /// # Ok::<(), BlockStateError>(())
+    /// ```
+    pub fn with_properties<I, K, V>(
+        id: impl Into<String>,
+        properties: I,
+    ) -> Result<Self, BlockStateError>
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<PropertyValue>,
+    {
+        let mut state = Self::new(id)?;
+        for (key, value) in properties {
+            let key = key.into();
+            if key.is_empty() {
+                return Err(BlockStateError::EmptyPropertyKey);
+            }
+            if state.properties.contains_key(&key) {
+                return Err(BlockStateError::DuplicatePropertyKey(key));
+            }
+            state.properties.insert(key, value.into());
+        }
+        Ok(state)
     }
 
     /// Returns the explicit `minecraft:air` block state.

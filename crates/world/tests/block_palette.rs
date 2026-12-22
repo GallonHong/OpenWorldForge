@@ -147,6 +147,79 @@ fn block_state_validates_namespaced_ids() {
 }
 
 #[test]
+fn block_state_with_properties_enforces_strict_validation() {
+    // Empty sequence is allowed.
+    let plain =
+        BlockState::with_properties("minecraft:stone_bricks", Vec::<(&str, &str)>::new()).unwrap();
+    assert_eq!(plain, BlockState::new("minecraft:stone_bricks").unwrap());
+
+    // Multi-type properties and order independence.
+    let props_a = [
+        ("waterlogged", PropertyValue::Bool(false)),
+        ("delay", PropertyValue::Int(2)),
+        ("facing", PropertyValue::from("east")),
+    ];
+    let props_b = [
+        ("facing", PropertyValue::from("east")),
+        ("waterlogged", PropertyValue::Bool(false)),
+        ("delay", PropertyValue::Int(2)),
+    ];
+    let state_a = BlockState::with_properties("owf:custom/node_v1", props_a).unwrap();
+    let state_b = BlockState::with_properties("owf:custom/node_v1", props_b).unwrap();
+    assert_eq!(state_a, state_b);
+    assert_eq!(hash_of(&state_a), hash_of(&state_b));
+    assert_eq!(state_a.to_string(), state_b.to_string());
+
+    // Duplicate property key rejected with both same and different values.
+    assert_eq!(
+        BlockState::with_properties(
+            "minecraft:oak_stairs",
+            [("facing", "north"), ("facing", "north")]
+        ),
+        Err(BlockStateError::DuplicatePropertyKey(String::from(
+            "facing"
+        )))
+    );
+    assert_eq!(
+        BlockState::with_properties(
+            "minecraft:oak_stairs",
+            [("facing", "north"), ("facing", "south")]
+        ),
+        Err(BlockStateError::DuplicatePropertyKey(String::from(
+            "facing"
+        )))
+    );
+
+    // Empty property key rejected.
+    assert_eq!(
+        BlockState::with_properties("minecraft:stone", [("", "value")]),
+        Err(BlockStateError::EmptyPropertyKey)
+    );
+
+    // Invalid IDs rejected (including whitespace).
+    for invalid in [
+        "stone",
+        ":stone",
+        "minecraft:",
+        "minecraft:stone\tbrick",
+        "minecraft: stone",
+    ] {
+        assert_eq!(
+            BlockState::with_properties(invalid, [("a", 1)]),
+            Err(BlockStateError::InvalidId(String::from(invalid)))
+        );
+    }
+
+    // set_property retains active replacement semantics.
+    let mut mutable = state_a;
+    assert_eq!(
+        mutable.set_property("delay", 4),
+        Ok(Some(PropertyValue::Int(2)))
+    );
+    assert_eq!(mutable.property("delay"), Some(&PropertyValue::Int(4)));
+}
+
+#[test]
 fn palette_deduplicates_block_states_and_keeps_property_types_distinct() {
     let mut palette = Palette::new();
 
@@ -267,5 +340,28 @@ fn paletted_page_replace_remove_compact_and_capacity_with_block_states() {
     assert_eq!(old.property("index"), Some(&PropertyValue::Int(255)));
     assert_eq!(page.get(255), Some(&replacement));
     assert_eq!(page.palette().len(), PAGE_VOLUME);
+    assert_eq!(page.active_state_count(), PAGE_VOLUME);
     assert_eq!(page.compact(), 0);
+}
+
+#[test]
+fn paletted_page_overwrites_single_slot_over_65536_times() {
+    let mut page = PalettedPage::new();
+    for i in 0..70_000u32 {
+        let state = BlockState::new("owf:cycle")
+            .unwrap()
+            .with_property("n", i as i32)
+            .unwrap();
+        let _ = page.insert(17, state).unwrap();
+    }
+    assert_eq!(page.len(), 1);
+    assert_eq!(page.active_state_count(), 1);
+    assert!(page.palette().len() <= PAGE_VOLUME);
+    assert_eq!(
+        page.try_get(17).unwrap().and_then(|s| s.property("n")),
+        Some(&PropertyValue::Int(69_999))
+    );
+    let before_compact = page.palette().len();
+    assert_eq!(page.compact(), before_compact - 1);
+    assert_eq!(page.palette().len(), 1);
 }
