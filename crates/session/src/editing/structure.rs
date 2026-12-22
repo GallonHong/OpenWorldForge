@@ -118,7 +118,10 @@ impl Editor {
 
             let primary_changed = self.current.grid.get(at) != self.base.grid.get(at);
             if primary_changed {
-                let target = if let Some(exact_rec) = desired_bedrock.get(&at) {
+                let target = if let Some(exact_rec) = desired_bedrock
+                    .get(&at)
+                    .filter(|rec| rec.to_world_block_state().as_ref() == Some(state))
+                {
                     CellTarget::BedrockRecord(exact_rec.clone())
                 } else {
                     match indices.get(state) {
@@ -148,10 +151,6 @@ impl Editor {
                                     BedrockPaletteEntry::new(state.id(), vec![], version)
                                         .map_err(diagnostic)?,
                                 )
-                            } else if let Ok(mapped) =
-                                bridge::java_to_bedrock(state, uniform_version)
-                            {
-                                CellTarget::BedrockRecord(mapped.entry)
                             } else {
                                 return Err(format!(
                                     "{at:?} 缺少可确认的基岩版记录 {}。请吸取原结构中的方块，或另存工程。",
@@ -388,5 +387,28 @@ mod tests {
         stage(&mut reopened, -1, 1, "minecraft:glass");
         reopened.run(reopened.token, Action::Commit).unwrap();
         assert_eq!(reopened.export_structure(reopened.token).unwrap().1, 3);
+    }
+    #[test]
+    fn unconfirmed_java_brush_edit_rejects_export_with_block_id() {
+        let (mut e, _) = Editor::open(fixture(false), 0, 10).unwrap();
+        let stroke = Stroke {
+            min: [0, 5, 7],
+            max: [0, 5, 7],
+            brush: Brush {
+                id: "minecraft:oak_stairs".into(),
+                properties: BTreeMap::from([
+                    ("facing".into(), Value::Text("north".into())),
+                    ("half".into(), Value::Text("bottom".into())),
+                    ("shape".into(), Value::Text("straight".into())),
+                ]),
+            },
+            filter: None,
+            pattern: Pattern::Fill,
+            empty_only: false,
+        };
+        e.run(e.token, Action::Preview { stroke }).unwrap();
+        e.run(e.token, Action::Commit).unwrap();
+        let err = e.export_structure(e.token).unwrap_err();
+        assert!(err.contains("minecraft:oak_stairs"), "unexpected: {err}");
     }
 }
