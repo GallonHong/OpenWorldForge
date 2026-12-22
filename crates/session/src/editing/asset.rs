@@ -411,6 +411,68 @@ fn decode_bedrock_asset(
     })
 }
 
+fn transform_bedrock_entry(
+    entry: &BedrockPaletteEntry,
+    rotation: owf_world::tools::RotationY,
+    mirror: owf_world::tools::Mirror,
+) -> Option<BedrockPaletteEntry> {
+    if rotation == owf_world::tools::RotationY::Deg0 && mirror == owf_world::tools::Mirror::None {
+        return Some(entry.clone());
+    }
+    let version = entry.version()?;
+    let states = entry.states()?.to_vec();
+    let mut out = Vec::with_capacity(states.len());
+    for (k, v) in states {
+        let next_v = match (k.as_str(), &v) {
+            ("facing_direction", NbtValue::Int(dir)) if (2..=5).contains(dir) => {
+                // Bedrock facing_direction: 2=north, 3=south, 4=west, 5=east
+                let mut d = *dir;
+                d = match (mirror, d) {
+                    (owf_world::tools::Mirror::X, 4) => 5,
+                    (owf_world::tools::Mirror::X, 5) => 4,
+                    (owf_world::tools::Mirror::Z, 2) => 3,
+                    (owf_world::tools::Mirror::Z, 3) => 2,
+                    _ => d,
+                };
+                let steps = match rotation {
+                    owf_world::tools::RotationY::Deg0 => 0,
+                    owf_world::tools::RotationY::Deg90 => 1,
+                    owf_world::tools::RotationY::Deg180 => 2,
+                    owf_world::tools::RotationY::Deg270 => 3,
+                };
+                for _ in 0..steps {
+                    d = match d {
+                        2 => 5,
+                        5 => 3,
+                        3 => 4,
+                        4 => 2,
+                        other => other,
+                    };
+                }
+                NbtValue::Int(d)
+            }
+            ("ground_sign_direction", NbtValue::Int(rot)) if (0..=15).contains(rot) => {
+                let mut r = *rot;
+                r = match mirror {
+                    owf_world::tools::Mirror::X => (16 - r) & 15,
+                    owf_world::tools::Mirror::Z => (8 - r) & 15,
+                    owf_world::tools::Mirror::None => r,
+                };
+                let delta = match rotation {
+                    owf_world::tools::RotationY::Deg0 => 0,
+                    owf_world::tools::RotationY::Deg90 => 4,
+                    owf_world::tools::RotationY::Deg180 => 8,
+                    owf_world::tools::RotationY::Deg270 => 12,
+                };
+                NbtValue::Int((r + delta) & 15)
+            }
+            _ => v,
+        };
+        out.push((k, next_v));
+    }
+    BedrockPaletteEntry::new(entry.name(), out, version).ok()
+}
+
 fn target_bedrock_version(source_bytes: &[u8]) -> Option<i32> {
     let s = BedrockStructure::from_bytes(source_bytes, StructureLimits::default()).ok()?;
     let mut versions = BTreeSet::new();
@@ -1240,13 +1302,7 @@ impl Editor {
                         } else {
                             stats.replaced += 1;
                         }
-                        let kept_entry = if rotation == owf_world::tools::RotationY::Deg0
-                            && mirror == owf_world::tools::Mirror::None
-                        {
-                            Some(cell.entry.clone())
-                        } else {
-                            None
-                        };
+                        let kept_entry = transform_bedrock_entry(&cell.entry, rotation, mirror);
                         primary_writes.push((dst, display_state, kept_entry));
                     } else {
                         stats.replaced += 1;
@@ -1341,18 +1397,68 @@ impl Editor {
                     {
                         Ok(st) => st,
                         Err(issue) => {
-                            if converted_entity.is_some() {
-                                stats.entity_unsupported += 1;
+                            // Disambiguate single chest shells using the verified block entity.
+                            let single_chest = if converted_entity.is_some()
+                                && matches!(
+                                    cell.entry.name(),
+                                    "minecraft:chest" | "minecraft:trapped_chest"
+                                )
+                                && !non_water
+                            {
+                                let facing = cell
+                                    .entry
+                                    .states()
+                                    .and_then(|s| s.iter().find(|(k, _)| k == "facing_direction"))
+                                    .and_then(|(_, v)| match v {
+                                        NbtValue::Int(2) => Some("north"),
+                                        NbtValue::Int(3) => Some("south"),
+                                        NbtValue::Int(4) => Some("west"),
+                                        NbtValue::Int(5) => Some("east"),
+                                        _ => None,
+                                    });
+                                facing.and_then(|f| {
+                                    let cand = BlockState::with_properties(
+                                        cell.entry.name(),
+                                        [
+                                            ("facing".to_owned(), PropertyValue::String(f.into())),
+                                            (
+                                                "type".to_owned(),
+                                                PropertyValue::String("single".into()),
+                                            ),
+                                            (
+                                                "waterlogged".to_owned(),
+                                                PropertyValue::String(
+                                                    if src_wet { "true" } else { "false" }.into(),
+                                                ),
+                                            ),
+                                        ],
+                                    )
+                                    .ok()?;
+                                    let back =
+                                        bridge::java_to_bedrock(&cand, cell.entry.version()).ok()?;
+                                    (back.entry.name() == cell.entry.name()
+                                        && back.waterlogged == src_wet)
+                                        .then_some(cand)
+                                })
+                            } else {
+                                None
+                            };
+                            if let Some(resolved) = single_chest {
+                                resolved
+                            } else {
+                                if converted_entity.is_some() {
+                                    stats.entity_unsupported += 1;
+                                }
+                                record_issue(
+                                    &mut stats.issues,
+                                    issue.reason().to_owned(),
+                                    cell.entry.name().to_owned(),
+                                    cell.offset,
+                                    dst,
+                                );
+                                stats.skipped += 1;
+                                continue;
                             }
-                            record_issue(
-                                &mut stats.issues,
-                                issue.reason().to_owned(),
-                                cell.entry.name().to_owned(),
-                                cell.offset,
-                                dst,
-                            );
-                            stats.skipped += 1;
-                            continue;
                         }
                     };
                     let Some(old_id) = tools::known(&self.current, dst) else {
@@ -2107,6 +2213,458 @@ mod tests {
                         asset_id: cmd_meta.id,
                         asset_version: cmd_meta.version,
                         target: [-14, 5, -1],
+                        anchor: [0, 0, 0],
+                        orientation: Default::default(),
+                        empty: false,
+                        allow_partial: true,
+                    },
+                },
+            )
+            .err()
+            .unwrap();
+        assert!(err.contains("安全拒绝"), "unexpected: {err}");
+    }
+
+    fn make_java_ows_with_entities(
+        format: &str,
+        data_version: i32,
+        size: [usize; 3],
+        offset: [i32; 3],
+        palette: serde_json::Value,
+        cells: &[u16],
+        entities: Vec<(usize, NbtRoot)>,
+    ) -> Vec<u8> {
+        let mut ent_indices = Vec::new();
+        let mut ent_data = serde_json::Map::new();
+        for (idx, root) in entities {
+            let raw = owf_formats::structure::write_be_root(&root).unwrap();
+            ent_indices.push(idx);
+            ent_data.insert(idx.to_string(), json!(entity::b64_encode(&raw)));
+        }
+        let header = serde_json::to_vec(&json!({
+            "format": format,
+            "data_version": data_version,
+            "size": size,
+            "offset": offset,
+            "palette": palette,
+            "entities": ent_indices,
+            "entity_data": ent_data,
+        }))
+        .unwrap();
+        let mut out = b"OWS1".to_vec();
+        out.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        out.extend_from_slice(&header);
+        for &c in cells {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+        match format {
+            "nbt" => out.extend_from_slice(b"OWJ1N\x1f\x8b\x08\x00"),
+            "litematic" => out.extend_from_slice(b"OWJ1L\x1f\x8b\x08\x00"),
+            _ => out.extend_from_slice(&[31, 139, 8, 0]),
+        }
+        out
+    }
+
+    #[test]
+    fn double_chest_pairing_rotations_mirrors_and_broken_pair_rejection() {
+        let ver = bridge::default_bedrock_version();
+        let air = BedrockPaletteEntry::new("minecraft:air", vec![], ver).unwrap();
+        let chest_b = BedrockPaletteEntry::new(
+            "minecraft:chest",
+            vec![(String::from("facing_direction"), NbtValue::Int(2))],
+            ver,
+        )
+        .unwrap();
+
+        let make_half = |x: i32, px: i32, lead: i8| {
+            NbtValue::Compound(vec![(
+                String::from("block_entity_data"),
+                NbtValue::Compound(vec![
+                    (String::from("id"), NbtValue::String(String::from("Chest"))),
+                    (String::from("x"), NbtValue::Int(x)),
+                    (String::from("y"), NbtValue::Int(0)),
+                    (String::from("z"), NbtValue::Int(0)),
+                    (String::from("pairx"), NbtValue::Int(px)),
+                    (String::from("pairz"), NbtValue::Int(0)),
+                    (String::from("pairlead"), NbtValue::Byte(lead)),
+                ]),
+            )])
+        };
+
+        // Valid 2x1x1 double chest pair.
+        let pair_bytes = build_bedrock_with_entities(
+            [2, 1, 1],
+            [0, 0, 0],
+            vec![air.clone(), chest_b.clone()],
+            vec![1, 1],
+            vec![
+                (String::from("0"), make_half(0, 1, 1)),
+                (String::from("1"), make_half(1, 0, 0)),
+            ],
+        );
+        let target_bytes =
+            build_bedrock_with_entities([6, 1, 6], [0, 0, 0], vec![air.clone()], vec![0; 36], vec![]);
+        let (mut e, _) = Editor::open(target_bytes, i32::MIN, i32::MAX).unwrap();
+        let meta = e
+            .import_asset(e.token, String::from("pair.mcstructure"), pair_bytes)
+            .unwrap();
+
+        // Mirror X flips pairlead and preserves mutual pairing.
+        let prev = e
+            .run(
+                e.token,
+                Action::Tool {
+                    tool: Tool::Place {
+                        asset_id: meta.id,
+                        asset_version: meta.version,
+                        target: [2, 0, 2],
+                        anchor: [0, 0, 0],
+                        orientation: serde_json::from_value(json!({"rotation": 0, "mirror": "x"}))
+                            .unwrap(),
+                        empty: false,
+                        allow_partial: false,
+                    },
+                },
+            )
+            .unwrap();
+        assert_eq!(prev.edit.unwrap().placement.unwrap().entity_migrated, 2);
+        e.run(e.token, Action::Commit).unwrap();
+        let (exported, _) = e.export_structure(e.token).unwrap();
+        let out = BedrockStructure::from_bytes(&exported, StructureLimits::default()).unwrap();
+        let h0 = out.block_entity_data([1, 0, 2]).unwrap().unwrap();
+        let h1 = out.block_entity_data([2, 0, 2]).unwrap().unwrap();
+        assert_eq!(entity::get_int(h0, "pairx"), Some(2));
+        assert_eq!(entity::get_int(h1, "pairx"), Some(1));
+        assert_eq!(entity::get_int(h0, "pairlead"), Some(1));
+        assert_eq!(entity::get_int(h1, "pairlead"), Some(0));
+
+        // 4x90° rotation identity check on Java double-chest partner math.
+        let mut st = BlockState::with_properties(
+            "minecraft:chest",
+            [
+                ("facing".to_owned(), PropertyValue::String("north".into())),
+                ("type".to_owned(), PropertyValue::String("left".into())),
+            ],
+        )
+        .unwrap();
+        for _ in 0..4 {
+            st = owf_world::tools::transform_block_state(
+                &st,
+                owf_world::tools::RotationY::Deg90,
+                owf_world::tools::Mirror::None,
+                [0, 0, 0],
+            )
+            .0;
+        }
+        assert_eq!(
+            entity::java_double_chest_partner(&st, [10, 5, 10]),
+            Some([11, 5, 10])
+        );
+
+        // Broken half-chest (partner missing) must reject the entire group.
+        let broken_bytes = build_bedrock_with_entities(
+            [1, 1, 1],
+            [0, 0, 0],
+            vec![chest_b],
+            vec![0],
+            vec![(String::from("0"), make_half(0, 1, 1))],
+        );
+        let bmeta = e
+            .import_asset(e.token, String::from("broken.mcstructure"), broken_bytes)
+            .unwrap();
+        assert!(
+            e.run(
+                e.token,
+                Action::Tool {
+                    tool: Tool::Place {
+                        asset_id: bmeta.id,
+                        asset_version: bmeta.version,
+                        target: [4, 0, 4],
+                        anchor: [0, 0, 0],
+                        orientation: Default::default(),
+                        empty: false,
+                        allow_partial: false,
+                    },
+                },
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn cross_platform_pure_sign_and_curated_chest_items_and_whole_chest_reject() {
+        // Build Java 1.20.1 OWS1 with a pure-text sign + chest with curated items.
+        let sign_root = NbtRoot {
+            name: String::new(),
+            entries: vec![
+                (
+                    String::from("Id"),
+                    NbtValue::String(String::from("minecraft:sign")),
+                ),
+                (String::from("Pos"), NbtValue::IntArray(vec![0, 0, 0])),
+                (
+                    String::from("Data"),
+                    NbtValue::Compound(vec![
+                        (String::from("is_waxed"), NbtValue::Byte(1)),
+                        (
+                            String::from("front_text"),
+                            NbtValue::Compound(vec![
+                                (
+                                    String::from("color"),
+                                    NbtValue::String(String::from("black")),
+                                ),
+                                (String::from("has_glowing_text"), NbtValue::Byte(0)),
+                                (
+                                    String::from("messages"),
+                                    NbtValue::List {
+                                        elem_type: 8,
+                                        items: vec![
+                                            NbtValue::String(String::from("{\"text\":\"你好\"}")),
+                                            NbtValue::String(String::from("{\"text\":\"世界\"}")),
+                                            NbtValue::String(String::from("{\"text\":\"\"}")),
+                                            NbtValue::String(String::from("{\"text\":\"\"}")),
+                                        ],
+                                    },
+                                ),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ],
+        };
+        let chest_root = NbtRoot {
+            name: String::new(),
+            entries: vec![
+                (
+                    String::from("Id"),
+                    NbtValue::String(String::from("minecraft:chest")),
+                ),
+                (String::from("Pos"), NbtValue::IntArray(vec![1, 0, 0])),
+                (
+                    String::from("Data"),
+                    NbtValue::Compound(vec![
+                        (
+                            String::from("CustomName"),
+                            NbtValue::String(String::from("{\"text\":\"补给箱\"}")),
+                        ),
+                        (
+                            String::from("Items"),
+                            NbtValue::List {
+                                elem_type: 10,
+                                items: vec![NbtValue::Compound(vec![
+                                    (String::from("Slot"), NbtValue::Byte(0)),
+                                    (
+                                        String::from("id"),
+                                        NbtValue::String(String::from("minecraft:diamond")),
+                                    ),
+                                    (String::from("Count"), NbtValue::Byte(5)),
+                                ])],
+                            },
+                        ),
+                    ]),
+                ),
+            ],
+        };
+        let j_ows = make_java_ows_with_entities(
+            "schem",
+            3465,
+            [2, 1, 1],
+            [0, 0, 0],
+            json!([
+                {"id": "minecraft:air"},
+                {"id": "minecraft:oak_sign", "properties": {"rotation": "0"}},
+                {"id": "minecraft:chest", "properties": {"facing": "north", "type": "single"}}
+            ]),
+            &[1, 2],
+            vec![(0, sign_root), (1, chest_root)],
+        );
+
+        let ver = bridge::default_bedrock_version();
+        let air = BedrockPaletteEntry::new("minecraft:air", vec![], ver).unwrap();
+        let target_b = build_bedrock_with_entities([4, 1, 1], [0, 0, 0], vec![air], vec![0; 4], vec![]);
+        let (mut e, _) = Editor::open(target_b, i32::MIN, i32::MAX).unwrap();
+        let meta = e
+            .import_asset(e.token, String::from("bridge.schem"), j_ows)
+            .unwrap();
+        let prev = e
+            .run(
+                e.token,
+                Action::Tool {
+                    tool: Tool::Place {
+                        asset_id: meta.id,
+                        asset_version: meta.version,
+                        target: [0, 0, 0],
+                        anchor: [0, 0, 0],
+                        orientation: Default::default(),
+                        empty: false,
+                        allow_partial: false,
+                    },
+                },
+            )
+            .unwrap();
+        assert_eq!(prev.edit.unwrap().placement.unwrap().entity_migrated, 2);
+        e.run(e.token, Action::Commit).unwrap();
+        let (exported, _) = e.export_structure(e.token).unwrap();
+
+        // Reverse round-trip: Bedrock -> Java verifies pure-text sign and curated chest items.
+        let (mut j_editor, _) = Editor::open(
+            make_java_ows_with_entities(
+                "schem",
+                3465,
+                [4, 1, 1],
+                [0, 0, 0],
+                json!([{"id": "minecraft:air"}]),
+                &[0, 0, 0, 0],
+                vec![],
+            ),
+            i32::MIN,
+            i32::MAX,
+        )
+        .unwrap();
+        let b_meta = j_editor
+            .import_asset(j_editor.token, String::from("back.mcstructure"), exported)
+            .unwrap();
+        let back_prev = j_editor
+            .run(
+                j_editor.token,
+                Action::Tool {
+                    tool: Tool::Place {
+                        asset_id: b_meta.id,
+                        asset_version: b_meta.version,
+                        target: [0, 0, 0],
+                        anchor: [0, 0, 0],
+                        orientation: Default::default(),
+                        empty: false,
+                        allow_partial: false,
+                    },
+                },
+            )
+            .unwrap();
+        let back_stats = back_prev.edit.unwrap().placement.unwrap();
+        assert_eq!(back_stats.entity_migrated, 2);
+        assert_eq!(back_stats.entity_previews[0].summary.sign_lines[0], "你好");
+        assert_eq!(back_stats.entity_previews[1].summary.items[0].id, "minecraft:diamond");
+        assert_eq!(back_stats.entity_previews[1].summary.items[0].count, 5);
+
+        // Whole-chest reject when one slot has an enchanted/unmapped item (never places empty chest!).
+        let bad_chest = NbtRoot {
+            name: String::new(),
+            entries: vec![
+                (
+                    String::from("Id"),
+                    NbtValue::String(String::from("minecraft:chest")),
+                ),
+                (String::from("Pos"), NbtValue::IntArray(vec![0, 0, 0])),
+                (
+                    String::from("Data"),
+                    NbtValue::Compound(vec![(
+                        String::from("Items"),
+                        NbtValue::List {
+                            elem_type: 10,
+                            items: vec![NbtValue::Compound(vec![
+                                (String::from("Slot"), NbtValue::Byte(7)),
+                                (
+                                    String::from("id"),
+                                    NbtValue::String(String::from("minecraft:diamond")),
+                                ),
+                                (String::from("Count"), NbtValue::Byte(1)),
+                                (
+                                    String::from("tag"),
+                                    NbtValue::Compound(vec![(
+                                        String::from("Enchantments"),
+                                        NbtValue::List {
+                                            elem_type: 10,
+                                            items: vec![],
+                                        },
+                                    )]),
+                                ),
+                            ])],
+                        },
+                    )]),
+                ),
+            ],
+        };
+        let bad_ows = make_java_ows_with_entities(
+            "schem",
+            3465,
+            [1, 1, 1],
+            [0, 0, 0],
+            json!([
+                {"id": "minecraft:air"},
+                {"id": "minecraft:chest", "properties": {"facing": "north", "type": "single"}}
+            ]),
+            &[1],
+            vec![(0, bad_chest)],
+        );
+        let bad_meta = e
+            .import_asset(e.token, String::from("bad_chest.schem"), bad_ows)
+            .unwrap();
+        assert!(
+            e.run(
+                e.token,
+                Action::Tool {
+                    tool: Tool::Place {
+                        asset_id: bad_meta.id,
+                        asset_version: bad_meta.version,
+                        target: [3, 0, 0],
+                        anchor: [0, 0, 0],
+                        orientation: Default::default(),
+                        empty: false,
+                        allow_partial: false,
+                    },
+                },
+            )
+            .is_err()
+        );
+        // Also verify clickEvent inside sign is hard-blocked even under allow_partial=true.
+        let click_sign = NbtRoot {
+            name: String::new(),
+            entries: vec![
+                (
+                    String::from("Id"),
+                    NbtValue::String(String::from("minecraft:sign")),
+                ),
+                (String::from("Pos"), NbtValue::IntArray(vec![0, 0, 0])),
+                (
+                    String::from("Data"),
+                    NbtValue::Compound(vec![(
+                        String::from("front_text"),
+                        NbtValue::Compound(vec![(
+                            String::from("messages"),
+                            NbtValue::List {
+                                elem_type: 8,
+                                items: vec![NbtValue::String(String::from(
+                                    "{\"text\":\"click\",\"clickEvent\":{\"action\":\"run_command\",\"value\":\"/say hi\"}}",
+                                ))],
+                            },
+                        )]),
+                    )]),
+                ),
+            ],
+        };
+        let click_ows = make_java_ows_with_entities(
+            "schem",
+            3465,
+            [1, 1, 1],
+            [0, 0, 0],
+            json!([
+                {"id": "minecraft:air"},
+                {"id": "minecraft:oak_sign", "properties": {"rotation": "0"}}
+            ]),
+            &[1],
+            vec![(0, click_sign)],
+        );
+        let click_meta = e
+            .import_asset(e.token, String::from("click.schem"), click_ows)
+            .unwrap();
+        let err = e
+            .run(
+                e.token,
+                Action::Tool {
+                    tool: Tool::Place {
+                        asset_id: click_meta.id,
+                        asset_version: click_meta.version,
+                        target: [3, 0, 0],
                         anchor: [0, 0, 0],
                         orientation: Default::default(),
                         empty: false,
