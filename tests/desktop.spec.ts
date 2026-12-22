@@ -473,3 +473,68 @@ test('selection tools preserve the clipboard, transform, array and flood as undo
     expect(errors).toEqual([]);
   });
 });
+test('export a separate verified mcstructure from a saved tool edit', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('structure'), async (page) => {
+    const btn = (name: string) => page.getByRole('button', { name, exact: true });
+    const open = page.locator('input[aria-label="选择世界文件"]');
+    const send = (buffer: Buffer) =>
+      open.setInputFiles({
+        name: 'sample.mcstructure',
+        buffer,
+        mimeType: 'application/octet-stream',
+      });
+    const canvas = page.locator('canvas');
+    const pathFromDialog = async () => {
+      const file = await page.locator('.saved-path').innerText();
+      await btn('关闭').click();
+      return file;
+    };
+    const original = structureFixture(18100737);
+    await send(original);
+    await expect(btn('导出结构')).toBeEnabled();
+    await canvas.click();
+    await page.getByLabel('编辑方式').selectOption('flood');
+    await page.getByLabel('编辑材质').selectOption({ label: '玻璃' });
+    await btn('预览').click();
+    await expect(btn('应用修改')).toBeVisible();
+    await expect(btn('导出结构')).toBeDisabled();
+    await btn('应用修改').click();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    await btn('另存工程').click();
+    const project = await pathFromDialog();
+    expect(project).toMatch(/OpenWorldForge[\\/]Projects[\\/]world-\d+\.owfedit$/);
+    const archive = await readFile(project);
+    expect(archive.subarray(8, 8 + original.length).equals(original)).toBe(true);
+    await btn('返回小屋').click();
+    await open.setInputFiles(project);
+    await expect(page.getByText('工作副本 · r1')).toBeVisible();
+    await btn('导出结构').click();
+    await expect(page.getByText(/已回读验证 · 1 格净修改/)).toBeVisible();
+    const file = await pathFromDialog();
+    expect(file).toMatch(/OpenWorldForge[\\/]Exports[\\/]structure-\d+\.mcstructure$/);
+    const output = await readFile(file);
+    expect(output[0]).toBe(10);
+    expect(output.includes(Buffer.from('minecraft:glass'))).toBe(true);
+    await btn('返回小屋').click();
+    await open.setInputFiles(file);
+    await expect(page.getByText('工作副本 · r0')).toBeVisible();
+    await canvas.click();
+    await expect(page.locator('.state-title')).toContainText('minecraft:glass');
+    await page.getByLabel('编辑材质').selectOption({ label: '橡木楼梯 · 北' });
+    await btn('预览').click();
+    await btn('应用修改').click();
+    await btn('导出结构').click();
+    await expect(page.getByRole('alert')).toContainText('minecraft:oak_stairs');
+    await btn('关闭').click();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    if ((await readFile(file)).equals(output)) await unlink(file);
+    if ((await readFile(project)).equals(archive)) await unlink(project);
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await btn('返回小屋').click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+  });
+});

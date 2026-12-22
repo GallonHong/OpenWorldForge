@@ -1,4 +1,5 @@
 //! Single-user working copy. Each mutation is validated and meshed before it replaces the live state.
+mod structure;
 #[cfg(test)]
 mod tool_tests;
 mod tools;
@@ -431,7 +432,11 @@ impl Editor {
             high,
             if rebuild_all { &[] } else { &self.cache },
             &effect.invalidate,
-            !rebuild_all,
+            !rebuild_all
+                || (world.source == "bedrock"
+                    && world.pages.is_empty()
+                    && world.max[1] >= low
+                    && world.min[1] <= high),
         )?;
         self.cache = result.pages.clone();
         if pending.is_some() {

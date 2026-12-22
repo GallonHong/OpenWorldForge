@@ -60,6 +60,8 @@ export type EditAction =
 export async function editWorld(token: number, action: EditAction) {
   return parsePreview(await invoke('voxel_edit', { token, action }));
 }
+export const exportStructure = (token: number) =>
+  invoke<[string, number]>('export_structure', { token });
 export const saveCopy = (token: number) => invoke<string>('save_copy', { token });
 export type VoxelPreview = {
   edit?: EditStatus;
@@ -190,7 +192,7 @@ export function parsePreview(raw: unknown): VoxelPreview {
     (!v.pages.length && !v.edit) ||
     v.pages.length > 640 ||
     !Array.isArray(v.palette) ||
-    v.palette.length < 2 ||
+    v.palette.length < (v.edit && !v.pages.length ? 1 : 2) ||
     v.palette.length > 8192 ||
     !v.palette.every(
       (m) =>

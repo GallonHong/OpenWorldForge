@@ -58,6 +58,36 @@ async fn voxel_edit(
     .map_err(str::to_owned)
 }
 
+fn write_new(
+    dir: &std::path::Path,
+    stem: &str,
+    extension: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    std::fs::create_dir_all(dir).map_err(|_| "无法创建输出目录")?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "系统时间错误")?
+        .as_millis();
+    let path = dir.join(format!("{stem}-{stamp}.{extension}"));
+    let mut file = std::fs::File::create_new(&path).map_err(|_| "无法新建副本")?;
+    if file.write_all(bytes).and_then(|_| file.sync_all()).is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err("副本写入失败".into());
+    }
+    Ok(path.display().to_string())
+}
+fn output_dir(app: &tauri::AppHandle, subdir: &str) -> Result<std::path::PathBuf, String> {
+    Ok(app
+        .path()
+        .document_dir()
+        .map_err(|_| "无法定位文档目录")?
+        .join("OpenWorldForge")
+        .join(subdir))
+}
 #[tauri::command]
 async fn save_copy(
     app: tauri::AppHandle,
@@ -65,40 +95,34 @@ async fn save_copy(
     token: u64,
 ) -> Result<String, String> {
     let handle = workspace.inner().clone();
-    let dir = app
-        .path()
-        .document_dir()
-        .map_err(|_| "无法定位文档目录")?
-        .join("OpenWorldForge")
-        .join("Projects");
+    let dir = output_dir(&app, "Projects")?;
     tauri::async_runtime::spawn_blocking(move || {
-        use std::io::Write;
-        use std::time::{SystemTime, UNIX_EPOCH};
         let mut guard = handle.lock().map_err(|_| "工作区不可用")?;
         let editor = guard.as_mut().ok_or("请先打开方块场景")?;
-        let bytes = editor.export(token)?;
-        std::fs::create_dir_all(&dir).map_err(|_| "无法创建工程目录")?;
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| "系统时间错误")?
-            .as_millis();
-        let path = dir.join(format!("world-{stamp}.owfedit"));
-        let mut file = std::fs::File::create_new(&path).map_err(|_| "无法新建工程副本")?;
-        if file
-            .write_all(&bytes)
-            .and_then(|_| file.sync_all())
-            .is_err()
-        {
-            drop(file);
-            let _ = std::fs::remove_file(&path);
-            return Err("工程写入失败");
-        }
+        let path = write_new(&dir, "world", "owfedit", &editor.export(token)?)?;
         editor.mark_saved();
-        Ok(path.display().to_string())
+        Ok(path)
     })
     .await
     .map_err(|_| "保存任务中断")?
-    .map_err(str::to_owned)
+}
+#[tauri::command]
+async fn export_structure(
+    app: tauri::AppHandle,
+    workspace: tauri::State<'_, Workspace>,
+    token: u64,
+) -> Result<(String, usize), String> {
+    let handle = workspace.inner().clone();
+    let dir = output_dir(&app, "Exports")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = handle.lock().map_err(|_| "工作区不可用")?;
+        let editor = guard.as_ref().ok_or("请先打开基岩版结构")?;
+        let (bytes, changed) = editor.export_structure(token)?;
+        let path = write_new(&dir, "structure", "mcstructure", &bytes)?;
+        Ok((path, changed))
+    })
+    .await
+    .map_err(|_| "导出任务中断")?
 }
 
 fn main() {
@@ -109,6 +133,7 @@ fn main() {
             voxel_preview,
             voxel_edit,
             save_copy,
+            export_structure,
             resources::installed_versions,
             resources::read_vanilla
         ])

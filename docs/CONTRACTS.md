@@ -18,6 +18,14 @@
 
 `save_copy({token})` 独占新建本地工程，返回完整路径。文件依次由 ASCII 标记 OWE1、4 字节小端无符号源数据长度、原始输入字节（去除 9 字节请求头）、UTF-8 JSON 历史组成。历史含 steps、cursor、revision、protected。打开时重放游标前的操作，保留重做分支。详情见[编辑指南](EDITING.md)。
 
+## 选区工具和结构导出
+
+[工具请求样本](../contracts/tools.example.json)按顺序交给 `voxel_edit`，每步使用上次返回的 token。copy 读取 source 快照，更新令牌，不增加工程修订。tool 接收 paste、move、array 或 flood 并生成候选。原地旋转镜像使用零位移的 move。方向变换的顺序及步距定义见[操作手册](EDITING.md)。源和目标都使用世界坐标，包含端点。
+
+响应 edit 可附 clipboard（三轴尺寸）、destination（预览时目标最小角和最大角）、warning（保留未转换属性的提示）。工具提交以独立调色板 palette 和按页排序的 writes 保存，写入项为 [x,y,z,局部调色板编号]。历史仍支持旧的单笔 stroke。具体写入项由会话生成，不作为 IPC 动作接受。剪贴板不持久化。
+
+桌面命令 `export_structure({token})` 只接受当前已提交的基岩结构会话，返回 [新文件路径, 净修改格数]。导出从原始字节生成独立副本，不使用客户端网格或剖切图像。失败不新建最终文件，不变更工作副本、游标、令牌或工程保存状态。限制见[编辑指南](EDITING.md)与[编解码验收](qa/P1-STRUCT-01.md)。
+
 ## 空间和状态
 
 - 坐标使用整数三元组 `[x, y, z]`，单位为方块。X 向东，Y 向上，Z 向南。包围盒的 min 和 max 都计入选区。范围倒置时拒绝请求。

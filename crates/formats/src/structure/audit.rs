@@ -98,6 +98,20 @@ pub fn verify_patch_roundtrip(
         });
     }
 
+    // Preserve other named palettes as well as metadata within the default one.
+    fn other_palettes(input: &BedrockStructure) -> Vec<&(String, NbtValue)> {
+        match input.structure_field("palette") {
+            Some(NbtValue::Compound(fields)) => {
+                fields.iter().filter(|(k, _)| k != "default").collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+    if other_palettes(before) != other_palettes(&after) {
+        return Err(StructureError::VerificationFailed {
+            message: "non-default palette data changed".into(),
+        });
+    }
     // Compare original palette prefix without reordering.
     if after.palette().len() < before.palette().len() {
         return Err(StructureError::VerificationFailed {

@@ -24,11 +24,12 @@ function nbt(little: boolean) {
   return { int, str, tag, end, list };
 }
 
-export function structureFixture() {
+export function structureFixture(version?: number) {
   const { int, str, tag, end, list } = nbt(true);
   const block = Buffer.concat([
     tag(8, 'name', str('minecraft:oak_log')),
     tag(10, 'states', tag(8, 'axis', str('y')), end),
+    ...(version === undefined ? [] : [tag(3, 'version', int(version))]),
     end,
   ]);
   return tag(

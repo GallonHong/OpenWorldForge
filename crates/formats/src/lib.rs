@@ -1,4 +1,4 @@
-//! Read-only, bounded previews. No ambient filesystem access and no write path.
+//! Bounded world previews and an in-memory Bedrock structure codec.
 mod nbt;
 pub mod structure;
 use flate2::read::{GzDecoder, ZlibDecoder};
@@ -197,6 +197,7 @@ fn read_structure(
     if !(1..=2).contains(&layers.len()) {
         return Err("不支持的结构层数");
     }
+    let mut has_known_air = false;
     for (layer, tag) in layers.iter().enumerate() {
         let indices = tag.ints()?;
         if indices.len() != n {
@@ -217,6 +218,7 @@ fn read_structure(
             }
             if id == 0 {
                 if layer == 0 {
+                    has_known_air = true;
                     world.grid.insert(at, 0);
                 }
                 continue;
@@ -226,6 +228,13 @@ fn read_structure(
                 continue;
             }
             world.put(at, id)?;
+        }
+    }
+    if world.pages.is_empty() && has_known_air {
+        // Deleting the last block still leaves a meaningful, editable structure extent.
+        world.min = origin;
+        for i in 0..3 {
+            world.max[i] = origin[i].checked_add(size[i] - 1).ok_or("结构坐标溢出")?;
         }
     }
     Ok(world)

@@ -7,6 +7,7 @@ import {
   Undo2,
   Redo2,
   Save,
+  FileOutput,
   Pencil,
   Camera,
   Columns2,
@@ -38,6 +39,7 @@ import {
   fileInput,
   editWorld,
   saveCopy,
+  exportStructure,
   type EditAction,
   type Selection,
   loadPreview,
@@ -110,9 +112,16 @@ function App() {
   const editCommands = useRef<EditCommands>(null);
   const restoreSelection = useRef<{ box: Selection | null; hit: BlockHit | null } | null>(null);
   const [boxing, setBoxing] = useState(false);
+  const [exported, setExported] = useState<number>();
+  const [exporting, setExporting] = useState(false);
   const [saved, setSaved] = useState('');
   const edit = world?.data.edit;
-  const boxTarget = targetBox(block, range);
+  const blank =
+    world?.data.source === 'bedrock' && !world.data.pages.length
+      ? { min: world.data.min, max: world.data.min }
+      : null;
+  const boxTarget = targetBox(block, range ?? blank);
+  const [sessionKey, newSession] = useState(0);
   const pending = edit?.pending ?? 0;
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -241,12 +250,29 @@ function App() {
       setBusy(false);
     }
   }
+  async function saveStructure() {
+    if (!edit || !world || world.data.source !== 'bedrock' || busy || pending) return;
+    setBusy(true);
+    setExporting(true);
+    setLoadError('');
+    try {
+      const [path, count] = await exportStructure(edit.token);
+      setExported(count);
+      setSaved(path);
+    } catch (reason) {
+      setLoadError(String(reason));
+    } finally {
+      setBusy(false);
+      setExporting(false);
+    }
+  }
   async function save() {
     if (!edit || !world || busy || pending) return;
     setBusy(true);
     setLoadError('');
     try {
       const path = await saveCopy(edit.token);
+      setExported(undefined);
       setWorld({ ...world, data: { ...world.data, edit: { ...edit, dirty: false } } });
       setSaved(path);
     } catch (e) {
@@ -265,6 +291,7 @@ function App() {
   }
   function switchWorld(next?: LoadedWorld) {
     restoreSelection.current = null;
+    newSession((n) => n + 1);
     viewer.current?.loadWorld(next?.data ?? null);
     setWorld(next);
     setBlock(null);
@@ -643,6 +670,15 @@ function App() {
               disabled={busy || !!pending}
               onClick={() => void save()}
             />
+            {world?.data.source === 'bedrock' && (
+              <ToolButton
+                icon={FileOutput}
+                label="导出结构"
+                title="导出基岩版结构副本 (.mcstructure)"
+                disabled={busy || !!pending}
+                onClick={() => void saveStructure()}
+              />
+            )}
           </>
         )}
         <Separator />
@@ -736,9 +772,9 @@ function App() {
                 edit && (
                   <EditPanel
                     commands={editCommands}
-                    key={world.input.name + ':' + world.input.slot}
+                    key={sessionKey}
                     hit={block}
-                    box={range}
+                    box={range ?? blank}
                     data={world.data}
                     run={run}
                     change={setCorners}
@@ -770,7 +806,7 @@ function App() {
           />
           {busy && (
             <div className="notice" role="status">
-              正在读取方块并生成网格…
+              {exporting ? '正在核对原始结构并回读导出结果…' : '正在读取方块并生成网格…'}
             </div>
           )}
           {loadError && (
@@ -939,8 +975,18 @@ function App() {
         )}
       </footer>
       {saved && (
-        <Dialog title="工程副本已保存" onClose={() => setSaved('')}>
-          <p>用“打开世界”重新打开此文件，可继续撤销和重做。原始游戏文件保持不变。</p>
+        <Dialog
+          title={exported === undefined ? '工程副本已保存' : '基岩版结构已导出'}
+          onClose={() => setSaved('')}
+        >
+          {exported === undefined ? (
+            <p>用“打开世界”重新打开此文件，可继续撤销和重做。原始游戏文件保持不变。</p>
+          ) : (
+            <p>
+              已回读验证 · {exported.toLocaleString()}{' '}
+              格净修改。原结构保持不变。导出文件不包含撤销历史，保留历史请另存工程。
+            </p>
+          )}
           <code className="saved-path">{saved}</code>
         </Dialog>
       )}

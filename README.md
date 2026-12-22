@@ -2,9 +2,9 @@
 
 **面向 Minecraft 的离线优先世界编辑器。** 目标是在同一个工程中支持建筑编辑、地形雕刻、程序化生成和可选的 MCP 建筑工作台。
 
-OpenWorldForge is an early-stage desktop editor for Minecraft worlds. The current bootstrap displays a read-only 3D scene and verifies the Rust connection.
+OpenWorldForge is an early-stage desktop editor for Minecraft worlds. The desktop build edits local working copies and exports verified copies of imported Bedrock structures.
 
-> **P1-07 · 方块编辑。** 桌面版打开 Java 地形区域 `.mca`、基岩版 `.mcstructure` 或“场景 → 体素示例 · 石门遗址”。按 B 拖动框选，预览修改，按 Enter 应用，Ctrl + S 另存可重开的 `.owfedit` 工程。支持部分异形方块、透明材质、保护区和撤销重做。查看[编辑指南](docs/EDITING.md)、[资源包管理](docs/RESOURCE_PACKS.md)及[输入范围](docs/VOXEL_PREVIEW.md)。原始文件保持只读。游戏格式导出、完整基岩版存档与 MCP 工作台尚未接入。
+> **P1-08 · 选区工具与基岩结构导出。** 打开 Java 区域 `.mca`、基岩结构 `.mcstructure`、工程 `.owfedit` 或石门示例。按 B 框选，Ctrl + C 复制，点选目标后 Ctrl + V 预览。支持移动、旋转镜像、线性阵列和洪水填充。Ctrl + S 保存工程，基岩结构可单独导出经回读校验的副本。原文件保持只读。查看[操作与限制](docs/EDITING.md)、[资源包管理](docs/RESOURCE_PACKS.md)及[输入范围](docs/VOXEL_PREVIEW.md)。
 
 ## 启动
 
