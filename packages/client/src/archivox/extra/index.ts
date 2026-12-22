@@ -1,7 +1,7 @@
 import type { SchematicDocument } from '../index';
 import type { SceneBlock } from '../scene';
 import type { BlueprintExportOptions, BlueprintExportResult } from '../exchange-common';
-import { decodeJavaStructure } from './java-structure';
+import { decodeJavaStructure, encodeJavaStructure } from './java-structure';
 
 export type ExtraFormat = 'litematic' | 'nbt';
 
@@ -21,12 +21,13 @@ export async function decodeExtra(
 
 export async function encodeExtra(
   format: ExtraFormat,
-  _document: SchematicDocument,
-  _blocks: readonly SceneBlock[],
-  _options?: BlueprintExportOptions,
+  document: SchematicDocument,
+  blocks: readonly SceneBlock[],
+  options: BlueprintExportOptions = {},
 ): Promise<BlueprintExportResult> {
   switch (format) {
     case 'nbt':
+      return encodeJavaStructure(document, blocks, options);
     case 'litematic':
       throw new Error(`格式 ${format} 尚未接入。`);
     default:

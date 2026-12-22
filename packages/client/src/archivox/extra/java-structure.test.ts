@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { Float32, Int16, Int32, read, TAG, TAG_TYPE, write, type CompoundTag } from 'nbtify';
 import { describe, expect, it } from 'vitest';
-import { decodeExtra } from './index';
+import { createSchematic } from '../index';
+import { decodeExtra, encodeExtra } from './index';
 
 const listOf = <T>(type: number, values: T[]) => Object.assign(values, { [TAG_TYPE]: type });
 const ints = (...values: number[]) =>
@@ -176,5 +178,169 @@ describe('Java Structure .nbt decode (M2)', () => {
       null,
     );
     await expect(decodeExtra('nbt', validRaw.subarray(0, validRaw.length - 5))).rejects.toThrow();
+  });
+});
+
+describe('Java Structure .nbt encode and round-trip (M3)', () => {
+  it('round-trips states, local coordinates, typed block entities, and warns on offset/metadata loss', async () => {
+    const emptyIntList = listOf<Int32>(TAG.INT, []);
+    const document = {
+      ...createSchematic({ width: 6, height: 3, length: 4 }),
+      offset: [-9, 16, 42] as const,
+      original: { Schematic: { Biomes: {}, Entities: [{ Id: 'minecraft:armor_stand' }] } },
+    };
+    const panelEntity = await write(
+      {
+        Id: 'create:copycat',
+        Pos: new Int32Array([1, 1, 1]),
+        Data: {
+          Material: { Name: 'minecraft:spruce_log', Properties: { axis: 'z' } },
+          Short: new Int16(-103),
+          Float: new Float32(0.3),
+          LargeSeed: 9007199254740993n,
+          ByteArray: new Int8Array([-128, 0, 127]),
+          IntArray: new Int32Array([-2147483648, 12, 2147483647]),
+          LongArray: new BigInt64Array([-9007199254740993n, 9223372036854775807n]),
+          Empty: emptyIntList,
+          Label: '伪装板雪\0😀',
+        },
+      },
+      { endian: 'big', rootName: '' },
+    );
+    const blocks = [
+      {
+        x: 5,
+        y: 2,
+        z: 0,
+        state: 'create:copycat_panel[waterlogged=false,facing=east]',
+        entity: panelEntity,
+      },
+      { x: 4, y: 2, z: 0, state: 'create:copycat_panel[facing=east,waterlogged=false]' },
+    ];
+
+    const first = await encodeExtra('nbt', document, blocks);
+    expect(first.warnings.some((w) => w.includes('create'))).toBe(true);
+    expect(first.warnings.some((w) => w.includes('源偏移'))).toBe(true);
+    expect(first.warnings.some((w) => w.includes('1 个普通实体'))).toBe(true);
+    expect(first.warnings.some((w) => w.includes('群系'))).toBe(true);
+
+    const decoded = await decodeExtra('nbt', first.bytes);
+    expect(decoded.offset).toEqual([0, 0, 0]);
+    expect(decoded.size).toEqual(document.size);
+    expect(decoded.blocks.map((b) => [b.x, b.y, b.z, b.state])).toEqual([
+      [4, 2, 0, 'create:copycat_panel[facing=east,waterlogged=false]'],
+      [5, 2, 0, 'create:copycat_panel[facing=east,waterlogged=false]'],
+    ]);
+    const { data: ent } = await read(decoded.blocks[1]!.entity!, { endian: 'big', rootName: true });
+    expect([...((ent as CompoundTag).Pos as Int32Array)]).toEqual([5, 2, 0]);
+
+    // Encode -> decode -> encode -> decode stability.
+    const second = await encodeExtra('nbt', decoded, decoded.blocks);
+    const redecoded = await decodeExtra('nbt', second.bytes);
+    expect(redecoded.blocks).toEqual(decoded.blocks);
+    expect(redecoded.size).toEqual(decoded.size);
+    expect(redecoded.dataVersion).toBe(decoded.dataVersion);
+  });
+
+  it('handles sparse vs clearBeforePlace with structure_void, cave_air, and void_air', async () => {
+    const doc = createSchematic({ width: 6, height: 1, length: 1 });
+    const blocks = [
+      { x: 0, y: 0, z: 0, state: 'minecraft:air' },
+      { x: 2, y: 0, z: 0, state: 'minecraft:structure_void' },
+      { x: 3, y: 0, z: 0, state: 'minecraft:cave_air' },
+      { x: 4, y: 0, z: 0, state: 'minecraft:void_air' },
+      { x: 5, y: 0, z: 0, state: 'minecraft:stone' },
+    ];
+    const sparse = await encodeExtra('nbt', doc, blocks);
+    const sparseDoc = await decodeExtra('nbt', sparse.bytes);
+    expect(sparseDoc.blocks.map((b) => [b.x, b.state])).toEqual([
+      [3, 'minecraft:cave_air'],
+      [4, 'minecraft:void_air'],
+      [5, 'minecraft:stone'],
+    ]);
+    expect(sparse.warnings.some((w) => w.includes('1 个结构空位'))).toBe(true);
+
+    const cleared = await encodeExtra('nbt', doc, blocks, { clearBeforePlace: true });
+    expect(cleared.warnings.some((w) => w.includes('Create 创造模式'))).toBe(true);
+    const { data } = await read(cleared.bytes, {
+      endian: 'big',
+      compression: 'gzip',
+      rootName: '',
+    });
+    const tag = data as CompoundTag;
+    const palette = tag.palette as CompoundTag[];
+    const written = (tag.blocks as CompoundTag[]).map((entry) => [
+      ((entry.pos as Int32[])[0] as Int32).valueOf(),
+      palette[(entry.state as Int32).valueOf()]!.Name,
+    ]);
+    expect(written).toEqual([
+      [0, 'minecraft:air'],
+      [1, 'minecraft:air'],
+      [3, 'minecraft:cave_air'],
+      [4, 'minecraft:void_air'],
+      [5, 'minecraft:stone'],
+    ]);
+
+    const empty = await encodeExtra('nbt', doc, []);
+    expect(empty.warnings.some((w) => w.includes('没有可放置的方块'))).toBe(true);
+  });
+
+  it('preserves DataVersion, warns on >48 size and >256KB upload, and enforces entity budgets', async () => {
+    const size = { width: 60, height: 3, length: 2 };
+    const blocks = [{ x: 59, y: 2, z: 1, state: 'minecraft:pale_oak_planks' }];
+
+    const newer = await encodeExtra('nbt', createSchematic(size, 4189), blocks);
+    expect(newer.warnings.some((w) => w.includes('48 格'))).toBe(true);
+    expect(newer.warnings.some((w) => w.includes('4189'))).toBe(true);
+    expect((await decodeExtra('nbt', newer.bytes)).dataVersion).toBe(4189);
+
+    const older = await encodeExtra('nbt', createSchematic(size, 3105), blocks);
+    expect(older.warnings.some((w) => w.includes('3105'))).toBe(true);
+    expect((await decodeExtra('nbt', older.bytes)).dataVersion).toBe(3105);
+
+    const unknown = await encodeExtra('nbt', createSchematic(size, -1), blocks);
+    expect(unknown.warnings.some((w) => w.includes('版本未知'))).toBe(true);
+    expect((await decodeExtra('nbt', unknown.bytes)).dataVersion).toBe(3465);
+
+    await expect(
+      encodeExtra('nbt', createSchematic({ width: 2, height: 1, length: 1 }), [
+        { x: 0, y: 0, z: 0, state: 'minecraft:structure_void', entity: new Uint8Array() },
+      ]),
+    ).rejects.toThrow(/不能包含方块实体/);
+
+    await expect(
+      encodeExtra('nbt', createSchematic({ width: 56, height: 56, length: 56 }), [], {
+        clearBeforePlace: true,
+      }),
+    ).rejects.toThrow(/NBT 条目/);
+
+    const payload = createHash('shake256', { outputLength: 260_000 })
+      .update('owf-create-upload')
+      .digest();
+    const bigEntity = await write(
+      { Id: 'create:copycat', Pos: new Int32Array([1, 1, 1]), Data: { payload } },
+      { endian: 'big', rootName: '' },
+    );
+    const large = await encodeExtra('nbt', createSchematic(size), [
+      { x: 1, y: 1, z: 1, state: 'create:copycat_panel', entity: bigEntity },
+    ]);
+    expect(large.bytes.byteLength).toBeGreaterThan(256_000);
+    expect(large.warnings.some((w) => w.includes('256 KB'))).toBe(true);
+
+    const hugeEntity = await write(
+      {
+        Id: 'test:block',
+        Pos: new Int32Array(3),
+        Data: { Payload: new Int8Array(17 * 1024 * 1024) },
+      },
+      { endian: 'big', compression: 'gzip', rootName: '' },
+    );
+    const hugeBlock = { x: 0, y: 0, z: 0, state: 'test:block', entity: hugeEntity };
+    await expect(
+      encodeExtra('nbt', createSchematic({ width: 2, height: 1, length: 1 }), [
+        hugeBlock,
+        { ...hugeBlock, x: 1 },
+      ]),
+    ).rejects.toThrow(/Uncompressed schematic NBT exceeds the 32 MiB/);
   });
 });
