@@ -33,6 +33,11 @@ export interface SchematicSize {
 }
 
 export interface SchematicDocument {
+  /** OWF: retain placement coverage separately from explicit air in sparse formats. */
+  readonly coverage?: Uint8Array;
+  readonly extraRoot?: CompoundTag;
+  readonly containerVersion?: number;
+  readonly exportBlocker?: string;
   readonly title?: string;
   readonly size: SchematicSize;
   readonly offset: readonly [number, number, number];

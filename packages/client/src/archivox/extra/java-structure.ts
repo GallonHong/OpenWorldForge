@@ -71,14 +71,14 @@ export async function decodeJavaStructure(bytes: Uint8Array): Promise<SchematicD
   const palette = nbtList(paletteTag, 'palette').map(paletteState);
   const clauses = nbtList(root.blocks, 'blocks');
   if (clauses.length > volume) throw new Error('结构的方块条数超过包围盒体积。');
-  const seen = new Set<number>();
+  const seen = new Uint8Array(volume);
   const blocks: SceneBlock[] = [];
   for (const item of clauses) {
     const block = nbtCompound(item, 'blocks entry');
     const position = nbtListVector(block.pos, 'pos');
     const index = blockIndex(position, size);
-    if (seen.has(index)) throw new Error(`结构文件中的方块位置重复 (${position.join(', ')})。`);
-    seen.add(index);
+    if (seen[index]) throw new Error(`结构文件中的方块位置重复 (${position.join(', ')})。`);
+    seen[index] = 1;
     const paletteIndex = nbtInt(block.state, 'state');
     const state = palette[paletteIndex];
     if (state === undefined) throw new Error(`结构模板引用不存在的调色板编号 ${paletteIndex}。`);
@@ -94,7 +94,18 @@ export async function decodeJavaStructure(bytes: Uint8Array): Promise<SchematicD
     warnings.push(`模板中缺省的 ${volume - clauses.length} 格在工作室显示为空。`);
   }
   customNamespaceWarning(blocks, warnings);
-  return { size, offset: [0, 0, 0], dataVersion, blocks, warnings };
+  // OWF keeps unknown cells distinct and patches the original container on same-format export.
+  return {
+    size,
+    offset: [0, 0, 0],
+    dataVersion,
+    blocks,
+    warnings,
+    extraRoot: root,
+    coverage: seen,
+    exportBlocker:
+      root.palettes !== undefined ? '多调色板模板仅支持原样导出，修改请另存工程。' : undefined,
+  };
 }
 
 /** Gzip Java StructureTemplate data for vanilla and Create. Positions are local to the template. */

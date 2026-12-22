@@ -221,6 +221,15 @@ export async function decodeLitematica(bytes: Uint8Array): Promise<SchematicDocu
     blocks: values,
     warnings,
     regions: regions.map(({ region }) => region),
+    // OWF retains source NBT so untouched region fields and entity lists survive edits.
+    extraRoot: root,
+    containerVersion: version,
+    coverage: visited,
+    exportBlocker: overlaps
+      ? '重叠区域存在多份原始数据，修改请另存工程。'
+      : ticks
+        ? '存在计划刻，修改请另存工程以免破坏关联。'
+        : undefined,
   };
 }
 

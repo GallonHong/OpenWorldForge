@@ -284,8 +284,16 @@ impl Editor {
             (input, History::default())
         };
         let base = if let Some(view) = blueprint {
-            if !source.starts_with(&[0x1f, 0x8b, 8]) || source.len() > owf_formats::LIMIT {
-                return Err("无效的 Sponge 蓝图源文件");
+            let valid = match view.source {
+                "nbt" => {
+                    source.starts_with(b"OWJ1N")
+                        && (source.get(5) == Some(&10) || source[5..].starts_with(&[31, 139, 8]))
+                }
+                "litematic" => source.starts_with(b"OWJ1L\x1f\x8b\x08"),
+                _ => source.starts_with(&[31, 139, 8]),
+            };
+            if !valid || source.len() > owf_formats::LIMIT {
+                return Err("无效的 Java 蓝图源文件");
             }
             view
         } else if source == [0] {
@@ -441,7 +449,7 @@ impl Editor {
             if rebuild_all { &[] } else { &self.cache },
             &effect.invalidate,
             !rebuild_all
-                || (matches!(world.source, "bedrock" | "schem")
+                || (matches!(world.source, "bedrock" | "schem" | "nbt" | "litematic")
                     && world.pages.is_empty()
                     && world.max[1] >= low
                     && world.min[1] <= high),

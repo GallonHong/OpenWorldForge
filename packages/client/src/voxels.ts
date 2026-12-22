@@ -67,7 +67,7 @@ export const saveCopy = (token: number) => invoke<string>('save_copy', { token }
 export type VoxelPreview = {
   edit?: EditStatus;
   version: 1;
-  source: 'demo' | 'java' | 'bedrock' | 'schem';
+  source: 'demo' | 'java' | 'bedrock' | 'schem' | 'litematic' | 'nbt';
   min: XYZ;
   max: XYZ;
   chunks: number;
@@ -121,7 +121,7 @@ export async function regionInput(region: Region, slot: number): Promise<VoxelIn
 }
 
 export async function fileInput(file: File): Promise<VoxelInput> {
-  if (/\.schem$/i.test(file.name)) {
+  if (/\.(schem|litematic|nbt)$/i.test(file.name)) {
     if (!file.size || file.size > limit) throw new Error('蓝图须在 16 MiB 以内');
     const { schematicInput } = await import('./blueprints');
     return schematicInput(file.name, new Uint8Array(await file.arrayBuffer()));
@@ -131,7 +131,10 @@ export async function fileInput(file: File): Promise<VoxelInput> {
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (new TextDecoder().decode(bytes.subarray(0, 4)) !== 'OWE1')
       throw new Error('无法识别工程副本');
-    if (bytes[8] === 31 && bytes[9] === 139)
+    if (
+      (bytes[8] === 31 && bytes[9] === 139) ||
+      new TextDecoder().decode(bytes.subarray(8, 12)) === 'OWJ1'
+    )
       return (await import('./blueprints')).schematicInput(file.name, bytes);
     return { name: file.name, bytes };
   }
@@ -142,7 +145,7 @@ export async function fileInput(file: File): Promise<VoxelInput> {
     return { name: file.name, bytes };
   }
   if (!/\.mca$/i.test(file.name) || file.size < 8192)
-    throw new Error('请选择 .mca、.mcstructure、.schem 或 .owfedit 文件');
+    throw new Error('请选择 .mca、.mcstructure、.schem、.nbt、.litematic 或 .owfedit 文件');
   const loc = new DataView(await file.slice(0, 4096).arrayBuffer());
   const slots = Array.from({ length: 1024 }, (_, i) => i).filter((i) => loc.getUint32(i * 4) !== 0);
   if (!slots.length) throw new Error('该区域没有区块');
@@ -198,7 +201,7 @@ export function parsePreview(raw: unknown): VoxelPreview {
   if (
     !v ||
     v.version !== 1 ||
-    !['demo', 'java', 'bedrock', 'schem'].includes(v.source) ||
+    !['demo', 'java', 'bedrock', 'schem', 'litematic', 'nbt'].includes(v.source) ||
     !xyz(v.min) ||
     !xyz(v.max) ||
     v.min.some((n, i) => v.max[i]! < n || v.max[i]! - n >= 512) ||

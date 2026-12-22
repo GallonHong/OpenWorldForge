@@ -1,3 +1,4 @@
+import { decodeExtra, encodeExtra } from '../packages/client/src/archivox/extra';
 import { chromium, expect, test, type Page } from '@playwright/test';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -623,3 +624,66 @@ test('use Archivox to open, edit, save, reopen and export a Sponge blueprint', a
     await expect(page.locator('.state-title')).toContainText('minecraft:oak_stairs');
   });
 });
+for (const format of ['nbt', 'litematic'] as const) {
+  test('desktop same-format edit and project replay for ' + format, async ({}, info) => {
+    test.skip(process.platform !== 'win32', 'Windows desktop only');
+    test.setTimeout(95000);
+    const state = 'minecraft:oak_log[axis=y]';
+    const source = await encodeExtra(
+      format,
+      createSchematic({ width: 3, height: 1, length: 1 }, 3465),
+      [0, 1, 2].map((x) => ({ x, y: 0, z: 0, state })),
+    );
+    await withDesktop(info.outputPath(format), async (page) => {
+      const picker = page.locator('input[aria-label="选择世界文件"]');
+      const b = (name: string) => page.getByRole('button', { name, exact: true });
+      const path = async () => {
+        const status = page.locator('.saved-path').or(page.getByRole('alert'));
+        await expect(status).toBeVisible();
+        if (await page.getByRole('alert').count()) throw new Error(await status.innerText());
+        const file = await status.innerText();
+        expect(file).toMatch(
+          /OpenWorldForge[\\/](Projects|Exports)[\\/](world|blueprint)-\d+\.(owfedit|litematic|nbt)$/,
+        );
+        await b('关闭').click();
+        return file;
+      };
+      await picker.setInputFiles({
+        name: 'three.' + format,
+        mimeType: 'application/octet-stream',
+        buffer: Buffer.from(source.bytes),
+      });
+      await expect(
+        page.getByText(format === 'nbt' ? 'Java · 结构模板' : 'Java · Litematica', { exact: true }),
+      ).toBeVisible();
+      await page.locator('canvas').click();
+      await page.getByLabel('编辑材质').selectOption({ label: '玻璃' });
+      await b('预览').click();
+      await b('应用修改').click();
+      await expect(page.getByText('未保存 · r1')).toBeVisible();
+      await b('另存工程').click();
+      const project = await path(),
+        data = await readFile(project);
+      expect(data.subarray(13, 13 + source.bytes.length).equals(source.bytes)).toBe(true);
+      await b('返回小屋').click();
+      await picker.setInputFiles(project);
+      await expect(page.getByText('工作副本 · r1')).toBeVisible();
+      if ((await readFile(project)).equals(data)) await unlink(project);
+      await b('导出蓝图').click();
+      const file = await path(),
+        out = await readFile(file);
+      expect(file.endsWith('.' + format)).toBe(true);
+      expect((await decodeExtra(format, new Uint8Array(out))).blocks.map((v) => v.state)).toEqual([
+        state,
+        'minecraft:glass',
+        state,
+      ]);
+      await b('返回小屋').click();
+      await picker.setInputFiles(file);
+      await expect(page.getByText('工作副本 · r0')).toBeVisible();
+      await page.locator('canvas').click();
+      await expect(page.locator('.state-title')).toContainText('minecraft:glass');
+      if ((await readFile(file)).equals(out)) await unlink(file);
+    });
+  });
+}

@@ -1,3 +1,4 @@
+import { decodeExtra, encodeExtra } from './archivox/extra';
 import sample from '../../../contracts/schematic-delta.example.json';
 import { expect, it } from 'vitest';
 import { createSchematic, decodeSchematic, encodeSchematic } from './archivox';
@@ -73,4 +74,40 @@ it('rejects void, entity, out-of-bounds and duplicate destinations', async () =>
   ] as Delta['writes'][]) {
     await expect(applySchematicDelta(raw, { ...delta, writes })).rejects.toThrow();
   }
+});
+it('preserves the difference between sparse Java template gaps and explicit air', async () => {
+  const doc = createSchematic({ width: 3, height: 1, length: 1 });
+  const raw = await encodeExtra('nbt', doc, [
+    { x: 0, y: 0, z: 0, state: 'minecraft:stone' },
+    { x: 2, y: 0, z: 0, state: 'minecraft:glass' },
+  ]);
+  const edit: Delta = { palette: [{ id: 'minecraft:air' }], writes: [[0, 0, 0, 0]] };
+  const result = await decodeExtra('nbt', await applySchematicDelta(raw.bytes, edit, 'nbt'));
+  expect(result.coverage).toEqual(new Uint8Array([1, 0, 1]));
+  expect(result.blocks).toEqual([{ x: 2, y: 0, z: 0, state: 'minecraft:glass' }]);
+  await expect(
+    applySchematicDelta(raw.bytes, { ...edit, writes: [[1, 0, 0, 0]] }, 'nbt'),
+  ).rejects.toThrow(/缺省/);
+});
+it('keeps signed Litematica regions and rejects writes between them', async () => {
+  const doc = {
+    ...createSchematic({ width: 5, height: 1, length: 1 }),
+    offset: [-4, 2, 0] as const,
+    regions: [
+      { name: 'west', position: [-3, 2, 0] as const, size: [-2, 1, 1] as const },
+      { name: 'east', position: [0, 2, 0] as const, size: [1, 1, 1] as const },
+    ],
+  };
+  const raw = await encodeExtra('litematic', doc, [{ x: 0, y: 0, z: 0, state: 'minecraft:stone' }]);
+  const edit: Delta = { palette: [{ id: 'minecraft:glass' }], writes: [[-3, 2, 0, 0]] };
+  const out = await decodeExtra(
+    'litematic',
+    await applySchematicDelta(raw.bytes, edit, 'litematic'),
+  );
+  expect(out.regions).toEqual((await decodeExtra('litematic', raw.bytes)).regions);
+  expect(out.coverage).toEqual(new Uint8Array([1, 1, 0, 0, 1]));
+  expect(out.blocks.map((b) => b.state)).toEqual(['minecraft:stone', 'minecraft:glass']);
+  await expect(
+    applySchematicDelta(raw.bytes, { ...edit, writes: [[-2, 2, 0, 0]] }, 'litematic'),
+  ).rejects.toThrow(/间隙/);
 });

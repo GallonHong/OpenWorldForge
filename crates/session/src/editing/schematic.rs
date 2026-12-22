@@ -1,10 +1,12 @@
 //! Archivox decodes Sponge in the client. Only this bounded, transient view crosses IPC.
-//! The project persists the original gzip bytes and Rust history, never a second mutable grid.
+//! The project persists the original blueprint bytes and Rust history, never a second mutable grid.
 use super::*;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Header {
+    #[serde(default)]
+    format: Option<String>,
     size: [usize; 3],
     offset: [i32; 3],
     palette: Vec<Brush>,
@@ -20,6 +22,7 @@ pub(super) fn unpack(input: Vec<u8>) -> Result<(Option<Volume>, Vec<u8>)> {
     }
     let (meta, rest) = input[8..].split_at_checked(len).ok_or("蓝图元数据不完整")?;
     let Header {
+        format,
         size,
         offset,
         palette,
@@ -39,7 +42,12 @@ pub(super) fn unpack(input: Vec<u8>) -> Result<(Option<Volume>, Vec<u8>)> {
     {
         return Err("蓝图数据超过限制");
     }
-    let mut world = Volume::new("schem");
+    let mut world = Volume::new(match format.as_deref().unwrap_or("schem") {
+        "schem" => "schem",
+        "nbt" => "nbt",
+        "litematic" => "litematic",
+        _ => return Err("蓝图格式无效"),
+    });
     for axis in 0..3 {
         world.min[axis] = offset[axis];
         world.max[axis] = offset[axis]
@@ -68,6 +76,9 @@ pub(super) fn unpack(input: Vec<u8>) -> Result<(Option<Volume>, Vec<u8>)> {
     };
     for (i, cell) in cells.as_chunks::<2>().0.iter().enumerate() {
         let index = u16::from_le_bytes(*cell) as usize;
+        if index == 65535 && world.source != "schem" {
+            continue;
+        }
         let &(id, skip) = ids.get(index).ok_or("蓝图引用了不存在的方块")?;
         if skip {
             continue;
@@ -95,11 +106,14 @@ pub struct SchematicDelta {
     writes: Vec<[i32; 4]>,
 }
 impl Editor {
-    pub fn check_schematic(&self, token: u64) -> Result<()> {
-        if token != self.token || self.pending.is_some() || self.base.source != "schem" {
+    pub fn check_schematic(&self, token: u64) -> Result<&'static str> {
+        if token != self.token
+            || self.pending.is_some()
+            || !matches!(self.base.source, "schem" | "nbt" | "litematic")
+        {
             return Err("请先应用或取消预览，并确认当前 Java 蓝图未切换");
         }
-        Ok(())
+        Ok(self.base.source)
     }
     pub fn schematic_delta(&self, token: u64) -> Result<SchematicDelta> {
         self.check_schematic(token)?;

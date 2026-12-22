@@ -26,7 +26,9 @@
 
 桌面命令 `export_structure({token})` 只接受当前已提交的基岩结构会话，返回 [新文件路径, 净修改格数]。导出从原始字节生成独立副本，不使用客户端网格或剖切图像。失败不新建最终文件，不变更工作副本、游标、令牌或工程保存状态。限制见[编辑指南](EDITING.md)与[编解码验收](qa/P1-STRUCT-01.md)。
 
-## Sponge 蓝图传输
+## Java 蓝图传输
+
+额外格式沿用 OWS1 帧，头部 format 和响应 source 为 schem、nbt 或 litematic。对 Java 模板缺省格及 Litematica 区域间隙，临时网格用 65535 表示不可写，显式空气仍用 0。后两种格式在 OWE1 的源数据区增加 ASCII 标记 OWJ1 和类型字节 N 或 L，再紧接原始文件，区分原始 Java NBT 与基岩结构、Sponge 和 Litematica 的 Gzip。此标记不写入游戏文件。原始 Java NBT 也可未压缩。输出扩展名由 Rust 会话确定，调用方不能指定路径。
 
 `source=schem` 对应 Java Sponge 蓝图。打开蓝图或带此源文件的 OWE1 时，客户端重新解析原始 Gzip 内容。只在 voxel_preview 的 9 字节请求头后加入临时 OWS1 帧，依次为 ASCII 标志、4 字节小端 JSON 长度、UTF-8 JSON（size、offset、palette、entities）、小端 u16 方块索引、原始 Gzip 或完整 OWE1。头部 JSON 最大 4 MiB，网格最多一百万格。零号为空气。entities 是带实体格子的线性序号。局部序为 x + width × (z + length × y)，世界坐标只加一次 offset。OWS1 不写入工程文件。
 

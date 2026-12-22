@@ -118,9 +118,7 @@ function App() {
   const [saved, setSaved] = useState('');
   const edit = world?.data.edit;
   const blank =
-    world &&
-    (world.data.source === 'bedrock' || world.data.source === 'schem') &&
-    !world.data.pages.length
+    world && (world.data.source === 'bedrock' || world.input.blueprint) && !world.data.pages.length
       ? { min: world.data.min, max: world.data.min }
       : null;
   const boxTarget = targetBox(block, range ?? blank);
@@ -595,7 +593,7 @@ function App() {
           ref={files}
           hidden
           disabled={busy || !desktop}
-          accept=".mca,.mcstructure,.schem,.owfedit"
+          accept=".mca,.mcstructure,.schem,.nbt,.litematic,.owfedit"
           aria-label="选择世界文件"
           onChange={(e) => {
             const file = e.currentTarget.files?.[0];
@@ -608,7 +606,7 @@ function App() {
           label={desktop ? '打开世界' : '体素示例'}
           title={
             desktop
-              ? '打开 Java 区域 (.mca)、蓝图 (.schem)、基岩版结构 (.mcstructure) 或工程副本 (.owfedit)'
+              ? '打开 Java 区域 (.mca)、蓝图 (.schem / .litematic / .nbt)、基岩版结构 (.mcstructure) 或工程副本 (.owfedit)'
               : '查看石门遗址 · 本地文件请用桌面版'
           }
           onClick={desktop ? () => files.current?.click() : demo}
@@ -686,7 +684,7 @@ function App() {
               <ToolButton
                 icon={FileOutput}
                 label="导出蓝图"
-                title="导出 Sponge 蓝图副本 (.schem)"
+                title={'导出蓝图副本 (.' + world.data.source + ')'}
                 disabled={busy || !!pending}
                 onClick={() => void saveStructure()}
               />

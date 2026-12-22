@@ -8,6 +8,8 @@ import './world.css';
 export type LoadedWorld = { input: VoxelInput; data: VoxelPreview; slice?: Slice };
 export const sourceNames = {
   schem: 'Java · Sponge 蓝图',
+  nbt: 'Java · 结构模板',
+  litematic: 'Java · Litematica',
   java: 'Java · 区域',
   bedrock: '基岩版 · 结构',
   demo: '体素示例',
@@ -67,12 +69,17 @@ export function WorldPanel({
         {input.blueprint && (
           <>
             <Property label="蓝图版本">
-              Sponge v{input.blueprint.version} · Java {input.blueprint.dataVersion}
+              {input.blueprint.format === 'schem'
+                ? 'Sponge v' + input.blueprint.version + ' · '
+                : input.blueprint.format === 'litematic'
+                  ? 'Litematica v' + input.blueprint.version + ' · '
+                  : ''}
+              Java {input.blueprint.dataVersion}
             </Property>
             {input.blueprint.entities > 0 && (
               <p className="world-note">已保护 {input.blueprint.entities} 个方块实体</p>
             )}
-            {input.blueprint.version !== 3 && (
+            {input.blueprint.format === 'schem' && input.blueprint.version !== 3 && (
               <p className="world-note">修改后将导出 Sponge v3 副本</p>
             )}
             {input.blueprint.warnings.map((warning, i) => (

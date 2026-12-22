@@ -160,7 +160,7 @@ async fn save_schematic(
     };
     if data.len() < 26
         || data.len() > 16 * 1024 * 1024 + 8
-        || !data[8..].starts_with(&[0x1f, 0x8b, 8])
+        || !(data[8..].starts_with(&[0x1f, 0x8b, 8]) || data[8] == 10)
     {
         return Err("蓝图数据无效或超过 16 MiB".into());
     }
@@ -170,8 +170,11 @@ async fn save_schematic(
     let dir = output_dir(&app, "Exports")?;
     tauri::async_runtime::spawn_blocking(move || {
         let guard = handle.lock().map_err(|_| "工作区不可用")?;
-        guard.as_ref().ok_or("没有蓝图")?.check_schematic(token)?;
-        write_new(&dir, "blueprint", "schem", &bytes)
+        let extension = guard.as_ref().ok_or("没有蓝图")?.check_schematic(token)?;
+        if extension != "nbt" && bytes[0] == 10 {
+            return Err("此蓝图须使用 Gzip 压缩".into());
+        }
+        write_new(&dir, "blueprint", extension, &bytes)
     })
     .await
     .map_err(|_| "蓝图写入中断")?

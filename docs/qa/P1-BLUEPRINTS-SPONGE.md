@@ -16,4 +16,8 @@
 4. 本机额外使用上游检出目录的 packages/schematic/test/fixtures 下 sponge-v1-reference.schem 和 worldedit-v2.schem。用桌面版尝试删除 [0,3,-2] 的箱子，均被拒绝。把 [-3,2,-4] 石头改玻璃后导出，由上游原始解码器重开，v3 尺寸均为 4×3×5，偏移 [-3,2,-4]，数据版本分别为 1631 和 3465。未改箱子数据、楼梯状态、群系与实体对照通过，原始夹具未纳入仓库。
 5. 旧版升级中 Byte Array 的内存视图可能由 Uint8Array 变为 Int8Array，列表可附 NBT 类型符号。初次直接比较 JavaScript 对象会失败，改用同类型序列化后的 NBT 字节比较。v2 样本另做完整解压字节对照，与相同修改的上游写出结果一致。
 
-Litematica 和 Java 结构 NBT 由[独立分支](../tasks/P1-BLUEPRINTS-01.md)负责，接口验证和实际桌面接入分开验收。
+## 多格式联调
+
+合入 [Gemini 的适配模块](P1-BLUEPRINTS-01.md)后，用同一入口处理 Java 模板与 Litematica。原始容器使用 extraRoot，避免把额外格式的根错误传给 Sponge 编码器。本机 Windows 通过两种格式的编辑、保存、重开、导出、回读测试。校验样本含稀疏模板、负向多区域与间隙。
+
+独立运行 `node packages/client/src/archivox/extra/bench-and-fuzz.mjs`，1,200 组通过。用 `node packages/client/src/archivox/extra/upstream-compare.mjs --upstream <上游目录>` 对照上游。标准 Java 1.20.1 和负向多区域样本完全匹配。三组差异来自未引入 Java 方块目录后的警告、缺版本时的处理和非法 Litematica 版本限制。桌面同格式保存保留原容器，低层转换器可接受的输入不代表桌面允许有损写出。没有运行游戏或模组客户端。
