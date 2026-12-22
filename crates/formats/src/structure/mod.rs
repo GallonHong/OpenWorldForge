@@ -7,10 +7,12 @@
 pub mod codec;
 pub mod error;
 pub mod nbt;
+pub mod view;
 
 pub use codec::BedrockStructure;
 pub use error::{StructureError, StructureLimits, StructureWarning, StructureWrapper};
 pub use nbt::{NbtRoot, NbtValue, read_le_root, write_le_root};
+pub use view::{CellLayers, CellValue, LayerTarget};
 
 /// Format version currently supported by this codec.
 pub const SUPPORTED_FORMAT_VERSION: i32 = 1;

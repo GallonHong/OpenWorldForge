@@ -3,8 +3,8 @@ use std::io::Write;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use owf_formats::structure::{
-    BedrockStructure, NbtRoot, NbtValue, StructureError, StructureLimits, StructureWrapper,
-    write_le_root,
+    BedrockStructure, CellValue, LayerTarget, NbtRoot, NbtValue, StructureError, StructureLimits,
+    StructureWrapper, write_le_root,
 };
 
 fn build_fixture(wrapper: StructureWrapper, compression_tag: i32, trailing_zlib: bool) -> Vec<u8> {
@@ -150,5 +150,162 @@ fn rejects_bad_compression_trailing_zlib_truncation_and_bomb_limit() {
             kind: "decompressed structure",
             ..
         })
+    ));
+}
+
+#[test]
+fn coordinate_view_validates_asymmetric_bounds_dual_layers_and_i32_overflow() {
+    let mut primary = vec![NbtValue::Int(0); 30];
+    let mut secondary = vec![NbtValue::Int(-1); 30];
+    primary[0] = NbtValue::Int(-1);
+    primary[29] = NbtValue::Int(1);
+    secondary[29] = NbtValue::Int(2);
+
+    let raw = write_le_root(&NbtRoot {
+        name: String::new(),
+        entries: vec![
+            (String::from("format_version"), NbtValue::Int(1)),
+            (
+                String::from("size"),
+                NbtValue::List {
+                    elem_type: 3,
+                    items: vec![NbtValue::Int(2), NbtValue::Int(3), NbtValue::Int(5)],
+                },
+            ),
+            (
+                String::from("structure_world_origin"),
+                NbtValue::List {
+                    elem_type: 3,
+                    items: vec![NbtValue::Int(-17), NbtValue::Int(-1), NbtValue::Int(15)],
+                },
+            ),
+            (
+                String::from("structure"),
+                NbtValue::Compound(vec![
+                    (
+                        String::from("block_indices"),
+                        NbtValue::List {
+                            elem_type: 9,
+                            items: vec![
+                                NbtValue::List {
+                                    elem_type: 3,
+                                    items: primary,
+                                },
+                                NbtValue::List {
+                                    elem_type: 3,
+                                    items: secondary,
+                                },
+                            ],
+                        },
+                    ),
+                    (
+                        String::from("palette"),
+                        NbtValue::Compound(vec![(
+                            String::from("default"),
+                            NbtValue::Compound(vec![(
+                                String::from("block_palette"),
+                                NbtValue::List {
+                                    elem_type: 10,
+                                    items: vec![
+                                        NbtValue::Compound(vec![(
+                                            String::from("name"),
+                                            NbtValue::String(String::from("minecraft:air")),
+                                        )]),
+                                        NbtValue::Compound(vec![(
+                                            String::from("name"),
+                                            NbtValue::String(String::from("minecraft:stone")),
+                                        )]),
+                                        NbtValue::Compound(vec![(
+                                            String::from("name"),
+                                            NbtValue::String(String::from("minecraft:water")),
+                                        )]),
+                                    ],
+                                },
+                            )]),
+                        )]),
+                    ),
+                ]),
+            ),
+        ],
+    })
+    .unwrap();
+
+    let s = BedrockStructure::from_bytes(&raw, StructureLimits::default()).unwrap();
+    assert_eq!(s.size(), [2, 3, 5]);
+    assert_eq!(s.origin(), [-17, -1, 15]);
+    assert_eq!(s.layer_count(), 2);
+    assert_eq!(s.volume(), 30);
+
+    // Every linear index round-trips through world_to_index / index_to_world.
+    for idx in 0..30 {
+        let world = s.index_to_world(idx).unwrap();
+        assert_eq!(s.world_to_index(world).unwrap(), idx);
+    }
+
+    assert_eq!(
+        s.get_layer([-17, -1, 15], LayerTarget::Primary).unwrap(),
+        CellValue::Unspecified
+    );
+    let corner = s.get_cell([-16, 1, 19]).unwrap();
+    assert_eq!(corner.primary, CellValue::Palette(1));
+    assert_eq!(corner.secondary, Some(CellValue::Palette(2)));
+    assert!(s.get_cell([-18, -1, 15]).is_err());
+
+    // Origin near i32::MAX overflows bounds calculation cleanly.
+    let overflow_raw = write_le_root(&NbtRoot {
+        name: String::new(),
+        entries: vec![
+            (String::from("format_version"), NbtValue::Int(1)),
+            (
+                String::from("size"),
+                NbtValue::List {
+                    elem_type: 3,
+                    items: vec![NbtValue::Int(2), NbtValue::Int(1), NbtValue::Int(1)],
+                },
+            ),
+            (
+                String::from("structure_world_origin"),
+                NbtValue::List {
+                    elem_type: 3,
+                    items: vec![NbtValue::Int(i32::MAX), NbtValue::Int(0), NbtValue::Int(0)],
+                },
+            ),
+            (
+                String::from("structure"),
+                NbtValue::Compound(vec![
+                    (
+                        String::from("block_indices"),
+                        NbtValue::List {
+                            elem_type: 9,
+                            items: vec![NbtValue::List {
+                                elem_type: 3,
+                                items: vec![NbtValue::Int(0), NbtValue::Int(0)],
+                            }],
+                        },
+                    ),
+                    (
+                        String::from("palette"),
+                        NbtValue::Compound(vec![(
+                            String::from("default"),
+                            NbtValue::Compound(vec![(
+                                String::from("block_palette"),
+                                NbtValue::List {
+                                    elem_type: 10,
+                                    items: vec![NbtValue::Compound(vec![(
+                                        String::from("name"),
+                                        NbtValue::String(String::from("minecraft:air")),
+                                    )])],
+                                },
+                            )]),
+                        )]),
+                    ),
+                ]),
+            ),
+        ],
+    })
+    .unwrap();
+    assert!(matches!(
+        BedrockStructure::from_bytes(&overflow_raw, StructureLimits::default()),
+        Err(StructureError::CoordinateOverflow { .. })
     ));
 }

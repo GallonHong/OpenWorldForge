@@ -12,7 +12,7 @@ use flate2::write::ZlibEncoder;
 
 use crate::structure::{
     NbtRoot, NbtValue, SUPPORTED_FORMAT_VERSION, StructureError, StructureLimits, StructureWrapper,
-    ZLIB_COMPRESSION_TAG, read_le_root, write_le_root,
+    ZLIB_COMPRESSION_TAG, read_le_root, view, write_le_root,
 };
 
 fn read_i32_field(root: &NbtRoot, name: &str) -> Result<i32, StructureError> {
@@ -77,6 +77,7 @@ pub struct BedrockStructure {
     pub(crate) outer_root: NbtRoot,
     pub(crate) inner_root_name: String,
     pub(crate) structure_entries: Vec<(String, NbtValue)>,
+    pub(crate) view: view::StructureView,
     pub(crate) dirty: bool,
 }
 
@@ -146,12 +147,24 @@ impl BedrockStructure {
             }
         };
 
+        let size_val =
+            outer_root
+                .field("size")
+                .ok_or_else(|| StructureError::InvalidStructure {
+                    path: String::from("size"),
+                    message: String::from("missing required size field"),
+                })?;
+        let origin_val = outer_root.field("structure_world_origin");
+        let parsed_view =
+            view::parse_structure_view(size_val, origin_val, &structure_entries, limits)?;
+
         Ok(Self {
             original_bytes: input.to_vec(),
             wrapper,
             outer_root,
             inner_root_name,
             structure_entries,
+            view: parsed_view,
             dirty: false,
         })
     }
