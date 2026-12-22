@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod resources;
 
 #[tauri::command]
 fn bootstrap() -> owf_session::Bootstrap {
@@ -31,7 +32,12 @@ async fn voxel_preview(
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![bootstrap, voxel_preview])
+        .invoke_handler(tauri::generate_handler![
+            bootstrap,
+            voxel_preview,
+            resources::installed_versions,
+            resources::read_vanilla
+        ])
         .run(tauri::generate_context!())
         .expect("OpenWorldForge desktop startup failed");
 }

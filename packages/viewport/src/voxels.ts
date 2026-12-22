@@ -1,6 +1,8 @@
 import * as T from 'three';
 import type { VoxelPreview, XYZ, Quad } from '@owf/client';
 import type { Display } from './index';
+import { buildTextures, faceUV, type Textures } from './textures';
+import type { PackSource } from '@owf/client';
 
 export type BlockHit = { at: XYZ; page: XYZ; local: XYZ; face: number; state: number };
 const tones: [RegExp, number][] = [
@@ -80,31 +82,54 @@ export function pageGeometry(quads: Quad[], colors: T.Color[]) {
   geo.setAttribute('normal', new T.BufferAttribute(normals, 3));
   geo.setAttribute('color', new T.BufferAttribute(tints, 3));
   geo.setAttribute('uv', new T.BufferAttribute(uv, 2));
+  geo.setAttribute('surface', new T.BufferAttribute(new Float32Array(pos.length).fill(-1), 3));
   geo.setIndex(new T.BufferAttribute(indices, 1));
   geo.computeBoundingBox();
   return geo;
 }
 
-export function buildVoxels(world: VoxelPreview) {
+export function buildVoxels(world: VoxelPreview, redraw: () => void) {
   const group = new T.Group();
   const lit = new T.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
   const flat = new T.MeshBasicMaterial({ vertexColors: true });
   const wire = new T.MeshBasicMaterial({ vertexColors: true, wireframe: true });
+  let textures: Textures | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const atlas = { value: null as T.DataArrayTexture | null };
+  const frame = { value: 0 };
+  function reset() {
+    clearInterval(timer);
+    textures?.pixels.dispose();
+    textures = undefined;
+    atlas.value = null;
+    frame.value = 0;
+  }
   // UV coordinates run in block units even on merged rectangles.
   for (const mat of [lit, flat])
     mat.onBeforeCompile = (shader) => {
+      shader.uniforms.owfAtlas = atlas;
+      shader.uniforms.owfFrame = frame;
       shader.vertexShader =
-        'varying vec2 cellUV;\n' +
+        'attribute vec3 surface; varying vec3 tileInfo; varying vec2 cellUV;\n' +
         shader.vertexShader.replace(
           '#include <begin_vertex>',
-          '#include <begin_vertex>\ncellUV=uv;',
+          '#include <begin_vertex>\ncellUV=uv;tileInfo=surface;',
         );
       shader.fragmentShader =
-        'varying vec2 cellUV;\n' +
+        'uniform highp sampler2DArray owfAtlas; uniform float owfFrame; varying vec3 tileInfo; varying vec2 cellUV;\n' +
         shader.fragmentShader.replace(
           '#include <color_fragment>',
           `
       #include <color_fragment>
+      if(tileInfo.x>=0.0){
+        float layer = floor(tileInfo.x+0.5)+mod(owfFrame, max(1.0,floor(tileInfo.y+0.5)));
+        vec4 texel=texture(owfAtlas,vec3(cellUV,layer));
+        if(texel.a<0.08) discard;
+        vec3 tint=tileInfo.z>2.5 ? vec3(0.07,0.29,0.88) :
+          tileInfo.z>1.5 ? vec3(0.18,0.46,0.075) :
+          tileInfo.z>0.5 ? vec3(0.32,0.62,0.13) : vec3(1.0);
+        diffuseColor.rgb=texel.rgb*tint;
+      }
       vec2 pix=max(fwidth(cellUV),vec2(0.00001));
       vec2 edge=abs(fract(cellUV-0.5)-0.5)/pix;
       float line=1.0-smoothstep(0.1,0.9,min(edge.x,edge.y));
@@ -136,6 +161,48 @@ export function buildVoxels(world: VoxelPreview) {
     group,
     box,
     cellBox,
+    async applyPacks(packs: readonly PackSource[], limit: number, signal: AbortSignal) {
+      const next = packs.length ? await buildTextures(world, packs, limit, signal) : undefined;
+      if (signal.aborted) {
+        next?.pixels.dispose();
+        return;
+      }
+      reset();
+      textures = next;
+      atlas.value = next?.pixels ?? null;
+      for (const [i, mesh] of meshes.entries()) {
+        const attr = mesh.geometry.getAttribute('surface');
+        const uv = mesh.geometry.getAttribute('uv');
+        world.pages[i]!.quads.forEach((q, j) => {
+          const surface = next?.report.surfaces.get(q[6] * 6 + q[3]);
+          const tint =
+            surface?.tint === 'water'
+              ? 3
+              : surface?.tint === 'foliage'
+                ? 2
+                : surface?.tint === 'grass'
+                  ? 1
+                  : 0;
+          for (let k = 0; k < 4; k++) {
+            const vertex = j * 4 + k;
+            attr.setXYZ(vertex, surface?.layer ?? -1, surface?.frames ?? 1, tint);
+            uv.setXY(
+              vertex,
+              ...faceUV(q[3], k === 1 || k === 2 ? q[4] : 0, k > 1 ? q[5] : 0, surface?.turns ?? 0),
+            );
+          }
+        });
+        attr.needsUpdate = uv.needsUpdate = true;
+      }
+      if (next?.animated)
+        timer = setInterval(() => {
+          if (document.hidden) return;
+          frame.value = (frame.value + 1) % 65536;
+          redraw();
+        }, 125);
+      redraw();
+      return next?.report;
+    },
     pick(ray: T.Raycaster) {
       const hit = ray.intersectObjects(meshes, false)[0];
       if (!hit || hit.faceIndex == null) return null;
@@ -148,6 +215,7 @@ export function buildVoxels(world: VoxelPreview) {
         mesh.material = mode === 'lit' ? lit : mode === 'wire' ? wire : flat;
     },
     dispose() {
+      reset();
       for (const mesh of meshes) mesh.geometry.dispose();
       lit.dispose();
       flat.dispose();

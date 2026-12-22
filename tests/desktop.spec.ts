@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
 import { structureFixture, regionFixture } from './voxel-inputs';
+import { textureArchive } from './material-inputs';
 
 // Select a fresh loopback port per launch. WebView2 does not consistently
 // publish DevToolsActivePort on hosted Windows runners.
@@ -178,6 +179,19 @@ test('Tauri IPC and dock restore', async ({}, testInfo) => {
     await page.getByLabel('切换视角').selectOption('top');
     await canvas.click();
     await expect(details).toContainText('0, 71, 0');
+    const packs = page.getByRole('button', { name: '资源包', exact: true });
+    await packs.click();
+    const importPack = page.getByLabel('选择资源包文件');
+    await expect(page.getByRole('button', { name: '导入资源包' })).toBeEnabled();
+    await importPack.setInputFiles({
+      name: 'test.mcpack',
+      mimeType: 'application/zip',
+      buffer: textureArchive('textures/blocks/stonebrick.png', 1),
+    });
+    await expect(page.locator('.texture-source')).toContainText('test.mcpack');
+    await page.getByRole('button', { name: '完成', exact: true }).click();
+    await expect(details).toContainText('0, 71, 0');
+    await expect(details.locator('img.block-swatch')).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath('voxel.png') });
     await page.getByRole('button', { name: '返回小屋' }).click();
     await expect(page.getByText('7 / 7 部件可见')).toBeVisible();

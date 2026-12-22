@@ -2,13 +2,14 @@ import { useState, type FormEvent } from 'react';
 import { Boxes, Box, Scan, Layers, Mountain, RotateCcw } from 'lucide-react';
 import { Panel, Property, Foldout, ToolButton } from '@owf/ui';
 import { chunkCoords, type VoxelInput, type VoxelPreview, type Slice } from '@owf/client';
-import { blockColor, type BlockHit } from '@owf/viewport';
+import { blockColor, type BlockHit, type TextureReport } from '@owf/viewport';
 import './world.css';
 
 export type LoadedWorld = { input: VoxelInput; data: VoxelPreview; slice?: Slice };
 export const sourceNames = { java: 'Java · 区域', bedrock: '基岩版 · 结构', demo: '体素示例' };
 const faces = ['−X 西', '+X 东', '−Y 下', '+Y 上', '−Z 北', '+Z 南'];
-export function swatch(id: string) {
+function swatch(id: string, thumbnail?: string) {
+  if (thumbnail) return <img className="block-swatch" alt="" src={thumbnail} />;
   return (
     <i
       className="block-swatch"
@@ -18,6 +19,7 @@ export function swatch(id: string) {
 }
 
 export function WorldPanel({
+  report,
   world,
   busy,
   chooseChunk,
@@ -25,6 +27,7 @@ export function WorldPanel({
   desktop,
 }: {
   world: LoadedWorld;
+  report?: TextureReport;
   busy: boolean;
   chooseChunk: (slot: number) => void;
   clip: (slice?: Slice) => void;
@@ -33,7 +36,10 @@ export function WorldPanel({
   const { input, data, slice } = world;
   const { region, slot } = input;
   const [rangeError, setRangeError] = useState(false);
-  const materials = data.palette.filter((m) => m.count > 0).sort((a, b) => b.count - a.count);
+  const materials = data.palette
+    .map((m, id) => ({ ...m, index: id }))
+    .filter((m) => m.count > 0)
+    .sort((a, b) => b.count - a.count);
   function apply(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
@@ -113,7 +119,12 @@ export function WorldPanel({
         <Foldout label={'方块状态 · ' + materials.length}>
           {materials.map((m, i) => (
             <div key={i} className="material-row" title={m.id + ' ' + JSON.stringify(m.properties)}>
-              {swatch(m.id)}
+              {swatch(
+                m.id,
+                [5, 0, 4, 1, 3, 2]
+                  .map((face) => report?.surfaces.get(m.index * 6 + face)?.thumbnail)
+                  .find(Boolean),
+              )}
               <span>{m.id.replace(/^minecraft:/, '')}</span>
               <small>{m.count.toLocaleString()}</small>
             </div>
@@ -124,6 +135,7 @@ export function WorldPanel({
   );
 }
 export function BlockPanel({
+  report,
   data,
   hit,
   focus,
@@ -131,8 +143,10 @@ export function BlockPanel({
   data: VoxelPreview;
   hit: BlockHit | null;
   focus: () => void;
+  report?: TextureReport;
 }) {
   const state = hit && data.palette[hit.state];
+  const texture = hit && report?.surfaces.get(hit.state * 6 + hit.face);
   return (
     <Panel
       icon={Box}
@@ -142,7 +156,7 @@ export function BlockPanel({
       {hit && state ? (
         <div className="block-panel">
           <div className="state-title">
-            {swatch(state.id)}
+            {swatch(state.id, texture?.thumbnail)}
             <b>{state.id}</b>
           </div>
           <Foldout label="方块定位">
@@ -157,6 +171,10 @@ export function BlockPanel({
             </Property>
             <Property label="命中面">{faces[hit.face]}</Property>
           </Foldout>
+          <div className="texture-source">
+            <small>命中面材质 · {texture?.sourceName ?? '示意色'}</small>
+            {texture && <code title={texture.path}>{texture.path.split('/').pop()}</code>}
+          </div>
           <Foldout label="状态属性">
             {Object.entries(state.properties).map(([key, value]) => (
               <div className="state-pair" key={key}>
@@ -178,7 +196,7 @@ export function BlockPanel({
         </div>
       )}
       <p className="world-note">
-        只读预览 · 按整格与示意色显示
+        只读预览 · 整格近似{report?.matched ? ' · 贴图已启用' : ' · 示意色'}
         {data.secondary > 0 ? ' · ' + data.secondary + ' 格附加层未叠绘' : ''}
       </p>
     </Panel>

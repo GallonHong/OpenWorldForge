@@ -1,4 +1,5 @@
 import { expect, test, type Locator } from '@playwright/test';
+import { textureArchive } from './material-inputs';
 
 test('preview opens, redraws the scene and resets the camera', async ({ page }, testInfo) => {
   const errors: string[] = [];
@@ -99,6 +100,78 @@ async function center(item: Locator) {
   const box = (await item.boundingBox())!;
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
+
+test('resource layers change the pixels while preserving the selected block', async ({
+  page,
+}, testInfo) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (e) => {
+    if (e.type() === 'error') errors.push(e.text());
+  });
+  await page.goto('/');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('体素示例').click();
+  await page.getByLabel('切换视角').selectOption('top');
+  const canvas = page.locator('canvas');
+  const details = page.getByRole('region', { name: '方块细节' });
+  await canvas.click();
+  await expect(details).toContainText('0, 71, 0');
+  // The SVG compass is a separate overlay. Only compare the projected blocks.
+  const { x, y } = await center(canvas);
+  const pixels = () =>
+    page.screenshot({ clip: { x: x - 150, y: y - 110, width: 300, height: 220 } });
+  const base = await pixels();
+  const open = async () => {
+    await button('资源包').click();
+  };
+  const close = async () => {
+    await button('完成').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  };
+  const upload = async (name: string, path: string, channel: number, broken = false) => {
+    await page.getByLabel('选择资源包文件').setInputFiles({
+      name,
+      buffer: textureArchive(path, channel, broken),
+      mimeType: 'application/zip',
+    });
+    await expect(button('停用 ' + name)).toBeVisible();
+    await expect(page.locator('.pack-report')).toBeVisible();
+  };
+  await open();
+  await upload('red.zip', 'assets/minecraft/textures/block/stone_bricks.png', 0);
+  await close();
+  await expect(details).toContainText('red.zip');
+  const red = await pixels();
+  expect(red.equals(base)).toBe(false);
+  await open();
+  await upload('green.mcpack', 'textures/blocks/stonebrick.png', 1);
+  await close();
+  await expect(details).toContainText('green.mcpack');
+  expect((await pixels()).equals(red)).toBe(false);
+  await open();
+  await button('上移 red.zip').click();
+  await expect(page.locator('.texture-source')).toContainText('red.zip');
+  await expect(page.locator('.pack-report')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('packs.png') });
+  await close();
+  await expect(details).toContainText('red.zip');
+  expect((await pixels()).equals(red)).toBe(true);
+  await open();
+  await button('停用 red.zip').click();
+  await upload('invalid.zip', 'assets/minecraft/textures/block/stone_bricks.png', 2, true);
+  await expect(page.getByText(/贴图读取失败/)).toBeVisible();
+  await close();
+  await expect(details).toContainText('green.mcpack');
+  await expect(details).toContainText('0, 71, 0');
+  await open();
+  await button('移除 green.mcpack').click();
+  await button('移除 invalid.zip').click();
+  await close();
+  await expect(details).toContainText('示意色');
+  expect((await pixels()).equals(base)).toBe(true);
+  expect(errors).toEqual([]);
+});
 
 test('voxel preview picks an individual block and returns to the original scene', async ({
   page,

@@ -66,6 +66,9 @@ importers:
       '@tauri-apps/api':
         specifier: ^2.10.0
         version: 2.13.0
+      '@zip.js/zip.js':
+        specifier: ^2.28.0
+        version: 2.28.0
     devDependencies:
       ajv:
         specifier: ^8.18.0
@@ -671,6 +674,10 @@ packages:
 
   '@webgpu/types@0.1.74':
     resolution: {integrity: sha512-lgiI4hbuLcI9unnm2cL/tvCaQU45dp0xcLWJh5uB/9MBGvIA4F8XIk7nSiBeg+K4xWGYwgZKn80LmERI5CxoTA==}
+
+  '@zip.js/zip.js@2.28.0':
+    resolution: {integrity: sha512-yqKlftN+fOTLFoxJSHQaJ5PuZSq24insaQQOStErUUHvmkeNnCdHQVYWppfch9HHCFIOjmim8E16O6uMuuqKkw==}
+    engines: {bun: '>=0.7.0', deno: '>=1.0.0', node: '>=18.0.0'}
 
   ajv@8.20.0:
     resolution: {integrity: sha512-Thbli+OlOj+iMPYFBVBfJ3OmCAnaSyNn4M1vz9T6Gka5Jt9ba/HIR56joy65tY6kx/FCF5VXNB819Y7/GUrBGA==}
@@ -1458,6 +1465,8 @@ snapshots:
       tinyrainbow: 3.2.1
 
   '@webgpu/types@0.1.74': {}
+
+  '@zip.js/zip.js@2.28.0': {}
 
   ajv@8.20.0:
     dependencies:

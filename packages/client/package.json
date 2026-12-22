@@ -5,7 +5,8 @@
   "type": "module",
   "exports": "./src/index.ts",
   "dependencies": {
-    "@tauri-apps/api": "^2.10.0"
+    "@tauri-apps/api": "^2.10.0",
+    "@zip.js/zip.js": "^2.28.0"
   },
   "devDependencies": {
     "ajv": "^8.18.0"

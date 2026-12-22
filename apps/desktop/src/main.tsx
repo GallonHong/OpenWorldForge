@@ -20,6 +20,7 @@ import {
   Mouse,
   MousePointer2,
   PanelRight,
+  PackageOpen,
   RotateCcw,
   SquareTerminal,
   Sun,
@@ -53,9 +54,10 @@ import { Compass, type CompassHandle } from './Compass';
 import { Outliner, Inspector } from './ScenePanels';
 import { BlockPanel, WorldPanel, type LoadedWorld } from './WorldPanels';
 import { Workspace, useWorkspace } from './Workspace';
+import { Resources, useResources } from './Resources';
 import './style.css';
 
-type DialogName = '操作指南' | '运行信息';
+type DialogName = '操作指南' | '运行信息' | '资源包管理';
 const modes = [
   ['select', '选择', MousePointer2, 'Q'],
   ['pan', '平移', Hand, 'P'],
@@ -111,6 +113,7 @@ function App() {
   const display: Display = wire ? 'wire' : lighting;
   const ready = !!connection && !error;
   const desktop = connection?.source === 'desktop';
+  const resources = useResources(world?.data, viewer, desktop);
   const canFocus =
     ready && (selected === 'scene' ? hidden.size < partIds.length : !hidden.has(selected));
   const showAll = () => hide(new Set());
@@ -356,6 +359,7 @@ function App() {
             items={[
               ...workspace.items.map((item) => ({ ...item, disabled: item.disabled || !ready })),
               { label: '运行信息', run: () => setDialog('运行信息') },
+              { label: '资源包管理', run: () => setDialog('资源包管理') },
             ]}
           />
           <CommandMenu
@@ -398,6 +402,13 @@ function App() {
               : '查看石门遗址 · 本地文件请用桌面版'
           }
           onClick={desktop ? () => files.current?.click() : demo}
+          disabled={!ready || busy}
+        />
+        <ToolButton
+          icon={PackageOpen}
+          label="资源包"
+          title="管理原版贴图与本地资源包"
+          onClick={() => setDialog('资源包管理')}
           disabled={!ready || busy}
         />
         <Separator />
@@ -474,6 +485,7 @@ function App() {
         outliner={
           world ? (
             <WorldPanel
+              report={resources.report}
               key={JSON.stringify([
                 world.input.name,
                 world.input.slot,
@@ -493,7 +505,12 @@ function App() {
         }
         inspector={
           world ? (
-            <BlockPanel hit={block} data={world.data} focus={() => focus('scene')} />
+            <BlockPanel
+              hit={block}
+              data={world.data}
+              focus={() => focus('scene')}
+              report={resources.report}
+            />
           ) : (
             inspection && <Inspector {...inspection} />
           )
@@ -631,6 +648,21 @@ function App() {
           </span>
         )}
         <div className="spacer" />
+        {world && (
+          <ToolButton
+            icon={PackageOpen}
+            label={
+              resources.busy
+                ? '加载材质…'
+                : resources.error
+                  ? '资源异常'
+                  : resources.summary
+                    ? '贴图 ' + resources.summary
+                    : '示意色'
+            }
+            onClick={() => setDialog('资源包管理')}
+          />
+        )}
         {workspace.unsaved && (
           <span className="layout-warning" role="alert">
             布局仅本次有效
@@ -655,30 +687,42 @@ function App() {
           </>
         )}
       </footer>
-      {dialog && (
-        <Dialog title={dialog} onClose={() => setDialog(undefined)}>
-          {dialog === '操作指南' ? (
-            shortcuts.map(([name, key]) => (
-              <div className="shortcut" key={name}>
-                {name}
-                <kbd>{key}</kbd>
-              </div>
-            ))
-          ) : (
-            <>
-              <strong>OpenWorldForge · 视口预览</strong>
-              <p>当前场景只用于查看，显隐和选择仅影响本次预览。</p>
-              {connection && (
-                <p>
-                  {connection.source === 'desktop' ? 'Tauri · Rust' : '浏览器 · 模拟数据'} v
-                  {connection.info.engineVersion} · 协议 v{connection.info.protocolVersion} · 页边长{' '}
-                  {connection.info.pageEdge} 格
-                </p>
-              )}
-              <p>{error ?? (ready ? 'WebGL 2 · 视口已就绪' : '正在启动…')}</p>
-            </>
-          )}
-        </Dialog>
+      {dialog === '资源包管理' ? (
+        <Resources
+          state={resources}
+          close={() => setDialog(undefined)}
+          hasWorld={!!world}
+          preview={() => {
+            setDialog(undefined);
+            demo();
+          }}
+        />
+      ) : (
+        dialog && (
+          <Dialog title={dialog} onClose={() => setDialog(undefined)}>
+            {dialog === '操作指南' ? (
+              shortcuts.map(([name, key]) => (
+                <div className="shortcut" key={name}>
+                  {name}
+                  <kbd>{key}</kbd>
+                </div>
+              ))
+            ) : (
+              <>
+                <strong>OpenWorldForge · 视口预览</strong>
+                <p>当前场景只用于查看，显隐和选择仅影响本次预览。</p>
+                {connection && (
+                  <p>
+                    {connection.source === 'desktop' ? 'Tauri · Rust' : '浏览器 · 模拟数据'} v
+                    {connection.info.engineVersion} · 协议 v{connection.info.protocolVersion} ·
+                    页边长 {connection.info.pageEdge} 格
+                  </p>
+                )}
+                <p>{error ?? (ready ? 'WebGL 2 · 视口已就绪' : '正在启动…')}</p>
+              </>
+            )}
+          </Dialog>
+        )
       )}
     </main>
   );

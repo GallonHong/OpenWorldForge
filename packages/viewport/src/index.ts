@@ -3,6 +3,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createStudy, type SceneId, type PartId } from './study';
 import { attachFlight } from './flight';
 import type { VoxelPreview } from '@owf/client';
+import type { PackSource } from '@owf/client';
+export type { TextureReport } from './textures';
 import { buildVoxels, type BlockHit } from './voxels';
 export { blockColor, type BlockHit } from './voxels';
 export { speeds } from './flight';
@@ -197,7 +199,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   return {
     details: model.details,
     loadWorld(world: VoxelPreview | null) {
-      const next = world ? buildVoxels(world) : undefined;
+      const next = world ? buildVoxels(world, render) : undefined;
       if (voxels) {
         scene.remove(voxels.group);
         voxels.dispose();
@@ -233,6 +235,10 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       setView('iso');
     },
     clearBlock: () => selectBlock(null),
+    applyPacks(packs: readonly PackSource[], signal: AbortSignal) {
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      return voxels?.applyPacks(packs, gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), signal);
+    },
     setView,
     setSpeed: flight.setSpeed,
     capture(): CameraPose {
