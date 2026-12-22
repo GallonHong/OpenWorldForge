@@ -8,12 +8,17 @@ pub mod codec;
 pub mod error;
 pub mod nbt;
 pub mod palette;
+pub mod patch;
 pub mod view;
 
 pub use codec::BedrockStructure;
 pub use error::{StructureError, StructureLimits, StructureWarning, StructureWrapper};
 pub use nbt::{NbtRoot, NbtValue, read_le_root, write_le_root};
 pub use palette::BedrockPaletteEntry;
+pub use patch::{
+    CellExpectation, CellTarget, PatchAudit, PatchEntry, PatchOptions, ProtectionPolicy,
+    entries_from_intent_batch,
+};
 pub use view::{CellLayers, CellValue, LayerTarget};
 
 /// Format version currently supported by this codec.
