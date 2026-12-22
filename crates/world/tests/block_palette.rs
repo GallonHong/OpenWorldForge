@@ -2,6 +2,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use owf_world::block::{BlockState, BlockStateError, PropertyValue};
+use owf_world::grid::{PAGE_VOLUME, split};
+use owf_world::palette::{PageIndexError, Palette, PalettedPage};
 
 fn hash_of<T: Hash>(value: &T) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -142,4 +144,128 @@ fn block_state_validates_namespaced_ids() {
     let custom = BlockState::new("owf:test_block/v1.0-alpha").unwrap();
     assert_eq!(custom.namespace(), "owf");
     assert_eq!(custom.name(), "test_block/v1.0-alpha");
+}
+
+#[test]
+fn palette_deduplicates_block_states_and_keeps_property_types_distinct() {
+    let mut palette = Palette::new();
+
+    let stairs_a = BlockState::new("minecraft:oak_stairs")
+        .unwrap()
+        .with_property("half", "bottom")
+        .unwrap()
+        .with_property("facing", "north")
+        .unwrap();
+    let stairs_b = BlockState::new("minecraft:oak_stairs")
+        .unwrap()
+        .with_property("facing", "north")
+        .unwrap()
+        .with_property("half", "bottom")
+        .unwrap();
+
+    let id_a = palette.intern(stairs_a.clone()).unwrap();
+    let id_b = palette.intern(stairs_b).unwrap();
+    assert_eq!(id_a, id_b);
+    assert_eq!(palette.len(), 1);
+    assert_eq!(palette.bit_width(), 0);
+    assert_eq!(palette.id_of(&stairs_a), Some(id_a));
+    assert_eq!(palette.get(id_a), Some(&stairs_a));
+
+    let powered_bool = BlockState::new("minecraft:lever")
+        .unwrap()
+        .with_property("powered", true)
+        .unwrap();
+    let powered_str = BlockState::new("minecraft:lever")
+        .unwrap()
+        .with_property("powered", "true")
+        .unwrap();
+    let id_bool = palette.intern(powered_bool).unwrap();
+    let id_str = palette.intern(powered_str).unwrap();
+    assert_ne!(id_bool, id_str);
+    assert_eq!(palette.len(), 3);
+    assert_eq!(palette.bit_width(), 2);
+}
+
+#[test]
+fn paletted_page_distinguishes_missing_from_explicit_air() {
+    let mut page = PalettedPage::new();
+    let (_, index) = split([-1, 16, -17]);
+    assert_eq!(index, 255);
+
+    assert!(page.is_empty());
+    assert_eq!(page.get(index), None);
+
+    let air = BlockState::air();
+    assert_eq!(page.insert(index, air.clone()), Ok(None));
+    assert_eq!(page.len(), 1);
+    assert_eq!(page.get(index), Some(&air));
+    assert_eq!(page.get(254), None);
+
+    assert_eq!(page.remove(index), Some(air));
+    assert!(page.is_empty());
+    assert_eq!(page.get(index), None);
+}
+
+#[test]
+fn paletted_page_equality_ignores_palette_id_order_and_unused_entries() {
+    let planks = BlockState::new("minecraft:oak_planks").unwrap();
+    let bricks = BlockState::new("minecraft:stone_bricks").unwrap();
+    let glass = BlockState::new("minecraft:glass").unwrap();
+
+    let mut page_a = PalettedPage::new();
+    page_a.insert(0, planks.clone()).unwrap();
+    page_a.insert(1, bricks.clone()).unwrap();
+
+    let mut page_b = PalettedPage::new();
+    page_b.insert(1, bricks.clone()).unwrap();
+    page_b.insert(2, glass).unwrap();
+    page_b.insert(0, planks.clone()).unwrap();
+    page_b.remove(2);
+
+    assert_ne!(page_a.palette().entries(), page_b.palette().entries());
+    assert_eq!(page_a, page_b);
+
+    assert_eq!(page_b.compact(), 1);
+    assert_eq!(page_a, page_b);
+}
+
+#[test]
+fn paletted_page_rejects_out_of_range_indices() {
+    let mut page = PalettedPage::new();
+    let stone = BlockState::new("minecraft:stone_bricks").unwrap();
+
+    assert_eq!(page.get(4096), None);
+    assert_eq!(page.get(u16::MAX), None);
+    assert_eq!(page.remove(4096), None);
+    assert_eq!(page.remove(u16::MAX), None);
+    assert_eq!(
+        page.insert(4096, stone.clone()),
+        Err(PageIndexError { index: 4096 })
+    );
+    assert_eq!(
+        page.insert(u16::MAX, stone),
+        Err(PageIndexError { index: u16::MAX })
+    );
+    assert!(page.is_empty());
+}
+
+#[test]
+fn paletted_page_replace_remove_compact_and_capacity_with_block_states() {
+    let mut page = PalettedPage::new();
+    for i in 0..PAGE_VOLUME {
+        let state = BlockState::new("owf:variant")
+            .unwrap()
+            .with_property("index", i as i32)
+            .unwrap();
+        assert_eq!(page.insert(i as u16, state), Ok(None));
+    }
+    assert_eq!(page.len(), PAGE_VOLUME);
+    assert_eq!(page.palette().len(), PAGE_VOLUME);
+
+    let replacement = BlockState::new("minecraft:cobblestone").unwrap();
+    let old = page.insert(255, replacement.clone()).unwrap().unwrap();
+    assert_eq!(old.property("index"), Some(&PropertyValue::Int(255)));
+    assert_eq!(page.get(255), Some(&replacement));
+    assert_eq!(page.palette().len(), PAGE_VOLUME);
+    assert_eq!(page.compact(), 0);
 }
