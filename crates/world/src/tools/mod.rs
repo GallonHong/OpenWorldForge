@@ -7,6 +7,7 @@
 //! local slot index `x + 16 * z + 256 * y`.
 
 pub mod box3;
+pub mod clipboard;
 pub mod flood;
 pub mod ops;
 pub mod selection;
@@ -21,6 +22,9 @@ use crate::block::BlockState;
 use crate::grid::split;
 
 pub use box3::{Box3i, BoxCoordsIter, BoxPagesIter, PageSlice};
+pub use clipboard::{
+    Clipboard, ClipboardEntry, Mirror, PasteOptions, RotationY, Transform, move_selection,
+};
 pub use flood::{Connectivity, FloodConfig, flood_fill};
 pub use ops::{BatchOp, BlockFilter, WeightedEntry, WeightedPalette, apply_operation};
 pub use selection::{Selection, SelectionIter};

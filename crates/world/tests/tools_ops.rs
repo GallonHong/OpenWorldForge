@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 
 use owf_world::block::{BlockState, PropertyValue};
 use owf_world::tools::{
-    BatchOp, BlockFilter, Box3i, Budget, Connectivity, FloodConfig, Selection, ToolError,
-    WeightedEntry, WeightedPalette, apply_operation, flood_fill,
+    BatchOp, BlockFilter, Box3i, Budget, Clipboard, Connectivity, FloodConfig, Mirror,
+    PasteOptions, RotationY, Selection, ToolError, Transform, WeightedEntry, WeightedPalette,
+    apply_operation, flood_fill, move_selection,
 };
 
 fn air() -> BlockState {
@@ -307,4 +308,105 @@ fn flood_fill_handles_connectivity_leaks_islands_unknown_budget_and_cancel() {
     let plane_res = flood_fill([0, 0, 0], water, &plane_cfg, |_| Some(air()), || false).unwrap();
     assert_eq!(plane_res.len(), 64 * 64);
     assert_eq!(plane_res.stats.touched_pages, 16);
+}
+
+#[test]
+fn clipboard_preserves_air_vs_holes_and_move_handles_overlap_safely() {
+    let budget = Budget::new(10_000, 10_000);
+    let stone = state("minecraft:stone_bricks");
+    let glass = state("minecraft:glass");
+
+    // Irregular selection: [0,0,0] stone, [1,0,0] explicit air, [2,0,0] is a hole (unselected).
+    let mut world = BTreeMap::new();
+    for x in -1..=6 {
+        world.insert([x, 0, 0], air());
+    }
+    world.insert([0, 0, 0], stone.clone());
+    world.insert([1, 0, 0], air());
+    world.insert([2, 0, 0], glass.clone());
+    world.insert([3, 0, 0], glass.clone());
+
+    let sel = Selection::from_coords([[0, 0, 0], [1, 0, 0]], budget).unwrap();
+    let clip = Clipboard::copy(&sel, [0, 0, 0], budget, |c| world.get(&c).cloned()).unwrap();
+    assert_eq!(clip.entries.len(), 2);
+
+    // Paste with include_air = true overwrites glass at [3,0,0] with explicit air.
+    let pasted = clip
+        .paste([2, 0, 0], PasteOptions::default(), budget, |c| {
+            world.get(&c).cloned()
+        })
+        .unwrap();
+    assert_eq!(pasted.len(), 2);
+    assert_eq!(pasted.intents[0].at, [2, 0, 0]);
+    assert_eq!(pasted.intents[0].state, stone);
+    assert_eq!(pasted.intents[1].at, [3, 0, 0]);
+    assert_eq!(pasted.intents[1].state, air());
+
+    // Paste with only_into_air skips occupied [2,0,0] and [3,0,0].
+    let skipped = clip
+        .paste(
+            [2, 0, 0],
+            PasteOptions {
+                include_air: false,
+                only_into_air: true,
+                transform: Transform::identity(),
+                bounds: None,
+            },
+            budget,
+            |c| world.get(&c).cloned(),
+        )
+        .unwrap();
+    assert!(skipped.is_empty());
+
+    // Overlapping move: shift [0,0,0]..=[1,0,0] right by +1 onto [1,0,0]..=[2,0,0].
+    // [0,0,0] (stone) -> air, [1,0,0] (glass) -> stone (single intent despite overlap!), [2,0,0] (air) -> glass.
+    world.insert([1, 0, 0], glass.clone());
+    world.insert([2, 0, 0], air());
+    let move_sel = Selection::from_coords([[0, 0, 0], [1, 0, 0]], budget).unwrap();
+    let moved = move_selection(
+        &move_sel,
+        [0, 0, 0],
+        [1, 0, 0],
+        PasteOptions::default(),
+        budget,
+        |c| world.get(&c).cloned(),
+    )
+    .unwrap();
+    assert_eq!(moved.intents.len(), 3);
+    let mut map = BTreeMap::new();
+    for intent in &moved.intents {
+        assert!(map.insert(intent.at, intent.state.clone()).is_none());
+    }
+    assert_eq!(map.get(&[0, 0, 0]), Some(&air()));
+    assert_eq!(map.get(&[1, 0, 0]), Some(&stone));
+    assert_eq!(map.get(&[2, 0, 0]), Some(&glass));
+
+    // Out-of-bounds rejects entire move.
+    let tight_bounds = Box3i::new([0, 0, 0], [1, 0, 0]).unwrap();
+    assert!(matches!(
+        move_selection(
+            &move_sel,
+            [0, 0, 0],
+            [1, 0, 0],
+            PasteOptions {
+                bounds: Some(tight_bounds),
+                ..PasteOptions::default()
+            },
+            budget,
+            |c| world.get(&c).cloned(),
+        ),
+        Err(ToolError::OutOfBounds { .. })
+    ));
+
+    // Transform relative inverse sanity.
+    let t = Transform {
+        rotation: RotationY::Deg90,
+        mirror: Mirror::X,
+        offset: [0, 0, 0],
+    };
+    let rel = [3, -2, 5];
+    assert_eq!(
+        t.apply_inverse_relative(t.apply_relative(rel).unwrap()),
+        Ok(rel)
+    );
 }
