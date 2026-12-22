@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use owf_world::block::{BlockState, PropertyValue};
 use owf_world::tools::{
-    BatchOp, BlockFilter, Box3i, Budget, Selection, ToolError, WeightedEntry, WeightedPalette,
-    apply_operation,
+    BatchOp, BlockFilter, Box3i, Budget, Connectivity, FloodConfig, Selection, ToolError,
+    WeightedEntry, WeightedPalette, apply_operation, flood_fill,
 };
 
 fn air() -> BlockState {
@@ -166,4 +166,145 @@ fn weighted_brush_is_deterministic_order_independent_and_validates_weights() {
     )
     .unwrap();
     assert_eq!(b1, b2);
+}
+
+#[test]
+fn flood_fill_handles_connectivity_leaks_islands_unknown_budget_and_cancel() {
+    let bounds = Box3i::new([-2, 0, -2], [2, 0, 2]).unwrap();
+    let water = state("minecraft:water");
+    let stone = state("minecraft:stone_bricks");
+
+    // 3x3 enclosed cavity with a diagonal air corner at [2,0,2] and an isolated island at [-2,0,-2].
+    let mut world = BTreeMap::new();
+    for c in bounds.iter_canonical() {
+        world.insert(c, stone.clone());
+    }
+    for c in [
+        [0, 0, 0],
+        [1, 0, 0],
+        [0, 0, 1],
+        [1, 0, 1],
+        [2, 0, 2],   // diagonal corner touching [1,0,1]
+        [-2, 0, -2], // disconnected island
+    ] {
+        world.insert(c, air());
+    }
+
+    // Face6 fills only the 4-cell cavity (does NOT cross diagonal or reach island).
+    let cfg6 = FloodConfig {
+        bounds,
+        connectivity: Connectivity::Face6,
+        budget: Budget::new(1000, 1000),
+        filter: BlockFilter::Air,
+        stop_on_bounds_leak: false,
+    };
+    let r6 = flood_fill(
+        [0, 0, 0],
+        water.clone(),
+        &cfg6,
+        |c| world.get(&c).cloned(),
+        || false,
+    )
+    .unwrap();
+    assert_eq!(r6.len(), 4);
+
+    // Full26 reaches diagonal corner [2,0,2] but still NOT the island [-2,0,-2].
+    let cfg26 = FloodConfig {
+        connectivity: Connectivity::Full26,
+        ..cfg6.clone()
+    };
+    let r26 = flood_fill(
+        [0, 0, 0],
+        water.clone(),
+        &cfg26,
+        |c| world.get(&c).cloned(),
+        || false,
+    )
+    .unwrap();
+    assert_eq!(r26.len(), 5);
+
+    // stop_on_bounds_leak catches [2,0,2] stepping outside bounds.
+    let cfg_leak = FloodConfig {
+        stop_on_bounds_leak: true,
+        ..cfg26.clone()
+    };
+    assert!(matches!(
+        flood_fill(
+            [0, 0, 0],
+            water.clone(),
+            &cfg_leak,
+            |c| world.get(&c).cloned(),
+            || false
+        ),
+        Err(ToolError::OutOfBounds { .. })
+    ));
+
+    // Seed outside bounds.
+    assert!(matches!(
+        flood_fill(
+            [9, 0, 0],
+            water.clone(),
+            &cfg6,
+            |c| world.get(&c).cloned(),
+            || false
+        ),
+        Err(ToolError::OutOfBounds { at: [9, 0, 0], .. })
+    ));
+
+    // Unknown block inside traversal.
+    world.remove(&[1, 0, 1]);
+    assert_eq!(
+        flood_fill(
+            [0, 0, 0],
+            water.clone(),
+            &cfg6,
+            |c| world.get(&c).cloned(),
+            || false
+        ),
+        Err(ToolError::UnknownBlock { at: [1, 0, 1] })
+    );
+
+    // Cancellation and scan/output budgets.
+    world.insert([1, 0, 1], air());
+    let mut ticks = 0usize;
+    assert!(matches!(
+        flood_fill(
+            [0, 0, 0],
+            water.clone(),
+            &cfg6,
+            |c| world.get(&c).cloned(),
+            || {
+                ticks += 1;
+                ticks > 2
+            }
+        ),
+        Err(ToolError::Cancelled { .. })
+    ));
+    let tiny_out = FloodConfig {
+        budget: Budget::new(100, 2),
+        ..cfg6.clone()
+    };
+    assert!(matches!(
+        flood_fill(
+            [0, 0, 0],
+            water.clone(),
+            &tiny_out,
+            |c| world.get(&c).cloned(),
+            || false
+        ),
+        Err(ToolError::OutputBudgetExceeded { limit: 2, .. })
+    ));
+
+    // Large flat plane across pages (non-recursive 64x1x64 = 4096 cells).
+    let plane_bounds = Box3i::new([-32, 0, -32], [31, 0, 31]).unwrap();
+    let plane_cfg = FloodConfig {
+        bounds: plane_bounds,
+        connectivity: Connectivity::Face6,
+        budget: Budget::new(20_000, 10_000),
+        filter: BlockFilter::Air,
+        stop_on_bounds_leak: false,
+    };
+    let plane_res = flood_fill([0, 0, 0], water, &plane_cfg, |_| Some(air()), || false).unwrap();
+    assert_eq!(plane_res.len(), 64 * 64);
+    assert_eq!(plane_res.stats.touched_pages, 16);
 }
