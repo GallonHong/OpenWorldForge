@@ -13,3 +13,13 @@
 以上文件加来源及改动标记、改本地导入和排版。未带入上游示例、游戏资源、旧发行包或其他格式映射数据。上游 NOTICE 按原文保留，其中描述的发行内容属于上游项目。
 
 分发时随附 [Archivox 许可](apps/desktop/public/licenses/Archivox-LICENSE.txt) 与 [NOTICE](apps/desktop/public/licenses/Archivox-NOTICE.txt)，以及本次引入的 [NBTify 2.2.0](apps/desktop/public/licenses/nbtify-LICENSE.txt) 和 [mutf-8 1.2.5](apps/desktop/public/licenses/mutf-8-LICENSE.txt) 的 MIT 许可。桌面与 Web 构建从 public/licenses 复制这些文本。后续移植须逐文件补来源、改动及声明。
+
+## 附加蓝图格式
+
+以下文件在 `packages/client/src/archivox/extra/` 下新增，用于接入 Java Structure `.nbt` 与 Litematica `.litematic` 编解码。复用仓库已有 `nbtify`、`mutf-8` 依赖与 `Archivox-LICENSE.txt` / `Archivox-NOTICE.txt`，未新增依赖，也未带入上游 `java-catalog.ts`、`data/java-1.20.1.json` 映射表、示例或测试夹具。
+
+| 本仓库路径 | 上游入口及改动 |
+| --- | --- |
+| `packages/client/src/archivox/extra/java-structure.ts` | 移植自 [Archivox `java-structure.ts`](https://github.com/ariamather/Archivox/blob/d3df54cf229ef47166b48de3a71d542ad08c44e6/packages/schematic/src/java-structure.ts)（`d3df54cf229ef47166b48de3a71d542ad08c44e6`，Copyright 2026 ariamather，Apache-2.0）。改用本地共享 `../index`、`../scene`、`../exchange-common`、`../nbt-limits`；移除 `java-catalog.ts` 依赖并保留语法合法的方块状态原样写出；补齐来源与改动标记、严格 TS 约束和 Prettier 排版。 |
+| `packages/client/src/archivox/extra/litematica.ts` | 移植自 [Archivox `litematica.ts`](https://github.com/ariamather/Archivox/blob/d3df54cf229ef47166b48de3a71d542ad08c44e6/packages/schematic/src/litematica.ts)（`d3df54cf229ef47166b48de3a71d542ad08c44e6`，Copyright 2026 ariamather，Apache-2.0）。复用 `../scene` 的 `LitematicaRegion` 与 `../exchange-common`；移除 `java-catalog.ts` 依赖，在 `dataVersion < 0` 时发出显式警告并按 `3465` 原样写出；校验 `options.litematicaVersion` 范围（v4–v7）；补齐来源与改动标记、严格 TS 约束和 Prettier 排版。 |
+| `packages/client/src/archivox/extra/index.ts` | OpenWorldForge 自研薄适配入口（MIT），导出固定接口 `ExtraFormat`、`decodeExtra`、`encodeExtra`。 |
