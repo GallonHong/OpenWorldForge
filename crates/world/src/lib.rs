@@ -1,4 +1,6 @@
 //! Shared constants for the world grid. Coordinates refer to blocks, not pixels.
+pub mod grid;
+
 pub const PAGE_EDGE: i32 = 16;
 
 /// The page and non-negative local offset for a coordinate on any world axis.
