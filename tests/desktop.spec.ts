@@ -1,49 +1,57 @@
 import { chromium, expect, test, type Page } from '@playwright/test';
 import { execFileSync, spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { resolve } from 'node:path';
+
+// Select a fresh loopback port per launch. WebView2 does not consistently
+// publish DevToolsActivePort on hosted Windows runners.
+async function testPort() {
+  const server = createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  if (!address || typeof address === 'string') throw new Error('Missing loopback port');
+  return address.port;
+}
 
 async function withDesktop(profile: string, check: (page: Page) => Promise<void>) {
-  // WebView2 can leave the previous launch's port file on disk.
-  const portFiles = [
-    join(profile, 'EBWebView', 'DevToolsActivePort'),
-    join(profile, 'DevToolsActivePort'),
-  ];
-  const read = (path: string) => readFile(path, 'utf8').catch(() => '');
-  const stale = await Promise.all(portFiles.map(read));
+  const port = await testPort();
+  const endpoint = 'http://127.0.0.1:' + port;
   const child = spawn(resolve('target/release/openworldforge.exe'), [], {
     env: {
       ...process.env,
       WEBVIEW2_USER_DATA_FOLDER: profile,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
-        '--remote-debugging-port=0' + (process.env.CI ? ' --enable-unsafe-swiftshader' : ''),
+        '--remote-debugging-port=' + port + (process.env.CI ? ' --enable-unsafe-swiftshader' : ''),
     },
     windowsHide: true,
   });
   let startupError: Error | undefined;
+  child.stderr.on('data', (chunk) => process.stderr.write(chunk));
+  child.stdout.resume();
   child.on('error', (err) => {
     startupError = err;
   });
   try {
-    const readPort = async () => {
+    const ready = async () => {
       if (startupError) throw startupError;
       if (child.exitCode !== null) throw new Error('Desktop exited: ' + child.exitCode);
-      for (const portFile of portFiles) {
-        const data = await read(portFile);
-        if (!data || stale.includes(data)) continue;
-        const port = Number(data.split('\n')[0]);
-        if (port > 0) return port;
-      }
-      return 0;
+      return fetch(endpoint + '/json/version', {
+        signal: AbortSignal.timeout(1000),
+        redirect: 'error',
+      })
+        .then((response) => response.ok)
+        .catch(() => false);
     };
     await expect
-      .poll(readPort, {
+      .poll(ready, {
         timeout: 35000,
-        message:
-          'WebView2 did not publish its local test port. Check the Windows runtime installation and profile.',
+        message: 'WebView2 did not answer on its test-only loopback port.',
       })
-      .toBeGreaterThan(0);
-    const browser = await chromium.connectOverCDP('http://127.0.0.1:' + (await readPort()));
+      .toBe(true);
+    const browser = await chromium.connectOverCDP(endpoint);
     try {
       const context = browser.contexts()[0]!;
       const page = context.pages()[0] ?? (await context.waitForEvent('page'));
