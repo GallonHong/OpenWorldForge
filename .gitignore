@@ -1,0 +1,44 @@
+# Local credentials and settings
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.token
+
+# Development and build output
+node_modules/
+.pnpm-store/
+target/
+dist/
+coverage/
+playwright-report/
+test-results/
+*.log
+*.tsbuildinfo
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local projects, game worlds and research copies
+/local/
+/research/
+/references/
+/worlds/
+/exports/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.mcworld
+*.mcpack
+*.mcaddon
+*.mcstructure
+*.litematic
+*.schem
+*.jar
+*.zip
+*.voxelproj
