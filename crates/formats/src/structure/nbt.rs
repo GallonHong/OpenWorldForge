@@ -256,7 +256,14 @@ impl<'a> Reader<'a> {
                         actual: count as u128,
                     });
                 }
-                self.charge_alloc(count * std::mem::size_of::<NbtValue>())?;
+                let list_bytes = count.checked_mul(std::mem::size_of::<NbtValue>()).ok_or(
+                    StructureError::NbtLimitExceeded {
+                        kind: "allocation",
+                        limit: self.limits.max_total_alloc_bytes,
+                        actual: (count as u128) * (std::mem::size_of::<NbtValue>() as u128),
+                    },
+                )?;
+                self.charge_alloc(list_bytes)?;
                 let mut items = Vec::with_capacity(count);
                 for idx in 0..count {
                     let child_path = format!("{path}[{idx}]");
@@ -431,21 +438,7 @@ fn write_payload(out: &mut Vec<u8>, value: &NbtValue) -> Result<(), StructureErr
                 write_payload(out, item)?;
             }
         }
-        NbtValue::Compound(entries) => {
-            let mut seen = HashSet::with_capacity(entries.len());
-            for (k, v) in entries {
-                if !seen.insert(k.as_str()) {
-                    return Err(StructureError::DuplicateCompoundKey {
-                        path: String::new(),
-                        key: k.clone(),
-                    });
-                }
-                out.push(v.tag_id());
-                write_string(out, k)?;
-                write_payload(out, v)?;
-            }
-            out.push(0);
-        }
+        NbtValue::Compound(entries) => write_compound_entries(out, entries)?,
         NbtValue::IntArray(arr) => {
             write_len(out, arr.len())?;
             for &v in arr {
@@ -462,11 +455,31 @@ fn write_payload(out: &mut Vec<u8>, value: &NbtValue) -> Result<(), StructureErr
     Ok(())
 }
 
+fn write_compound_entries(
+    out: &mut Vec<u8>,
+    entries: &[(String, NbtValue)],
+) -> Result<(), StructureError> {
+    let mut seen = HashSet::with_capacity(entries.len());
+    for (k, v) in entries {
+        if !seen.insert(k.as_str()) {
+            return Err(StructureError::DuplicateCompoundKey {
+                path: String::new(),
+                key: k.clone(),
+            });
+        }
+        out.push(v.tag_id());
+        write_string(out, k)?;
+        write_payload(out, v)?;
+    }
+    out.push(0);
+    Ok(())
+}
+
 /// Serializes an [`NbtRoot`] back to lossless little-endian NBT bytes.
 pub fn write_le_root(root: &NbtRoot) -> Result<Vec<u8>, StructureError> {
     let mut out = Vec::new();
     out.push(10);
     write_string(&mut out, &root.name)?;
-    write_payload(&mut out, &NbtValue::Compound(root.entries.clone()))?;
+    write_compound_entries(&mut out, &root.entries)?;
     Ok(out)
 }

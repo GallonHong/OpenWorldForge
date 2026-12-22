@@ -592,3 +592,254 @@ fn roundtrip_verifier_checks_untouched_cells_metadata_and_preview_subset() {
         Err(StructureError::VerificationFailed { .. })
     ));
 }
+
+#[test]
+fn regression_empty_palette_existing_index_sibling_palette_and_short_state() {
+    let limits = StructureLimits::default();
+
+    // 1. Empty block_palette with elem_type=0 must update elem_type to 10 on append.
+    let empty_palette_raw = write_le_root(&NbtRoot {
+        name: String::new(),
+        entries: vec![
+            (String::from("format_version"), NbtValue::Int(1)),
+            (
+                String::from("size"),
+                NbtValue::List {
+                    elem_type: 3,
+                    items: vec![NbtValue::Int(2), NbtValue::Int(1), NbtValue::Int(1)],
+                },
+            ),
+            (
+                String::from("structure"),
+                NbtValue::Compound(vec![
+                    (
+                        String::from("block_indices"),
+                        NbtValue::List {
+                            elem_type: 9,
+                            items: vec![NbtValue::List {
+                                elem_type: 3,
+                                items: vec![NbtValue::Int(-1), NbtValue::Int(-1)],
+                            }],
+                        },
+                    ),
+                    (
+                        String::from("entities"),
+                        NbtValue::List {
+                            elem_type: 10,
+                            items: Vec::new(),
+                        },
+                    ),
+                    (
+                        String::from("palette"),
+                        NbtValue::Compound(vec![(
+                            String::from("default"),
+                            NbtValue::Compound(vec![(
+                                String::from("block_palette"),
+                                NbtValue::List {
+                                    elem_type: 0,
+                                    items: Vec::new(),
+                                },
+                            )]),
+                        )]),
+                    ),
+                ]),
+            ),
+        ],
+    })
+    .unwrap();
+    let empty_s = BedrockStructure::from_bytes(&empty_palette_raw, limits).unwrap();
+    let (empty_patched, empty_audit) = empty_s
+        .apply_patch(
+            &[PatchEntry {
+                at: [0, 0, 0],
+                layer: LayerTarget::Primary,
+                target: CellTarget::ExplicitAir,
+                expected_old: None,
+            }],
+            PatchOptions::default(),
+            || false,
+        )
+        .unwrap();
+    assert_eq!(empty_audit.added_palette_entries, 1);
+    let empty_report = verify_patch_roundtrip(
+        &empty_s,
+        &empty_patched,
+        &empty_audit.changed_coords,
+        limits,
+    )
+    .unwrap();
+    assert_eq!(empty_report.untouched_cells_checked, 1);
+    assert_eq!(empty_report.preserved_palette_prefix, 0);
+
+    // 2. ExistingPaletteIndex must reject indices added later in the same batch.
+    let base_raw = build_palette_struct(
+        vec![entry_nbt("minecraft:air", vec![], 18090528, None)],
+        vec![0, 0],
+    );
+    let base_s = BedrockStructure::from_bytes(&base_raw, limits).unwrap();
+    let new_stone = BedrockPaletteEntry::new("minecraft:stone", Vec::new(), 18090528).unwrap();
+    let err = base_s
+        .apply_patch(
+            &[
+                PatchEntry {
+                    at: [0, 0, 0],
+                    layer: LayerTarget::Primary,
+                    target: CellTarget::BedrockRecord(new_stone),
+                    expected_old: None,
+                },
+                PatchEntry {
+                    at: [1, 0, 0],
+                    layer: LayerTarget::Primary,
+                    target: CellTarget::ExistingPaletteIndex(1),
+                    expected_old: None,
+                },
+            ],
+            PatchOptions::default(),
+            || false,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        StructureError::InvalidPaletteIndex {
+            index: 1,
+            palette_len: 1,
+            at: Some([1, 0, 0]),
+        }
+    ));
+
+    // 3. Non-default sibling palette under structure.palette is protected and verified.
+    let build_sibling_raw = |tag_val: i32| {
+        write_le_root(&NbtRoot {
+            name: String::new(),
+            entries: vec![
+                (String::from("format_version"), NbtValue::Int(1)),
+                (
+                    String::from("size"),
+                    NbtValue::List {
+                        elem_type: 3,
+                        items: vec![NbtValue::Int(2), NbtValue::Int(1), NbtValue::Int(1)],
+                    },
+                ),
+                (
+                    String::from("structure"),
+                    NbtValue::Compound(vec![
+                        (
+                            String::from("block_indices"),
+                            NbtValue::List {
+                                elem_type: 9,
+                                items: vec![NbtValue::List {
+                                    elem_type: 3,
+                                    items: vec![NbtValue::Int(0), NbtValue::Int(1)],
+                                }],
+                            },
+                        ),
+                        (
+                            String::from("entities"),
+                            NbtValue::List {
+                                elem_type: 10,
+                                items: Vec::new(),
+                            },
+                        ),
+                        (
+                            String::from("palette"),
+                            NbtValue::Compound(vec![
+                                (
+                                    String::from("default"),
+                                    NbtValue::Compound(vec![(
+                                        String::from("block_palette"),
+                                        NbtValue::List {
+                                            elem_type: 10,
+                                            items: vec![
+                                                entry_nbt("minecraft:air", vec![], 18090528, None),
+                                                entry_nbt(
+                                                    "minecraft:stone",
+                                                    vec![],
+                                                    18090528,
+                                                    None,
+                                                ),
+                                            ],
+                                        },
+                                    )]),
+                                ),
+                                (
+                                    String::from("custom"),
+                                    NbtValue::Compound(vec![(
+                                        String::from("tag"),
+                                        NbtValue::Int(tag_val),
+                                    )]),
+                                ),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ],
+        })
+        .unwrap()
+    };
+    let sib_s = BedrockStructure::from_bytes(&build_sibling_raw(7), limits).unwrap();
+    let sib_patch = [PatchEntry {
+        at: [0, 0, 0],
+        layer: LayerTarget::Primary,
+        target: CellTarget::ExistingPaletteIndex(1),
+        expected_old: None,
+    }];
+    assert!(matches!(
+        sib_s.apply_patch(&sib_patch, PatchOptions::default(), || false),
+        Err(StructureError::ProtectedCell {
+            reason: "unknown_metadata",
+            ..
+        })
+    ));
+    let open_opts = PatchOptions {
+        policy: ProtectionPolicy {
+            protect_unknown_metadata: false,
+            ..ProtectionPolicy::default()
+        },
+        ..PatchOptions::default()
+    };
+    let (sib_patched, sib_audit) = sib_s.apply_patch(&sib_patch, open_opts, || false).unwrap();
+    verify_patch_roundtrip(&sib_s, &sib_patched, &sib_audit.changed_coords, limits).unwrap();
+    // Tampering with palette.custom must fail roundtrip verification.
+    let tampered_s = BedrockStructure::from_bytes(&build_sibling_raw(99), limits).unwrap();
+    assert!(matches!(
+        verify_patch_roundtrip(&tampered_s, &sib_patched, &sib_audit.changed_coords, limits),
+        Err(StructureError::VerificationFailed { .. })
+    ));
+
+    // 4. Short state property (unsupported by lossy decode) still passes full NBT verification.
+    let short_raw = build_palette_struct(
+        vec![
+            entry_nbt("minecraft:air", vec![], 18090528, None),
+            entry_nbt(
+                "minecraft:stone",
+                vec![("custom_short", NbtValue::Short(3))],
+                18090528,
+                None,
+            ),
+        ],
+        vec![0, 1],
+    );
+    let short_s = BedrockStructure::from_bytes(&short_raw, limits).unwrap();
+    let (short_patched, short_audit) = short_s
+        .apply_patch(
+            &[PatchEntry {
+                at: [0, 0, 0],
+                layer: LayerTarget::Primary,
+                target: CellTarget::ExistingPaletteIndex(1),
+                expected_old: None,
+            }],
+            PatchOptions::default(),
+            || false,
+        )
+        .unwrap();
+    let short_report = verify_patch_roundtrip(
+        &short_s,
+        &short_patched,
+        &short_audit.changed_coords,
+        limits,
+    )
+    .unwrap();
+    assert_eq!(short_report.preview_checked_cells, 0);
+    assert_eq!(short_report.untouched_cells_checked, 1);
+    assert_eq!(short_report.preserved_palette_prefix, 2);
+}

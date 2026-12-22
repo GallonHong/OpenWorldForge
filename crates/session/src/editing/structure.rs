@@ -72,7 +72,6 @@ impl Editor {
             }
         }
         let mut entries = Vec::with_capacity(coordinates.len());
-        let mut appended = BTreeMap::new();
         for at in coordinates {
             let id = tools::known(&self.current, at).ok_or("目标超出结构范围")?;
             let state = &self.current.states[id as usize];
@@ -115,15 +114,11 @@ impl Editor {
                             state.id()
                         ));
                     };
-                    if let Some(&index) = appended.get(&id) {
-                        CellTarget::ExistingPaletteIndex(index)
-                    } else {
-                        appended.insert(id, input.palette().len() + appended.len());
-                        CellTarget::BedrockRecord(
-                            BedrockPaletteEntry::new(state.id(), vec![], version)
-                                .map_err(diagnostic)?,
-                        )
-                    }
+                    // Only source indices are stable. The codec owns additions and deduplication.
+                    CellTarget::BedrockRecord(
+                        BedrockPaletteEntry::new(state.id(), vec![], version)
+                            .map_err(diagnostic)?,
+                    )
                 }
             };
             entries.push(PatchEntry {
@@ -282,6 +277,24 @@ mod tests {
             let saved = e.export(e.token).unwrap();
             assert!(e.export_structure(e.token).unwrap_err().contains(reason));
             assert_eq!(e.export(e.token).unwrap(), saved);
+        }
+    }
+    #[test]
+    fn repeated_new_materials_share_records_without_guessing_future_indices() {
+        let (mut editor, _) = Editor::open(fixture(false), 0, 10).unwrap();
+        stage(&mut editor, -1, 1, "minecraft:glass");
+        editor.run(editor.token, Action::Commit).unwrap();
+        stage(&mut editor, 0, 0, "minecraft:gold_block");
+        editor.run(editor.token, Action::Commit).unwrap();
+        let (data, count) = editor.export_structure(editor.token).unwrap();
+        let result = BedrockStructure::from_bytes(&data, StructureLimits::default()).unwrap();
+        assert_eq!(count, 3);
+        assert_eq!(result.palette().len(), 3);
+        for (x, index) in [(-1, 1), (0, 2), (1, 1)] {
+            assert_eq!(
+                result.get_cell([x, 5, 7]).unwrap().primary,
+                CellValue::Palette(index)
+            );
         }
     }
     #[test]

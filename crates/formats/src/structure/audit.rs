@@ -171,32 +171,46 @@ pub fn verify_patch_roundtrip(
     }
 
     // Supplemental check: cross-validate visible subset via existing lossy preview decoder.
-    let preview = decode(after_bytes).map_err(|msg| StructureError::VerificationFailed {
-        message: format!("preview decoder rejected patched bytes: {msg}"),
-    })?;
     let mut preview_checked_cells = 0usize;
-    for idx in 0..after.volume() {
-        let at = after.index_to_world(idx)?;
-        let primary = after.get_layer(at, LayerTarget::Primary)?;
-        if let CellValue::Palette(pidx) = primary
-            && let Some(entry) = after.palette_entry(pidx)
-            && let Some(expected_state) = entry.to_world_block_state()
-            && !expected_state.is_air()
-            && !matches!(
-                expected_state.id(),
-                "minecraft:cave_air" | "minecraft:void_air" | "minecraft:structure_void"
-            )
-        {
-            let preview_id = preview.grid.get(at).copied().unwrap_or(0);
-            let preview_state = preview.states.get(preview_id as usize);
-            if preview_state != Some(&expected_state) {
+    match decode(after_bytes) {
+        Ok(preview) => {
+            for idx in 0..after.volume() {
+                let at = after.index_to_world(idx)?;
+                let primary = after.get_layer(at, LayerTarget::Primary)?;
+                if let CellValue::Palette(pidx) = primary
+                    && let Some(entry) = after.palette_entry(pidx)
+                    && let Some(expected_state) = entry.to_world_block_state()
+                    && !expected_state.is_air()
+                    && !matches!(
+                        expected_state.id(),
+                        "minecraft:cave_air" | "minecraft:void_air" | "minecraft:structure_void"
+                    )
+                {
+                    let preview_id = preview.grid.get(at).copied().unwrap_or(0);
+                    let preview_state = preview.states.get(preview_id as usize);
+                    if preview_state != Some(&expected_state) {
+                        return Err(StructureError::VerificationFailed {
+                            message: format!(
+                                "preview mismatch at {at:?}: expected {expected_state}, got {preview_state:?}"
+                            ),
+                        });
+                    }
+                    preview_checked_cells += 1;
+                }
+            }
+        }
+        Err(msg) => {
+            if decode(&before.original_bytes).is_ok()
+                && after.palette().len() <= 8192
+                && after
+                    .palette()
+                    .iter()
+                    .all(|e| e.to_world_block_state().is_some())
+            {
                 return Err(StructureError::VerificationFailed {
-                    message: format!(
-                        "preview mismatch at {at:?}: expected {expected_state}, got {preview_state:?}"
-                    ),
+                    message: format!("preview decoder rejected patched bytes: {msg}"),
                 });
             }
-            preview_checked_cells += 1;
         }
     }
 
