@@ -111,3 +111,162 @@ it('keeps signed Litematica regions and rejects writes between them', async () =
     applySchematicDelta(raw.bytes, { ...edit, writes: [[-2, 2, 0, 0]] }, 'litematic'),
   ).rejects.toThrow(/间隙/);
 });
+
+it('round-trips chest items and dual-sided sign entities across Sponge v3, NBT, and Litematica', async () => {
+  const toB64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
+  const { Int8, Int32, TAG, TAG_TYPE } = await import('nbtify');
+  const { exportBlockEntity } = await import('./archivox/exchange-common');
+
+  const chestEntity = await writeJavaNbt(
+    {
+      Id: 'minecraft:chest',
+      Pos: new Int32Array([0, 0, 0]),
+      Data: {
+        CustomName: JSON.stringify({ text: '宝藏箱' }),
+        Items: Object.assign([{ Slot: new Int8(2), id: 'minecraft:diamond', Count: new Int8(8) }], {
+          [TAG_TYPE]: TAG.COMPOUND,
+        }),
+      },
+    },
+    true,
+  );
+  const signEntity = await writeJavaNbt(
+    {
+      Id: 'minecraft:sign',
+      Pos: new Int32Array([2, 0, 0]),
+      Data: {
+        is_waxed: new Int8(1),
+        front_text: {
+          color: 'black',
+          has_glowing_text: new Int8(0),
+          messages: Object.assign(
+            [
+              JSON.stringify({ text: '第一行' }),
+              JSON.stringify({ text: '"引号" 🧱' }),
+              JSON.stringify({ text: '' }),
+              JSON.stringify({ text: '末行' }),
+            ],
+            { [TAG_TYPE]: TAG.STRING },
+          ),
+        },
+        back_text: {
+          color: 'black',
+          has_glowing_text: new Int8(0),
+          messages: Object.assign(
+            [
+              JSON.stringify({ text: '背面' }),
+              JSON.stringify({ text: '' }),
+              JSON.stringify({ text: '' }),
+              JSON.stringify({ text: '' }),
+            ],
+            { [TAG_TYPE]: TAG.STRING },
+          ),
+        },
+      },
+    },
+    true,
+  );
+  const updatedChestEntity = await writeJavaNbt(
+    {
+      Id: 'minecraft:chest',
+      Pos: new Int32Array([-4, 2, 0]),
+      Data: {
+        CustomName: JSON.stringify({ text: '新名称' }),
+        Items: Object.assign([{ Slot: new Int8(0), id: 'minecraft:emerald', Count: new Int8(3) }], {
+          [TAG_TYPE]: TAG.COMPOUND,
+        }),
+      },
+    },
+    true,
+  );
+
+  // 1. OWS1 header carries data_version and entity_data.
+  const baseDoc = {
+    ...createSchematic({ width: 3, height: 1, length: 1 }, 3465),
+    offset: [-4, 2, 0] as const,
+  };
+  const schemBytes = await encodeSchematic(baseDoc, [
+    { x: 0, y: 0, z: 0, state: 'minecraft:chest[facing=north,type=single]', entity: chestEntity },
+    { x: 1, y: 0, z: 0, state: 'minecraft:stone' },
+    { x: 2, y: 0, z: 0, state: 'minecraft:oak_sign[rotation=0]', entity: signEntity },
+  ]);
+  const ows = await schematicInput('entities.schem', schemBytes);
+  const view = new DataView(ows.bytes.buffer);
+  const metaLen = view.getUint32(4, true);
+  const meta = JSON.parse(new TextDecoder().decode(ows.bytes.subarray(8, 8 + metaLen)));
+  expect(meta.data_version).toBe(3465);
+  expect(Object.keys(meta.entity_data).sort()).toEqual(['0', '2']);
+
+  // Entity-only update on Sponge v3 (primary block unchanged).
+  const schemPatched = await applySchematicDelta(
+    schemBytes,
+    {
+      palette: [],
+      writes: [],
+      entity_writes: [{ at: [-4, 2, 0], nbt_b64: toB64(updatedChestEntity) }],
+    },
+    'schem',
+  );
+  const schemAfter = await decodeSchematic(schemPatched);
+  const outChest = await exportBlockEntity(schemAfter.blocks[0]!.entity!, [0, 0, 0]);
+  expect(outChest.CustomName).toBe(JSON.stringify({ text: '新名称' }));
+  expect((outChest.Items as { id: string; Count: unknown }[])[0]!.id).toBe('minecraft:emerald');
+  const outSign = await exportBlockEntity(schemAfter.blocks[2]!.entity!, [2, 0, 0]);
+  expect((outSign.front_text as { messages: string[] }).messages[1]).toBe(
+    JSON.stringify({ text: '"引号" 🧱' }),
+  );
+  expect((outSign.back_text as { messages: string[] }).messages[0]).toBe(
+    JSON.stringify({ text: '背面' }),
+  );
+
+  // 2. Java .nbt entity-only patch strips x/y/z in blocks[].nbt and verifies round-trip.
+  const nbtDoc = createSchematic({ width: 3, height: 1, length: 1 }, 3465);
+  const nbtRaw = await encodeExtra('nbt', nbtDoc, [
+    { x: 0, y: 0, z: 0, state: 'minecraft:chest[facing=north,type=single]', entity: chestEntity },
+    { x: 1, y: 0, z: 0, state: 'minecraft:stone' },
+    { x: 2, y: 0, z: 0, state: 'minecraft:oak_sign[rotation=0]', entity: signEntity },
+  ]);
+  const nbtPatched = await applySchematicDelta(
+    nbtRaw.bytes,
+    {
+      palette: [],
+      writes: [],
+      entity_writes: [{ at: [0, 0, 0], nbt_b64: toB64(updatedChestEntity) }],
+    },
+    'nbt',
+  );
+  const nbtAfter = await decodeExtra('nbt', nbtPatched);
+  const nbtChest = await exportBlockEntity(nbtAfter.blocks[0]!.entity!, [0, 0, 0]);
+  expect(nbtChest.CustomName).toBe(JSON.stringify({ text: '新名称' }));
+
+  // 3. Litematica signed negative region size preserves TileEntities across entity edit.
+  const liteDoc = {
+    ...createSchematic({ width: 3, height: 1, length: 1 }, 3465),
+    offset: [-4, 2, 0] as const,
+    regions: [{ name: 'signed', position: [-2, 2, 0] as const, size: [-3, 1, 1] as const }],
+  };
+  const liteRaw = await encodeExtra('litematic', liteDoc, [
+    { x: 0, y: 0, z: 0, state: 'minecraft:chest[facing=north,type=single]', entity: chestEntity },
+    { x: 1, y: 0, z: 0, state: 'minecraft:stone' },
+    { x: 2, y: 0, z: 0, state: 'minecraft:oak_sign[rotation=0]', entity: signEntity },
+  ]);
+  const litePatched = await applySchematicDelta(
+    liteRaw.bytes,
+    {
+      palette: [{ id: 'minecraft:stone_bricks' }],
+      writes: [[-3, 2, 0, 0]],
+      entity_writes: [{ at: [-4, 2, 0], nbt_b64: toB64(updatedChestEntity) }],
+    },
+    'litematic',
+  );
+  const liteAfter = await decodeExtra('litematic', litePatched);
+  const liteChest = liteAfter.blocks.find((b) => b.x === 0)!;
+  expect((await exportBlockEntity(liteChest.entity!, [0, 0, 0])).CustomName).toBe(
+    JSON.stringify({ text: '新名称' }),
+  );
+  expect(liteAfter.blocks.find((b) => b.x === 1)!.state).toBe('minecraft:stone_bricks');
+  expect(
+    (await exportBlockEntity(liteAfter.blocks.find((b) => b.x === 2)!.entity!, [2, 0, 0])).is_waxed,
+  ).toEqual(new Int8(1));
+  expect(new Int32(0).valueOf()).toBe(0);
+});
