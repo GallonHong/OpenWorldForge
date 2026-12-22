@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 
 use owf_world::block::{BlockState, PropertyValue};
 use owf_world::tools::{
-    BatchOp, BlockFilter, Box3i, Budget, Clipboard, Connectivity, FloodConfig, Mirror,
-    PasteOptions, RotationY, Selection, ToolError, Transform, WeightedEntry, WeightedPalette,
-    apply_operation, flood_fill, move_selection,
+    ArrayOverlapPolicy, BatchOp, BlockFilter, Box3i, Budget, Clipboard, ClipboardEntry,
+    Connectivity, FloodConfig, Mirror, PasteOptions, RotationY, Selection, ToolError, Transform,
+    WeightedEntry, WeightedPalette, apply_operation, flood_fill, linear_array, move_selection,
+    transform_block_state,
 };
 
 fn air() -> BlockState {
@@ -409,4 +410,195 @@ fn clipboard_preserves_air_vs_holes_and_move_handles_overlap_safely() {
         t.apply_inverse_relative(t.apply_relative(rel).unwrap()),
         Ok(rel)
     );
+}
+
+#[test]
+fn directional_block_state_transforms_and_linear_array() {
+    let stair = BlockState::with_properties(
+        "minecraft:oak_stairs",
+        [
+            ("facing", PropertyValue::from("north")),
+            ("half", PropertyValue::from("top")),
+            ("shape", PropertyValue::from("inner_left")),
+        ],
+    )
+    .unwrap();
+    let log =
+        BlockState::with_properties("minecraft:oak_log", [("axis", PropertyValue::from("x"))])
+            .unwrap();
+    let door = BlockState::with_properties(
+        "minecraft:oak_door",
+        [
+            ("facing", PropertyValue::from("east")),
+            ("hinge", PropertyValue::from("left")),
+        ],
+    )
+    .unwrap();
+    let fence = BlockState::with_properties(
+        "minecraft:oak_fence",
+        [
+            ("north", PropertyValue::Bool(true)),
+            ("east", PropertyValue::Bool(false)),
+            ("south", PropertyValue::Bool(false)),
+            ("west", PropertyValue::Bool(true)),
+        ],
+    )
+    .unwrap();
+    let sign =
+        BlockState::with_properties("minecraft:oak_sign", [("rotation", PropertyValue::Int(7))])
+            .unwrap();
+
+    // 4x Deg90 restores every directional block.
+    for original in [&stair, &log, &door, &fence] {
+        let mut cur = original.clone();
+        for _ in 0..4 {
+            let (next, warnings) =
+                transform_block_state(&cur, RotationY::Deg90, Mirror::None, [0, 0, 0]);
+            assert!(warnings.is_empty());
+            cur = next;
+        }
+        assert_eq!(&cur, original);
+    }
+
+    // 2x MirrorX and 2x MirrorZ restore state.
+    for mirror in [Mirror::X, Mirror::Z] {
+        for original in [&stair, &log, &door, &fence] {
+            let (once, _) = transform_block_state(original, RotationY::Deg0, mirror, [0, 0, 0]);
+            let (twice, _) = transform_block_state(&once, RotationY::Deg0, mirror, [0, 0, 0]);
+            assert_eq!(&twice, original);
+        }
+    }
+
+    // Forward + inverse transform restores state.
+    let (fwd, _) = transform_block_state(&stair, RotationY::Deg90, Mirror::X, [1, 2, 3]);
+    assert_eq!(fwd.property("facing"), Some(&PropertyValue::from("east")));
+    assert_eq!(
+        fwd.property("shape"),
+        Some(&PropertyValue::from("inner_right"))
+    );
+    let (unrot, _) = transform_block_state(&fwd, RotationY::Deg270, Mirror::None, [1, 2, 3]);
+    let (restored, _) = transform_block_state(&unrot, RotationY::Deg0, Mirror::X, [1, 2, 3]);
+    assert_eq!(restored, stair);
+
+    // Unknown numeric directional property preserved with warning.
+    let (sign_rot, sign_warn) =
+        transform_block_state(&sign, RotationY::Deg90, Mirror::None, [5, 6, 7]);
+    assert_eq!(sign_rot, sign);
+    assert_eq!(sign_warn.len(), 1);
+    assert_eq!(sign_warn[0].at, Some([5, 6, 7]));
+    assert_eq!(sign_warn[0].property.as_deref(), Some("rotation"));
+
+    // Linear array: valid repetition across pages, overlap Reject / KeepFirst / KeepLast, step overflow.
+    let budget = Budget::new(1000, 1000);
+    let clip = Clipboard {
+        entries: vec![
+            ClipboardEntry {
+                offset: [0, 0, 0],
+                state: state("minecraft:stone_bricks"),
+            },
+            ClipboardEntry {
+                offset: [1, 0, 0],
+                state: state("minecraft:glass"),
+            },
+        ],
+    };
+
+    let arr = linear_array(
+        &clip,
+        [14, 0, 0],
+        3,
+        [2, 0, 0],
+        PasteOptions::default(),
+        ArrayOverlapPolicy::Reject,
+        budget,
+        |_| Some(air()),
+    )
+    .unwrap();
+    assert_eq!(arr.len(), 6);
+    assert_eq!(arr.touched_pages, vec![[0, 0, 0], [1, 0, 0]]);
+
+    // Overlapping step=1 collides stone_bricks and glass at [15,0,0].
+    assert!(matches!(
+        linear_array(
+            &clip,
+            [14, 0, 0],
+            2,
+            [1, 0, 0],
+            PasteOptions::default(),
+            ArrayOverlapPolicy::Reject,
+            budget,
+            |_| Some(air()),
+        ),
+        Err(ToolError::ConflictingIntent { at: [15, 0, 0] })
+    ));
+
+    let keep_first = linear_array(
+        &clip,
+        [14, 0, 0],
+        2,
+        [1, 0, 0],
+        PasteOptions::default(),
+        ArrayOverlapPolicy::KeepFirst,
+        budget,
+        |_| Some(air()),
+    )
+    .unwrap();
+    assert_eq!(
+        keep_first
+            .intents
+            .iter()
+            .find(|i| i.at == [15, 0, 0])
+            .unwrap()
+            .state,
+        state("minecraft:glass")
+    );
+
+    let keep_last = linear_array(
+        &clip,
+        [14, 0, 0],
+        2,
+        [1, 0, 0],
+        PasteOptions::default(),
+        ArrayOverlapPolicy::KeepLast,
+        budget,
+        |_| Some(air()),
+    )
+    .unwrap();
+    assert_eq!(
+        keep_last
+            .intents
+            .iter()
+            .find(|i| i.at == [15, 0, 0])
+            .unwrap()
+            .state,
+        state("minecraft:stone_bricks")
+    );
+
+    // Step overflow & count == 0 rejected.
+    assert!(matches!(
+        linear_array(
+            &clip,
+            [i32::MAX, 0, 0],
+            2,
+            [1, 0, 0],
+            PasteOptions::default(),
+            ArrayOverlapPolicy::Reject,
+            budget,
+            |_| Some(air()),
+        ),
+        Err(ToolError::CoordinateOverflow { .. })
+    ));
+    assert!(matches!(
+        linear_array(
+            &clip,
+            [0, 0, 0],
+            0,
+            [1, 0, 0],
+            PasteOptions::default(),
+            ArrayOverlapPolicy::Reject,
+            budget,
+            |_| Some(air()),
+        ),
+        Err(ToolError::InvalidParameter { .. })
+    ));
 }

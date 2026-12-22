@@ -12,6 +12,7 @@ pub mod flood;
 pub mod ops;
 pub mod selection;
 pub mod shapes;
+pub mod transform;
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -29,6 +30,7 @@ pub use flood::{Connectivity, FloodConfig, flood_fill};
 pub use ops::{BatchOp, BlockFilter, WeightedEntry, WeightedPalette, apply_operation};
 pub use selection::{Selection, SelectionIter};
 pub use shapes::{Axis, ShapeMode, cylinder, ellipsoid, line, sphere};
+pub use transform::{ArrayOverlapPolicy, linear_array, transform_block_state};
 
 /// Scan and output limits supplied by the caller to bound memory and CPU time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

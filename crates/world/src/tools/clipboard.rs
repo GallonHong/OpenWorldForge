@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 
 use crate::block::BlockState;
-use crate::tools::{Box3i, Budget, Intent, IntentBatch, Selection, ToolError, build_batch};
+use crate::tools::{
+    Box3i, Budget, Intent, IntentBatch, Selection, ToolError, build_batch, transform_block_state,
+};
 
 /// Clockwise rotation around the +Y axis (when looking down from +Y toward -Y).
 ///
@@ -255,6 +257,7 @@ impl Clipboard {
         }
 
         let mut intents = Vec::new();
+        let mut warnings = Vec::new();
         let mut scanned = 0usize;
         let mut matched = 0usize;
         let mut unchanged = 0usize;
@@ -279,8 +282,16 @@ impl Clipboard {
                 continue;
             }
 
+            let (transformed_state, mut entry_warnings) = transform_block_state(
+                &entry.state,
+                options.transform.rotation,
+                options.transform.mirror,
+                dst,
+            );
+            warnings.append(&mut entry_warnings);
+
             matched += 1;
-            if current == entry.state {
+            if current == transformed_state {
                 unchanged += 1;
                 continue;
             }
@@ -292,17 +303,11 @@ impl Clipboard {
             }
             intents.push(Intent {
                 at: dst,
-                state: entry.state.clone(),
+                state: transformed_state,
             });
         }
 
-        Ok(build_batch(
-            intents,
-            scanned,
-            matched,
-            unchanged,
-            Vec::new(),
-        ))
+        Ok(build_batch(intents, scanned, matched, unchanged, warnings))
     }
 }
 
@@ -336,6 +341,7 @@ where
     }
 
     // 2. Overlay transformed destination states.
+    let mut warnings = Vec::new();
     let mut scanned = clipboard.entries.len();
     for entry in &clipboard.entries {
         if !options.include_air && entry.state.is_air() {
@@ -368,7 +374,14 @@ where
         if options.only_into_air && !current.is_air() {
             continue;
         }
-        target_states.insert(dst, entry.state.clone());
+        let (transformed_state, mut entry_warnings) = transform_block_state(
+            &entry.state,
+            options.transform.rotation,
+            options.transform.mirror,
+            dst,
+        );
+        warnings.append(&mut entry_warnings);
+        target_states.insert(dst, transformed_state);
     }
 
     let mut intents = Vec::new();
@@ -395,11 +408,5 @@ where
         });
     }
 
-    Ok(build_batch(
-        intents,
-        scanned,
-        matched,
-        unchanged,
-        Vec::new(),
-    ))
+    Ok(build_batch(intents, scanned, matched, unchanged, warnings))
 }
