@@ -1,5 +1,12 @@
 import * as T from 'three';
-import type { FaceIndex, FaceTexture, PackSource, StateKey, VoxelPreview } from '@owf/client';
+import {
+  createResolver,
+  type FaceIndex,
+  type FaceTexture,
+  type PackSource,
+  type StateKey,
+  type VoxelPreview,
+} from '@owf/client';
 
 export type Surface = FaceTexture & {
   layer: number;
@@ -14,6 +21,7 @@ export type TextureReport = {
   total: number;
   layers: number;
   failed: number;
+  warnings: readonly string[];
 };
 export type Textures = { pixels: T.DataArrayTexture; report: TextureReport; animated: boolean };
 
@@ -40,7 +48,7 @@ const bedrock: Record<string, string> = {
   gold_block: 'gold_block',
 };
 
-// Fallback for packs without models. The full resolver can be layered ahead of this lookup.
+// Conventional filenames for packs that have no resolvable model for this face.
 export function directFace(
   pack: PackSource,
   state: StateKey,
@@ -144,7 +152,9 @@ export async function buildTextures(
     total: 0,
     layers: 0,
     failed: 0,
+    warnings: [],
   };
+  const resolver = createResolver(packs);
   const visible = new Map<number, number>();
   for (const page of world.pages)
     for (const q of page.quads) {
@@ -159,8 +169,21 @@ export async function buildTextures(
     const state = world.palette[Math.floor(key / 6)]!;
     const idx = (key % 6) as FaceIndex;
     report.total += area;
+    const mapped = await resolver.resolve(state, idx);
+    const owner = mapped && packs.find((p) => p.key === mapped.pack);
+    let useLower = false;
     for (const pack of packs) {
-      const face = directFace(pack, state, idx);
+      signal.throwIfAborted();
+      // A lower pack's model can reference a higher pack's PNG. Follow the
+      // resolved path even when the PNG name differs from the block ID.
+      if (pack === owner) useLower = true;
+      const sameEdition = owner && owner.edition === pack.edition;
+      const face =
+        mapped && sameEdition && pack.paths.has(mapped.path)
+          ? { ...mapped, pack: pack.key }
+          : sameEdition && !useLower
+            ? undefined
+            : directFace(pack, state, idx);
       if (!face) continue;
       const address = pack.key + '/' + face.path;
       if (!slots.has(address) && report.layers * stride < pixels.length) {
@@ -191,6 +214,7 @@ export async function buildTextures(
     )
       report.missing.push(state.id);
   }
+  report.warnings = resolver.warnings;
   const layers = Math.max(1, report.layers);
   const texture = new T.DataArrayTexture(pixels.slice(0, layers * stride), size, size, layers);
   texture.colorSpace = T.SRGBColorSpace;

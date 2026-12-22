@@ -1,6 +1,6 @@
 # OpenWorldForge 协作约定
 
-先读 README、docs/ARCHITECTURE.md、docs/CONTRACTS.md 和 docs/ROADMAP.md。启动与验证见 docs/DEVELOPMENT.md。当前为 P1-05 只读方块检查，预览输入范围见 docs/VOXEL_PREVIEW.md。按当前任务的范围工作。
+先读 README、docs/ARCHITECTURE.md、docs/CONTRACTS.md 和 docs/ROADMAP.md。启动与验证见 docs/DEVELOPMENT.md。当前为 P1-06 只读材质预览，输入范围见 docs/VOXEL_PREVIEW.md 与 docs/RESOURCE_PACKS.md。按当前任务的范围工作。
 
 界面任务先读 docs/UI_GUIDELINES.md。优先复用 packages/ui 的变量与基础组件，保持工具栏、菜单、快捷键和三维视口的状态一致。
 

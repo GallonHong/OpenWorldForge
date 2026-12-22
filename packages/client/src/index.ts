@@ -3,6 +3,7 @@ import fixture from '../../../contracts/bootstrap.example.json';
 export * from './voxels';
 export * from './resources/pack';
 export type * from './resources/types';
+export { createResolver } from './resources/resolver';
 
 export interface Bootstrap {
   protocolVersion: 1;

@@ -4,7 +4,7 @@
 
 OpenWorldForge is an early-stage desktop editor for Minecraft worlds. The current bootstrap displays a read-only 3D scene and verifies the Rust connection.
 
-> **P1-05 · 只读方块检查。** 在桌面版点击“打开世界”，选择 Java 存档的 `region/r.x.z.mca` 或基岩版 `.mcstructure`。单击方块看世界坐标和属性，按 F 聚焦。也可从“场景 → 体素示例 · 石门遗址”试用。详见[读取范围与操作说明](docs/VOXEL_PREVIEW.md)。暂不支持写入世界、导出、完整基岩版存档或 MCP 工作台。
+> **P1-06 · 体素材质。** 点击“资源包 → 打开体素示例”，使用本机原版贴图或导入自己的资源包。桌面版也可打开 Java 存档的 `region/r.x.z.mca` 和基岩版 `.mcstructure`，单击方块查看坐标和命中面材质。详见[资源包管理](docs/RESOURCE_PACKS.md)与[只读预览范围](docs/VOXEL_PREVIEW.md)。暂不支持写入世界、导出、完整基岩版存档或 MCP 工作台。
 
 ## 启动
 

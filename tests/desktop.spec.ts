@@ -96,18 +96,37 @@ test('Tauri IPC and dock restore', async ({}, testInfo) => {
     const canvas = page.locator('canvas');
     const bounds = (await canvas.boundingBox())!;
     const viewport = page.getByRole('region', { name: '三维视口' });
-    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-    await page.mouse.down({ button: 'right' });
-    await expect(viewport).toHaveAttribute('data-flight', 'true');
-    const initial = await canvas.screenshot();
-    await page.keyboard.down('w');
-    try {
-      await expect.poll(async () => !(await canvas.screenshot()).equals(initial)).toBe(true);
-    } finally {
-      await page.keyboard.up('w');
-      await page.mouse.up({ button: 'right' });
-    }
+    const x = bounds.x + bounds.width / 2;
+    const y = bounds.y + bounds.height / 2;
+    // Compare the model, outside the compass and changing flight hints.
+    const shot = () => page.screenshot({ clip: { x: x - 96, y: y - 96, width: 192, height: 192 } });
+    await page.mouse.move(x, y);
+    const initial = await shot();
+    // Native WebView2 can lose the first capture as the new window gains focus.
+    // Retry only an interrupted gesture, never an unchanged render.
+    await expect
+      .poll(
+        async () => {
+          await page.mouse.down({ button: 'right' });
+          try {
+            await page.keyboard.down('w');
+            return await viewport.evaluate(async (el) => {
+              for (let n = 0; n < 5; n++) {
+                await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+                if (el.getAttribute('data-flight') !== 'true') return false;
+              }
+              return true;
+            });
+          } finally {
+            await page.keyboard.up('w');
+            await page.mouse.up({ button: 'right' });
+          }
+        },
+        { message: 'Right-button flight should hold capture across movement frames' },
+      )
+      .toBe(true);
     await expect(viewport).toHaveAttribute('data-flight', 'false');
+    expect((await shot()).equals(initial)).toBe(false);
     await page.keyboard.press('Shift+1');
     await page.keyboard.press('Home');
     await expect(page.getByLabel('切换视角')).toHaveValue('iso');

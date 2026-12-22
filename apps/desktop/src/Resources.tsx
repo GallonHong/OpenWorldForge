@@ -270,6 +270,14 @@ export function Resources({
               可见表面覆盖率 <b>{state.summary}</b> · {report.layers} 个纹理层
             </span>
             {report.failed > 0 && <p>{report.failed} 张贴图读取失败，已尝试下层资源</p>}
+            {report.warnings.length > 0 && (
+              <details>
+                <summary>解析提示 · {report.warnings.length}</summary>
+                {report.warnings.map((message, index) => (
+                  <code key={index}>{message}</code>
+                ))}
+              </details>
+            )}
             {report.missing.length > 0 && (
               <details>
                 <summary>查看示意色回退项（最多 100 项）</summary>
