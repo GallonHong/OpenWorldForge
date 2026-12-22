@@ -1,3 +1,4 @@
+import type { AssetMeta, PlacementStats } from './assets';
 import type { BlueprintInfo } from './blueprints';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import fixture from '../../../contracts/voxel.example.json';
@@ -8,6 +9,8 @@ export type EditStatus = {
   clipboard?: XYZ;
   destination?: [XYZ, XYZ];
   warning?: string;
+  placement?: PlacementStats;
+  assets?: AssetMeta[];
   protected: [XYZ, XYZ] | null;
   token: number;
   revision: number;
@@ -41,6 +44,15 @@ export type SelectionTool =
       brush: Brush;
       diagonal: boolean;
       strict: boolean;
+    }
+  | {
+      mode: 'place';
+      asset_id: number;
+      asset_version: number;
+      target: XYZ;
+      anchor: XYZ;
+      orientation: Orientation;
+      empty: boolean;
     };
 export type EditAction =
   | { action: 'copy'; source: Selection }
@@ -182,6 +194,33 @@ export function parsePreview(raw: unknown): VoxelPreview {
           !status.destination.every(xyz) ||
           status.destination[0].some((n, i) => n > status.destination![1][i]!))) ||
       (status.warning !== undefined && (!status.pending || typeof status.warning !== 'string')) ||
+      (status.placement !== undefined &&
+        (!status.placement ||
+          ![
+            status.placement.added,
+            status.placement.replaced,
+            status.placement.cleared,
+            status.placement.skipped,
+            status.placement.conflicts,
+          ].every((n) => Number.isInteger(n) && n >= 0) ||
+          (status.placement.first_conflict !== undefined &&
+            !xyz(status.placement.first_conflict)) ||
+          (status.placement.conflict_reason !== undefined &&
+            typeof status.placement.conflict_reason !== 'string'))) ||
+      (status.assets !== undefined &&
+        (!Array.isArray(status.assets) ||
+          !status.assets.every(
+            (a) =>
+              a &&
+              Number.isSafeInteger(a.id) &&
+              Number.isInteger(a.version) &&
+              typeof a.name === 'string' &&
+              ['schem', 'litematic', 'nbt', 'mcstructure'].includes(a.format) &&
+              ['java', 'bedrock'].includes(a.platform) &&
+              xyz(a.size) &&
+              xyz(a.source_offset) &&
+              Array.isArray(a.warnings),
+          ))) ||
       !Number.isSafeInteger(status.token) ||
       status.token < 1 ||
       !Number.isInteger(status.revision) ||

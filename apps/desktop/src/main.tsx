@@ -37,6 +37,10 @@ import {
   connect,
   guardDesktopClose,
   fileInput,
+  assetInput,
+  importAsset,
+  removeAsset,
+  clearAssets,
   editWorld,
   saveCopy,
   exportStructure,
@@ -68,6 +72,7 @@ import { Outliner, Inspector } from './ScenePanels';
 import { BlockPanel, WorldPanel, type LoadedWorld } from './WorldPanels';
 import { Workspace, useWorkspace } from './Workspace';
 import { EditPanel, ConfirmEdit, targetBox, type EditCommands } from './EditPanel';
+import { AssetPanel } from './AssetPanel';
 import { Resources, useResources } from './Resources';
 import './style.css';
 
@@ -201,6 +206,53 @@ function App() {
   function setCorners(value: Selection | null) {
     setRange(value);
     viewer.current?.setSelection(value);
+  }
+  async function handleImportAsset(file: File) {
+    if (!edit || !world || busy) return;
+    setBusy(true);
+    setLoadError('');
+    try {
+      const payload = await assetInput(file);
+      const meta = await importAsset(edit.token, payload);
+      setWorld((prev) => {
+        if (!prev || !prev.data.edit) return prev;
+        const nextAssets = [...(prev.data.edit.assets ?? []), meta];
+        return { ...prev, data: { ...prev.data, edit: { ...prev.data.edit, assets: nextAssets } } };
+      });
+      setNotice(`已导入素材 ${meta.name}（${meta.size.join('×')} · ${meta.block_count} 格）`);
+    } catch (reason) {
+      setLoadError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function handleRemoveAsset(assetId: number) {
+    if (!edit || !world || busy) return;
+    setBusy(true);
+    setLoadError('');
+    try {
+      const data = await removeAsset(edit.token, assetId);
+      viewer.current?.loadWorld(data, true);
+      setWorld({ ...world, data });
+    } catch (reason) {
+      setLoadError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function handleClearAssets() {
+    if (!edit || !world || busy) return;
+    setBusy(true);
+    setLoadError('');
+    try {
+      const data = await clearAssets(edit.token);
+      viewer.current?.loadWorld(data, true);
+      setWorld({ ...world, data });
+    } catch (reason) {
+      setLoadError(String(reason));
+    } finally {
+      setBusy(false);
+    }
   }
   async function run(action: EditAction) {
     if (!edit || !world || busy) return;
@@ -789,16 +841,32 @@ function App() {
             <BlockPanel
               editor={
                 edit && (
-                  <EditPanel
-                    commands={editCommands}
-                    key={sessionKey}
-                    hit={block}
-                    box={range ?? blank}
-                    data={world.data}
-                    run={run}
-                    change={setCorners}
-                    busy={busy}
-                  />
+                  <>
+                    <AssetPanel
+                      key={`asset-${sessionKey}`}
+                      desktop={desktop}
+                      busy={busy}
+                      pending={pending}
+                      assets={edit.assets ?? []}
+                      placement={edit.placement}
+                      hit={block}
+                      defaultTarget={block?.at ?? boxTarget?.min ?? world.data.min}
+                      onImport={(file) => void handleImportAsset(file)}
+                      onRemove={(id) => void handleRemoveAsset(id)}
+                      onClear={() => void handleClearAssets()}
+                      onRun={(action) => void run(action)}
+                    />
+                    <EditPanel
+                      commands={editCommands}
+                      key={sessionKey}
+                      hit={block}
+                      box={range ?? blank}
+                      data={world.data}
+                      run={run}
+                      change={setCorners}
+                      busy={busy}
+                    />
+                  </>
                 )
               }
               hit={block}
