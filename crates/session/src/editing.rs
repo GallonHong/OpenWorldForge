@@ -1,6 +1,46 @@
 //! Single-user working copy. Each mutation is validated and meshed before it replaces the live state.
 use crate::voxels::{self, Preview};
 use owf_formats::Volume;
+use owf_world::tools::{
+    BatchOp, BlockFilter, Box3i, Budget, IntentBatch, Selection, apply_operation,
+};
+use std::collections::BTreeSet;
+type PageSet = BTreeSet<[i32; 3]>;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Pattern {
+    #[default]
+    Fill,
+    Shell,
+    Walls,
+    Outline,
+    Line,
+}
+
+#[derive(Default, Clone)]
+struct Effect {
+    changed: usize,
+    invalidate: PageSet,
+    cells: Vec<[i32; 3]>,
+}
+fn affected(batch: &IntentBatch) -> PageSet {
+    let mut pages: PageSet = batch.touched_pages.iter().copied().collect();
+    for intent in &batch.intents {
+        let (page, _) = split(intent.at);
+        for axis in 0..3 {
+            let delta = match intent.at[axis].rem_euclid(16) {
+                0 => -1,
+                15 => 1,
+                _ => continue,
+            };
+            let mut adjacent = page;
+            adjacent[axis] += delta;
+            pages.insert(adjacent);
+        }
+    }
+    pages
+}
 use owf_world::{
     block::{BlockState, PropertyValue},
     grid::split,
@@ -59,6 +99,8 @@ pub struct Stroke {
     max: [i32; 3],
     brush: Brush,
     #[serde(default)]
+    pattern: Pattern,
+    #[serde(default)]
     filter: Option<Brush>,
     #[serde(default)]
     empty_only: bool,
@@ -78,61 +120,86 @@ impl Stroke {
         }
         Ok(n as usize)
     }
-    fn apply(&self, world: &mut Volume) -> Result<usize> {
-        self.size()?;
-        let target = world.register(self.brush.state()?)?;
-        let filter = self.filter.as_ref().map(Brush::state).transpose()?;
-        let mut changed = 0;
-        for x in self.min[0]..=self.max[0] {
-            for y in self.min[1]..=self.max[1] {
-                for z in self.min[2]..=self.max[2] {
-                    let at = [x, y, z];
-                    let existing = world.grid.get(at).copied();
-                    let known = match world.source {
-                        "demo" => {
-                            (-64..64).contains(&x)
-                                && (-64..64).contains(&z)
-                                && (0..128).contains(&y)
-                        }
-                        "java" => world.known_pages.contains(&split(at).0),
-                        _ => existing.is_some(),
-                    };
-                    if !known {
-                        return Err("选区包含未载入的格子，整笔修改已拒绝");
-                    }
-                    let old = existing.unwrap_or(0);
-                    if self.empty_only && old != 0 {
-                        return Err("目标位置已有方块");
-                    }
-                    if filter
-                        .as_ref()
-                        .is_some_and(|s| *s != world.states[old as usize])
-                        || old == target
-                    {
-                        continue;
-                    }
-                    if target == 0 {
-                        world.grid.insert(at, 0);
-                        world.counts[old as usize] -= 1;
-                    } else {
-                        world.put(at, target)?;
-                    }
-                    changed += 1;
+    fn apply(&self, world: &mut Volume) -> Result<Effect> {
+        let size = self.size()?;
+        if serde_json::to_vec(&self.brush)
+            .map_err(|_| "无效笔刷")?
+            .len()
+            .saturating_mul(size)
+            > 16 * 1024 * 1024
+        {
+            return Err("笔刷数据过大，请缩小选区");
+        }
+        let bounds = Box3i::new(self.min, self.max).map_err(|_| "无效选区")?;
+        let budget = Budget::new(MAX_CELLS, MAX_CELLS);
+        let selection = match self.pattern {
+            Pattern::Fill => Selection::from_box(bounds, budget),
+            Pattern::Shell => Selection::box_shell(bounds, 1, budget),
+            Pattern::Walls => Selection::box_walls(bounds, 1, budget),
+            Pattern::Outline => Selection::box_outline(bounds, 1, budget),
+            Pattern::Line => owf_world::tools::line(self.min, self.max, budget),
+        }
+        .map_err(|_| "选区无法生成或超出预算")?;
+        let state = self.brush.state()?;
+        let op = if let Some(filter) = &self.filter {
+            BatchOp::Replace {
+                filter: BlockFilter::Exact(filter.state()?),
+                target: state,
+            }
+        } else {
+            BatchOp::Set(state)
+        };
+        let batch = apply_operation(&selection, &op, budget, |at| {
+            let existing = world.grid.get(at).copied();
+            let [x, y, z] = at;
+            let known = match world.source {
+                "demo" => (-64..64).contains(&x) && (-64..64).contains(&z) && (0..128).contains(&y),
+                "java" => world.known_pages.contains(&split(at).0),
+                _ => existing.is_some(),
+            };
+            known.then(|| world.states[existing.unwrap_or(0) as usize].clone())
+        })
+        .map_err(|_| "选区包含未载入的格子，整笔修改已拒绝")?;
+        if self.empty_only
+            && selection
+                .iter()
+                .any(|at| world.grid.get(at).is_some_and(|id| *id != 0))
+        {
+            return Err("目标位置已有方块");
+        }
+        let effect = Effect {
+            changed: batch.stats.emitted,
+            invalidate: affected(&batch),
+            cells: batch.intents.iter().map(|i| i.at).collect(),
+        };
+        for intent in batch.intents {
+            let at = intent.at;
+            let target = world.register(intent.state)?;
+            if target == 0 {
+                if let Some(old) = world.grid.insert(at, 0).filter(|&v| v != 0) {
+                    world.counts[old as usize] -= 1;
                 }
+            } else {
+                world.put(at, target)?;
             }
         }
-        Ok(changed)
+        Ok(effect)
     }
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct History {
+    #[serde(default)]
+    protected: Option<[[i32; 3]; 2]>,
     steps: Vec<Stroke>,
     cursor: usize,
     revision: u32,
 }
 impl History {
     fn validate(&self) -> Result<()> {
+        if let Some([a, b]) = self.protected {
+            Box3i::new(a, b).map_err(|_| "保护区无效")?;
+        }
         if self.steps.len() > MAX_STEPS || self.cursor > self.steps.len() {
             return Err("工程历史无效或超过 256 步");
         }
@@ -149,6 +216,7 @@ impl History {
 
 #[derive(Serialize)]
 pub struct Status {
+    pub protected: Option<[[i32; 3]; 2]>,
     pub token: u64,
     pub revision: u32,
     pub undo: bool,
@@ -159,6 +227,8 @@ pub struct Status {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum Action {
+    Protect { min: [i32; 3], max: [i32; 3] },
+    Unlock,
     Preview { stroke: Stroke },
     Commit,
     Cancel,
@@ -169,6 +239,10 @@ pub enum Action {
 pub struct Editor {
     source: Vec<u8>,
     base: Volume,
+    current: Volume,
+    effects: Vec<Effect>,
+    cache: Vec<voxels::Page>,
+    preview_effect: Effect,
     history: History,
     pending: Option<Stroke>,
     token: u64,
@@ -198,7 +272,16 @@ impl Editor {
         } else {
             owf_formats::decode(&source)?
         };
+        let mut current = base.clone();
+        let mut effects = Vec::new();
+        for stroke in &history.steps[..history.cursor] {
+            effects.push(stroke.apply(&mut current)?);
+        }
         let mut editor = Self {
+            current,
+            effects,
+            cache: Vec::new(),
+            preview_effect: Effect::default(),
             source,
             base,
             saved: history.revision,
@@ -219,10 +302,24 @@ impl Editor {
         let (mut low, mut high) = (self.low, self.high);
         let mut pending = None;
         let mut commit = false;
+        let mut world = self.current.clone();
+        let mut effect = Effect::default();
+        let mut rebuild_all = false;
         if self.pending.is_some() && !matches!(action, Action::Cancel | Action::Commit) {
             return Err("请先应用或取消当前预览");
         }
+        let cancel = matches!(action, Action::Cancel);
         match action {
+            Action::Protect { min, max } => {
+                if next.protected.is_some() {
+                    return Err("请先解除已有保护区");
+                }
+                Box3i::new(min, max).map_err(|_| "保护区范围无效")?;
+                next.protected = Some([min, max]);
+            }
+            Action::Unlock => {
+                next.protected = None;
+            }
             Action::Preview { stroke } => {
                 stroke.size()?;
                 if stroke.min[1] < low || stroke.max[1] > high {
@@ -239,30 +336,45 @@ impl Editor {
                     return Err("没有可撤销的操作");
                 }
                 next.cursor -= 1;
+                effect = self.effects[next.cursor].clone();
+                world = self.base.clone();
+                for s in &next.steps[..next.cursor] {
+                    s.apply(&mut world)?;
+                }
             }
             Action::Redo => {
                 if next.cursor >= next.steps.len() {
                     return Err("没有可重做的操作");
                 }
+                effect = next.steps[next.cursor].apply(&mut world)?;
                 next.cursor += 1;
             }
             Action::Slice { low: a, high: b } => {
+                rebuild_all = true;
                 low = a;
                 high = b;
             }
-            Action::Cancel => {}
+            Action::Cancel => {
+                effect = self.preview_effect.clone();
+            }
         }
         if let Some(stroke) = &pending {
             next.steps.truncate(next.cursor);
             next.steps.push(stroke.clone());
             next.cursor += 1;
             next.validate()?;
+            if serde_json::to_vec(&next)
+                .map_err(|_| "工程序列化失败")?
+                .len()
+                > 2_097_152 - 128
+            {
+                return Err("工程记录过大，无法保存本次操作");
+            }
         }
-        let mut world = self.base.clone();
-        let mut changed = 0;
-        for stroke in &next.steps[..next.cursor] {
-            changed = stroke.apply(&mut world)?;
+        if let Some(s) = &pending {
+            effect = s.apply(&mut world)?;
         }
+        let changed = effect.changed;
         if pending.is_some() && changed == 0 {
             return Err("没有匹配的变化");
         }
@@ -272,12 +384,36 @@ impl Editor {
         if pending.is_some() {
             next = self.history.clone();
         }
-        if next.cursor != self.history.cursor {
+        if !cancel && let Some([min, max]) = next.protected {
+            let guard = Box3i::new(min, max).map_err(|_| "保护区无效")?;
+            if effect.cells.iter().any(|at| guard.contains(*at)) {
+                return Err("修改涉及受保护方块，整笔操作已取消");
+            }
+        }
+        if next.cursor != self.history.cursor || next.protected != self.history.protected {
             next.revision = next.revision.checked_add(1).ok_or("修订号已达上限")?;
         }
-        let mut result = voxels::render(world, low, high)?;
+        let mut result = voxels::render_cached(
+            world.clone(),
+            low,
+            high,
+            if rebuild_all { &[] } else { &self.cache },
+            &effect.invalidate,
+            !rebuild_all,
+        )?;
+        self.cache = result.pages.clone();
+        if pending.is_some() {
+            self.preview_effect = effect;
+        } else {
+            if next.cursor > self.history.cursor {
+                self.effects.truncate(self.history.cursor);
+                self.effects.push(effect);
+            }
+            self.current = world;
+        }
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
         result.edit = Some(Status {
+            protected: next.protected,
             token,
             revision: next.revision,
             undo: next.cursor > 0,
@@ -308,5 +444,117 @@ impl Editor {
     }
     pub fn mark_saved(&mut self) {
         self.saved = self.history.revision;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn example() -> Action {
+        serde_json::from_str(include_str!("../../../contracts/edit.example.json")).unwrap()
+    }
+    fn demo() -> Editor {
+        Editor::open(vec![0], i32::MIN, i32::MAX).unwrap().0
+    }
+    fn surface(mut preview: Preview) -> serde_json::Value {
+        preview.edit = None;
+        serde_json::to_value(preview).unwrap()
+    }
+    #[test]
+    fn preview_cancel_and_replay_across_negative_seams() {
+        let mut e = demo();
+        let original = e.export(e.token).unwrap();
+        let before = e.token;
+        let p = e.run(before, example()).unwrap();
+        assert_eq!(p.edit.as_ref().unwrap().pending, 5);
+        assert_eq!(e.history.revision, 0);
+        assert!(e.export(e.token).is_err());
+        assert!(e.run(before, Action::Commit).is_err());
+        let cancel = e.run(e.token, Action::Cancel).unwrap();
+        assert_eq!(surface(cancel), surface(voxels::preview(&[0]).unwrap()));
+        assert_eq!(original, e.export(e.token).unwrap());
+        e.run(e.token, example()).unwrap();
+        let commit = e.run(e.token, Action::Commit).unwrap();
+        assert_eq!(surface(p), surface(commit));
+        let dirty = &e.effects[0].invalidate;
+        assert!(dirty.contains(&[-1, 4, 0]) && dirty.contains(&[0, 4, -1]));
+        let undo = e.run(e.token, Action::Undo).unwrap();
+        assert_eq!(surface(undo), surface(voxels::preview(&[0]).unwrap()));
+        let bytes = e.export(e.token).unwrap();
+        let (mut reopened, view) = Editor::open(bytes, i32::MIN, i32::MAX).unwrap();
+        assert!(view.edit.unwrap().redo);
+        let redo = reopened.run(reopened.token, Action::Redo).unwrap();
+        let expected = voxels::render_cached(
+            reopened.current.clone(),
+            i32::MIN,
+            i32::MAX,
+            &[],
+            &PageSet::new(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(surface(redo), surface(expected));
+        assert!(reopened.run(reopened.token, example()).is_err());
+    }
+    #[test]
+    fn protected_cell_rejects_entire_stroke_and_undo() {
+        let mut e = demo();
+        let lock = || Action::Protect {
+            min: [-1, 71, 0],
+            max: [0, 71, 0],
+        };
+        e.run(e.token, lock()).unwrap();
+        let bytes = e.export(e.token).unwrap();
+        assert!(e.run(e.token, example()).is_err());
+        assert_eq!(bytes, e.export(e.token).unwrap());
+        e.run(e.token, Action::Unlock).unwrap();
+        e.run(e.token, example()).unwrap();
+        e.run(e.token, Action::Commit).unwrap();
+        e.run(e.token, lock()).unwrap();
+        assert!(e.run(e.token, Action::Undo).is_err());
+        let (mut copy, _) = Editor::open(e.export(e.token).unwrap(), 0, 127).unwrap();
+        assert!(copy.run(copy.token, Action::Undo).is_err());
+        copy.run(copy.token, Action::Unlock).unwrap();
+        copy.run(copy.token, Action::Undo).unwrap();
+    }
+    #[test]
+    fn deleting_the_last_visible_cells_keeps_commit_and_undo_available() {
+        let (mut e, _) = Editor::open(vec![0], 71, 71).unwrap();
+        let Action::Preview { mut stroke } = example() else {
+            unreachable!()
+        };
+        stroke.brush.id = "minecraft:air".into();
+        stroke.brush.properties.clear();
+        assert!(
+            e.run(e.token, Action::Preview { stroke })
+                .unwrap()
+                .pages
+                .is_empty()
+        );
+        assert!(e.run(e.token, Action::Commit).unwrap().pages.is_empty());
+        assert!(!e.run(e.token, Action::Undo).unwrap().pages.is_empty());
+    }
+    #[test]
+    fn unknown_and_over_budget_never_publish() {
+        let mut e = demo();
+        let token = e.token;
+        for max in [64, i32::MAX] {
+            let Action::Preview { mut stroke } = example() else {
+                unreachable!()
+            };
+            stroke.max[0] = max;
+            assert!(e.run(token, Action::Preview { stroke }).is_err());
+            assert_eq!(e.token, token);
+            assert!(e.pending.is_none());
+        }
+        let Action::Preview { stroke } = example() else {
+            unreachable!()
+        };
+        let mut world = e.current.clone();
+        let mut one = stroke.clone();
+        one.min = [-1, 65, 1];
+        one.max = one.min;
+        let changes = one.apply(&mut world).unwrap();
+        assert_eq!(changes.invalidate, PageSet::from([[-1, 4, 0], [0, 4, 0]]));
     }
 }

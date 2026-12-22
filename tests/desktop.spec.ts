@@ -19,7 +19,7 @@ async function testPort() {
   return address.port;
 }
 
-async function withDesktop(profile: string, check: (page: Page) => Promise<void>) {
+async function withDesktop(profile: string, check: (page: Page, pid: number) => Promise<void>) {
   const port = await testPort();
   const endpoint = 'http://127.0.0.1:' + port;
   const child = spawn(
@@ -67,7 +67,7 @@ async function withDesktop(profile: string, check: (page: Page) => Promise<void>
       await expect(page.locator('[data-source=desktop]')).toHaveText('Rust 引擎已连接');
       await expect(page.getByText('浏览器模拟数据')).toHaveCount(0);
       await expect(page.locator('canvas')).toBeVisible();
-      await check(page);
+      await check(page, child.pid!);
     } finally {
       await browser.close();
     }
@@ -290,5 +290,75 @@ test('draw a box, preview, cancel, commit, undo, redo and reopen an independent 
     await expect(button('撤销')).toBeEnabled();
     if ((await readFile(saved)).equals(data)) await unlink(saved);
     expect(errors).toEqual([]);
+  });
+});
+test('edit imported Bedrock and negative Y Java cells, enforce protection and known bounds', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(100000);
+  await withDesktop(info.outputPath('native-edits'), async (page, pid) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const input = page.locator('input[aria-label="选择世界文件"]');
+    const open = (name: string, buffer: Buffer) =>
+      input.setInputFiles({ name, buffer, mimeType: 'application/octet-stream' });
+    const canvas = page.locator('canvas');
+    await open('oak.mcstructure', structureFixture());
+    await expect(page.getByText('3 个方块', { exact: true })).toBeVisible();
+    await page.getByLabel('切换视角').selectOption('top');
+    await canvas.click();
+    await button('锁定选区').click();
+    await expect(button('解除保护')).toBeEnabled();
+    await button('预览删除').click();
+    await expect(page.getByRole('alert')).toContainText('受保护');
+    await button('关闭').click();
+    await button('解除保护').click();
+    await expect(button('锁定选区')).toBeEnabled();
+    const end = page.getByLabel('终点X');
+    await end.fill('2');
+    await end.blur();
+    await button('预览删除').click();
+    await expect(page.getByRole('alert')).toContainText('未载入');
+    await button('关闭').click();
+    await end.fill('0');
+    await end.blur();
+    await page.getByLabel('编辑材质').selectOption({ label: '淡蓝玻璃' });
+    await button('预览').click();
+    await button('应用修改').click();
+    await expect(page.getByText('未保存 · r3')).toBeVisible();
+    await canvas.click();
+    await expect(page.locator('.state-title')).toContainText('minecraft:light_blue_stained_glass');
+    await page.getByLabel('切换视角').selectOption('perspective');
+    await page.screenshot({ path: info.outputPath('glass.png') });
+    const closing = page.waitForEvent('dialog');
+    execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).CloseMainWindow()`],
+      { windowsHide: true },
+    );
+    const prompt = await closing;
+    expect(prompt.message()).toContain('放弃修改并关闭');
+    await prompt.dismiss();
+    await expect(page.getByText('未保存 · r3')).toBeVisible();
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await open('r.-1.0.mca', regionFixture());
+    await expect(page.getByText('256 个方块', { exact: true })).toBeVisible();
+    await page.getByLabel('切换视角').selectOption('top');
+    await canvas.click();
+    await page.getByLabel('编辑材质').selectOption({ label: '圆石' });
+    await page.getByLabel('编辑方式').selectOption('place');
+    await button('预览').click();
+    await button('应用修改').click();
+    await expect(page.getByText('257 个方块', { exact: true })).toBeVisible();
+    await canvas.click();
+    await expect(page.locator('.state-title')).toContainText('minecraft:cobblestone');
+    await expect(page.getByRole('region', { name: '方块细节' })).toContainText('-12');
+    await button('撤销').click();
+    await expect(page.getByText('256 个方块', { exact: true })).toBeVisible();
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await button('返回小屋').click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
   });
 });

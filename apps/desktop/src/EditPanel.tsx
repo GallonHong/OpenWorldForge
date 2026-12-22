@@ -78,11 +78,15 @@ export function EditPanel({
         ...region,
         brush: erase ? { id: 'minecraft:air' } : brush,
         filter,
+        pattern:
+          !erase && (op === 'shell' || op === 'walls' || op === 'outline' || op === 'line')
+            ? op
+            : 'fill',
         empty_only: !erase && op === 'place',
       },
     });
   }
-  const needsHit = op !== 'fill' && !selected;
+  const needsHit = (op === 'match' || op === 'place') && !selected;
   return (
     <div className="edit-panel">
       <div className="selection-head">
@@ -151,6 +155,10 @@ export function EditPanel({
       <div className="edit-row">
         <select aria-label="编辑方式" value={op} onChange={(e) => select(e.target.value)}>
           <option value="fill">填充选区</option>
+          <option value="shell">空心外壳</option>
+          <option value="walls">四面墙</option>
+          <option value="outline">立体边框</option>
+          <option value="line">对角连线</option>
           <option value="match">替换同状态</option>
           <option value="place">贴面放置</option>
         </select>

@@ -1,0 +1,16 @@
+{
+  "action": "preview",
+  "stroke": {
+    "min": [-2, 71, 0],
+    "max": [2, 71, 0],
+    "brush": {
+      "id": "minecraft:oak_stairs",
+      "properties": {
+        "facing": "north",
+        "half": "bottom",
+        "shape": "straight"
+      }
+    },
+    "pattern": "fill"
+  }
+}

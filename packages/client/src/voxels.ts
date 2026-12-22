@@ -4,6 +4,7 @@ import fixture from '../../../contracts/voxel.example.json';
 export type XYZ = [number, number, number];
 export type Quad = [number, number, number, number, number, number, number];
 export type EditStatus = {
+  protected: [XYZ, XYZ] | null;
   token: number;
   revision: number;
   undo: boolean;
@@ -14,9 +15,16 @@ export type EditStatus = {
 export type Brush = { id: string; properties?: Record<string, string | number | boolean> };
 export type Selection = { min: XYZ; max: XYZ };
 export type EditAction =
+  | ({ action: 'protect' } & Selection)
+  | { action: 'unlock' }
   | {
       action: 'preview';
-      stroke: Selection & { brush: Brush; filter?: Brush; empty_only?: boolean };
+      stroke: Selection & {
+        brush: Brush;
+        filter?: Brush;
+        empty_only?: boolean;
+        pattern?: 'fill' | 'walls' | 'shell' | 'outline' | 'line';
+      };
     }
   | { action: 'commit' | 'cancel' | 'undo' | 'redo' }
   | { action: 'slice'; low: number; high: number };
@@ -111,6 +119,26 @@ export function parsePreview(raw: unknown): VoxelPreview {
     Array.isArray(a) &&
     a.length === 3 &&
     a.every((n) => Number.isInteger(n) && n >= -2147483648 && n <= 2147483647);
+  const status = v?.edit;
+  if (
+    status !== undefined &&
+    (!status ||
+      !Number.isSafeInteger(status.token) ||
+      status.token < 1 ||
+      !Number.isInteger(status.revision) ||
+      status.revision < 0 ||
+      status.revision > 4294967295 ||
+      !Number.isInteger(status.pending) ||
+      status.pending < 0 ||
+      status.pending > 65536 ||
+      ![status.dirty, status.undo, status.redo].every((x) => typeof x === 'boolean') ||
+      (status.protected !== null &&
+        (!Array.isArray(status.protected) ||
+          status.protected.length !== 2 ||
+          !status.protected.every(xyz) ||
+          status.protected[0].some((v, i) => v > status.protected![1][i]!))))
+  )
+    fail();
   if (
     !v ||
     v.version !== 1 ||
@@ -127,6 +155,7 @@ export function parsePreview(raw: unknown): VoxelPreview {
     !v.palette.every(
       (m) =>
         m &&
+        (m.layer === undefined || m.layer === 'cutout' || m.layer === 'blend') &&
         typeof m.id === 'string' &&
         Number.isSafeInteger(m.count) &&
         m.count >= 0 &&
@@ -145,7 +174,8 @@ export function parsePreview(raw: unknown): VoxelPreview {
     v.secondary < 0
   )
     fail();
-  let total = 0;
+  let total = 0,
+    parts = 0;
   for (const page of v.pages) {
     if (
       !page ||
@@ -164,12 +194,21 @@ export function parsePreview(raw: unknown): VoxelPreview {
             p.every(Number.isInteger) &&
             p[3] > 0 &&
             p[3] < v.palette.length &&
-            p.slice(0, 3).every((x) => x >= 0 && x <= 15),
+            p
+              .slice(0, 3)
+              .every(
+                (x, i) =>
+                  x >= 0 &&
+                  x <= 15 &&
+                  page.at[i]! * 16 + x >= v.min[i]! &&
+                  page.at[i]! * 16 + x <= v.max[i]!,
+              ),
         ))
     )
       fail();
     total += page.quads.length + (page.parts?.length ?? 0);
-    if (total > 120000) fail();
+    parts += page.parts?.length ?? 0;
+    if (total > 120000 || parts > 12000) fail();
     for (const q of page.quads) {
       if (
         !Array.isArray(q) ||

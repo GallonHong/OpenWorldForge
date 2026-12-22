@@ -1,3 +1,4 @@
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import fixture from '../../../contracts/bootstrap.example.json';
 export * from './voxels';
@@ -39,4 +40,10 @@ export async function connect(): Promise<Connection> {
   if (!isTauri()) return { source: 'fixture', info: parseBootstrap(fixture) };
   // A desktop IPC error must remain visible. Never substitute sample data on failure.
   return { source: 'desktop', info: parseBootstrap(await invoke('bootstrap')) };
+}
+
+export function guardDesktopClose(canClose: () => boolean) {
+  return getCurrentWindow().onCloseRequested((event) => {
+    if (!canClose()) event.preventDefault();
+  });
 }

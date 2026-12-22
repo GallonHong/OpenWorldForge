@@ -196,7 +196,36 @@ pub fn linear_array<F>(
     options: PasteOptions,
     overlap: ArrayOverlapPolicy,
     budget: Budget,
+    read: F,
+) -> Result<IntentBatch, ToolError>
+where
+    F: FnMut([i32; 3]) -> Option<BlockState>,
+{
+    linear_array_cancellable(
+        clipboard,
+        base_anchor,
+        count,
+        step,
+        options,
+        overlap,
+        budget,
+        read,
+        || false,
+    )
+}
+
+/// Cancellation is checked during expansion and output collection.
+#[allow(clippy::too_many_arguments)]
+pub fn linear_array_cancellable<F>(
+    clipboard: &Clipboard,
+    base_anchor: [i32; 3],
+    count: usize,
+    step: [i32; 3],
+    options: PasteOptions,
+    overlap: ArrayOverlapPolicy,
+    budget: Budget,
     mut read: F,
+    mut is_cancelled: impl FnMut() -> bool,
 ) -> Result<IntentBatch, ToolError>
 where
     F: FnMut([i32; 3]) -> Option<BlockState>,
@@ -207,6 +236,9 @@ where
         });
     }
     let total_entries = (clipboard.entries.len() as u128) * (count as u128);
+    if total_entries == 0 {
+        return Ok(IntentBatch::default());
+    }
     if total_entries > budget.max_scanned as u128 {
         return Err(ToolError::ScanBudgetExceeded {
             limit: budget.max_scanned,
@@ -241,6 +273,9 @@ where
         }
 
         for entry in &clipboard.entries {
+            if is_cancelled() {
+                return Err(ToolError::Cancelled { scanned });
+            }
             if !options.include_air && entry.state.is_air() {
                 continue;
             }
@@ -295,6 +330,9 @@ where
     let mut matched = 0usize;
     let mut unchanged = 0usize;
     for (at, next_state) in planned {
+        if is_cancelled() {
+            return Err(ToolError::Cancelled { scanned });
+        }
         matched += 1;
         let orig = originals.get(&at).expect("recorded original");
         if *orig == next_state {

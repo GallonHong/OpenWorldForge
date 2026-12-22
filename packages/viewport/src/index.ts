@@ -91,7 +91,12 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     }),
   );
   frameBox.visible = fillBox.visible = false;
-  scene.add(frameBox, fillBox);
+  const lockedBox = new T.Box3Helper(new T.Box3(), 0xff9147);
+  (lockedBox.material as T.LineBasicMaterial).depthTest = false;
+  lockedBox.renderOrder = 5;
+  lockedBox.visible = false;
+  let previewing = false;
+  scene.add(frameBox, fillBox, lockedBox);
   let boxing = false;
   let range: Selection | null = null;
   let start: XYZ | undefined;
@@ -130,7 +135,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   function pick(e: PointerEvent) {
     const origin = down;
     down = null;
-    if (!origin || Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 4) return;
+    if (previewing || !origin || Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 4) return;
     cast(e);
     if (voxels) {
       selectBlock(voxels.pick(raycaster));
@@ -152,7 +157,10 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     );
   }
   function corner(e: PointerEvent) {
-    if (!boxing || !voxels || e.button !== 0 || !e.isPrimary) return;
+    const extendSelection =
+      e.shiftKey && (block || range) && controls.mouseButtons.LEFT === T.MOUSE.ROTATE;
+    if (previewing || (!boxing && !extendSelection) || !voxels || e.button !== 0 || !e.isPrimary)
+      return;
     e.preventDefault();
     e.stopImmediatePropagation();
     down = null;
@@ -288,6 +296,10 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
         voxels.dispose();
       }
       voxels = next;
+      const locked = world?.edit?.protected;
+      previewing = !!world?.edit?.pending;
+      lockedBox.visible = !!locked;
+      if (next && locked) lockedBox.box.copy(next.rangeBox(...locked)).expandByScalar(0.055);
       if (next) {
         scene.add(next.group);
         next.display(display);
@@ -419,6 +431,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       canvas.removeEventListener('pointermove', extend);
       canvas.removeEventListener('pointerup', finish, true);
       canvas.removeEventListener('lostpointercapture', finish);
+      lockedBox.dispose();
       frameBox.dispose();
       fillBox.geometry.dispose();
       fillBox.material.dispose();

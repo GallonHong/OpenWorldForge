@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import {
   connect,
+  guardDesktopClose,
   fileInput,
   editWorld,
   saveCopy,
@@ -63,7 +64,7 @@ import { Compass, type CompassHandle } from './Compass';
 import { Outliner, Inspector } from './ScenePanels';
 import { BlockPanel, WorldPanel, type LoadedWorld } from './WorldPanels';
 import { Workspace, useWorkspace } from './Workspace';
-import { EditPanel, ConfirmEdit } from './EditPanel';
+import { EditPanel, ConfirmEdit, targetBox } from './EditPanel';
 import { Resources, useResources } from './Resources';
 import './style.css';
 
@@ -108,6 +109,7 @@ function App() {
   const [boxing, setBoxing] = useState(false);
   const [saved, setSaved] = useState('');
   const edit = world?.data.edit;
+  const boxTarget = targetBox(block, range);
   const pending = edit?.pending ?? 0;
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -132,6 +134,28 @@ function App() {
   const display: Display = wire ? 'wire' : lighting;
   const ready = !!connection && !error;
   const desktop = connection?.source === 'desktop';
+  const closeGuard = useRef({ busy, changed: false });
+  closeGuard.current = { busy, changed: !!edit?.dirty || !!pending };
+  useEffect(() => {
+    if (!desktop) return;
+    const listen = guardDesktopClose(() => {
+      if (closeGuard.current.busy) {
+        setNotice('请等待当前操作完成');
+        return false;
+      }
+      return (
+        !closeGuard.current.changed ||
+        window.confirm('当前工程有未保存的修改或预览。放弃修改并关闭？')
+      );
+    });
+    void listen.catch(() => setLoadError('无法开启关闭提醒，请及时另存工程。'));
+    return () => {
+      void listen.then(
+        (stop) => stop(),
+        () => {},
+      );
+    };
+  }, [desktop]);
   const resources = useResources(world?.data, viewer, desktop);
   const canFocus =
     ready && (selected === 'scene' ? hidden.size < partIds.length : !hidden.has(selected));
@@ -183,6 +207,7 @@ function App() {
           : world.slice,
       });
       setBlock(null);
+      if (action.action === 'protect') setCorners({ min: action.min, max: action.max });
       if (action.action === 'preview')
         setCorners({ min: action.stroke.min, max: action.stroke.max });
       if (slice) {
@@ -546,6 +571,17 @@ function App() {
         {edit && (
           <>
             <Separator />
+            <ToolButton
+              icon={LockKeyhole}
+              label={edit.protected ? '解除保护' : '锁定选区'}
+              active={!!edit.protected}
+              compact
+              disabled={busy || !!pending || (!edit.protected && !boxTarget)}
+              onClick={() => {
+                if (edit.protected) void run({ action: 'unlock' });
+                else if (boxTarget) void run({ action: 'protect', ...boxTarget });
+              }}
+            />
             <ToolButton
               icon={Undo2}
               label="撤销"

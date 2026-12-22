@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "OpenWorldForge read-only voxel surface v1",
+  "title": "OpenWorldForge voxel surface v1",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "source", "min", "max", "palette", "pages", "chunks", "secondary"],
@@ -70,13 +70,15 @@
                 }
               ]
             }
+          },
+          "layer": {
+            "enum": ["cutout", "blend"]
           }
         }
       }
     },
     "pages": {
       "type": "array",
-      "minItems": 1,
       "maxItems": 640,
       "items": {
         "type": "object",
@@ -88,7 +90,6 @@
           },
           "quads": {
             "type": "array",
-            "minItems": 1,
             "maxItems": 24576,
             "items": {
               "type": "array",
@@ -133,8 +134,111 @@
               ],
               "items": false
             }
+          },
+          "parts": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4096,
+            "items": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "prefixItems": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 8191
+                }
+              ],
+              "items": false
+            }
           }
+        },
+        "anyOf": [
+          {
+            "required": ["parts"]
+          },
+          {
+            "properties": {
+              "quads": {
+                "type": "array",
+                "minItems": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    "edit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["token", "revision", "pending", "dirty", "undo", "redo", "protected"],
+      "properties": {
+        "token": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "pending": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "dirty": {
+          "type": "boolean"
+        },
+        "undo": {
+          "type": "boolean"
+        },
+        "redo": {
+          "type": "boolean"
+        },
+        "protected": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "$ref": "#/$defs/xyz"
+              }
+            }
+          ]
         }
+      }
+    }
+  },
+  "if": {
+    "required": ["edit"]
+  },
+  "else": {
+    "properties": {
+      "pages": {
+        "type": "array",
+        "minItems": 1
       }
     }
   }

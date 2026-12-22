@@ -27,10 +27,15 @@ pub use clipboard::{
     Clipboard, ClipboardEntry, Mirror, PasteOptions, RotationY, Transform, move_selection,
 };
 pub use flood::{Connectivity, FloodConfig, flood_fill};
-pub use ops::{BatchOp, BlockFilter, WeightedEntry, WeightedPalette, apply_operation};
+pub use ops::{
+    BatchOp, BlockFilter, WeightedEntry, WeightedPalette, apply_operation,
+    apply_operation_cancellable,
+};
 pub use selection::{Selection, SelectionIter};
 pub use shapes::{Axis, ShapeMode, cylinder, ellipsoid, line, sphere};
-pub use transform::{ArrayOverlapPolicy, linear_array, transform_block_state};
+pub use transform::{
+    ArrayOverlapPolicy, linear_array, linear_array_cancellable, transform_block_state,
+};
 
 /// Scan and output limits supplied by the caller to bound memory and CPU time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

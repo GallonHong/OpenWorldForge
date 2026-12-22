@@ -1,16 +1,22 @@
 # 首版编辑契约与共用样本
 
-**设计版本 0.1。** 已实现启动握手、三维坐标往返与稀疏分页容器，其余编辑操作与 A01 用例仍为设计约定。操作名描述应用层语义。Tauri 命令与 MCP 工具可以采用不同的传输封装，校验和结果必须一致。
+**设计版本 0.1。** 已实现启动握手、三维坐标往返与稀疏分页容器，桌面工作副本支持下述编辑子集。完整 A01 用例仍为设计约定。操作名描述应用层语义。Tauri 命令与 MCP 工具可以采用不同的传输封装，校验和结果必须一致。
 
 ## 已实现的启动握手
 
 桌面客户端通过只读 Tauri 命令 `bootstrap` 读取协议版本、引擎版本和页边长。协议 v1 见 [JSON Schema](../contracts/bootstrap.schema.json) 与[共享响应样本](../contracts/bootstrap.example.json)。浏览器模式读取此样本，桌面模式只接受真实 IPC 数据。协议不匹配时显示错误。后端测试与样本比较，前端测试用 Ajv 和运行时校验分别验证合法与错误输入。
 
-## 只读体素预览 v1
+## 体素预览与桌面编辑 v1
 
 桌面命令 `voxel_preview` 接收二进制请求。首字节为版本 1，接着是两个小端 i32 表示包含端点的最低和最高 Y。其余字节为单字节 0（石门示例）、完整的基岩结构文件，或最多九个连续的 Anvil 区块记录（含大端长度及压缩标记，去除扇区填充）。不接收路径。浏览器使用[同一示例](../contracts/voxel.example.json)。失败返回诊断，保留上一次有效画面。
 
 [响应定义](../contracts/voxel.schema.json)中的 min/max 为剖切后非空方块的世界坐标范围。pages 只含有外露面的页。每个矩形为 `[x,y,z,face,width,height,state]`。起点是实体格的页内坐标。面序为 −X、+X、−Y、+Y、−Z、+Z，正面沿法向轴偏移一格。给定法向轴 A，宽沿 (A+1)%3，高沿 (A+2)%3。state 是本次响应中调色板的索引，0 保留为空，不跨请求复用。secondary 表示结构中被主层遮挡的附加层方块数。预览不具备写入权限，不能根据缺面推断工程内某格为空气。
+
+桌面调用 `voxel_preview` 成功时替换当前单用户会话。也可传入下述工程字节。可编辑响应附带 `edit`，包括会话令牌、工程修订、预览变化数、未保存状态、保护范围和撤销重做能力。材质可附 `layer`（blend 或 cutout）。页的 `parts` 保存异形格 [x,y,z,state]，由视口展开。仅有异形格的页允许空 quads。编辑后无可见方块时允许空 pages，边界可保留原范围。
+
+`voxel_edit({token, action})` 接收上次成功响应的令牌及[动作样本](../contracts/edit.example.json)。动作包括 preview、commit、cancel、undo、redo、slice、protect 和 unlock。preview 的 stroke 可用 fill、shell、walls、outline 或 line，filter 精确匹配方块状态，empty_only 要求目标全空。已排序的 IntentBatch 先作用于临时工作副本。检查已知范围、保护区、预算和网格生成全部成功后才发布结果。令牌每次成功后更新，工程修订只在提交、撤销、重做或保护范围变化时递增。touched_pages 加上受影响的相邻页用于 Rust 网格缓存失效。客户端当前仍接收完整可见表面。
+
+`save_copy({token})` 独占新建本地工程，返回完整路径。文件依次由 ASCII 标记 OWE1、4 字节小端无符号源数据长度、原始输入字节（去除 9 字节请求头）、UTF-8 JSON 历史组成。历史含 steps、cursor、revision、protected。打开时重放游标前的操作，保留重做分支。详情见[编辑指南](EDITING.md)。
 
 ## 空间和状态
 

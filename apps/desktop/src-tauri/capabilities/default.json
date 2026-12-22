@@ -2,5 +2,9 @@
   "identifier": "main",
   "description": "Only the local main window. No shell, filesystem or remote access.",
   "windows": ["main"],
-  "permissions": []
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-destroy"
+  ]
 }

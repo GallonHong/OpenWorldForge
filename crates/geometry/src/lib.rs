@@ -98,7 +98,7 @@ pub fn mesh_visible(
                 let kind = kinds.get(id as usize).copied().unwrap_or(Kind::Solid);
                 if kind == Kind::Partial {
                     if face == 0 {
-                        if parts.len() >= budget {
+                        if quads.len() + parts.len() >= budget {
                             return Err("异形方块过多，请缩小范围");
                         }
                         parts.push([slice as u16, (i % 16) as u16, (i / 16) as u16, id]);
@@ -147,6 +147,26 @@ pub fn mesh_visible(
 mod tests {
     use super::*;
 
+    #[test]
+    fn glass_and_partial_neighbors_expose_the_solid_face() {
+        let mut grid = SparseGrid::new();
+        let kinds = [Kind::Solid, Kind::Solid, Kind::Blend, Kind::Partial];
+        grid.insert([-1, 1, 2], 1);
+        grid.insert([0, 1, 2], 2);
+        grid.insert([1, 1, 2], 2);
+        grid.insert([2, 1, 2], 3);
+        let mut parts = vec![];
+        assert_eq!(
+            mesh_visible(&grid, [-1, 0, 0], 6, &kinds, &mut parts)
+                .unwrap()
+                .len(),
+            6
+        );
+        let surfaces = mesh_visible(&grid, [0; 3], 6, &kinds, &mut parts).unwrap();
+        assert_eq!(parts, vec![[2, 1, 2, 3]]);
+        assert_eq!(surfaces.len(), 5);
+        assert!(mesh_visible(&grid, [0; 3], 5, &kinds, &mut vec![]).is_err());
+    }
     #[test]
     fn page_edges_at_integer_limits_do_not_wrap() {
         let mut grid = SparseGrid::new();

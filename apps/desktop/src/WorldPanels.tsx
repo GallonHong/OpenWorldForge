@@ -79,6 +79,12 @@ export function WorldPanel({
         <Property label="网格">
           {data.pages.length} 页 ·{' '}
           {data.pages.reduce((sum, p) => sum + p.quads.length, 0).toLocaleString()} 个面
+          {data.pages.some((p) => p.parts?.length) && (
+            <>
+              {' '}
+              · {data.pages.reduce((n, p) => n + (p.parts?.length ?? 0), 0).toLocaleString()} 异形格
+            </>
+          )}
         </Property>
         <Property label="占用范围">
           {data.min.map((n, i) => data.max[i]! - n + 1).join(' × ')} 格

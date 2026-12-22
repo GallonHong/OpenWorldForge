@@ -157,7 +157,21 @@ pub fn apply_operation<F>(
     selection: &Selection,
     op: &BatchOp,
     budget: Budget,
+    read: F,
+) -> Result<IntentBatch, ToolError>
+where
+    F: FnMut([i32; 3]) -> Option<BlockState>,
+{
+    apply_operation_cancellable(selection, op, budget, read, || false)
+}
+
+/// Cancel before the next read. No partial batch escapes on cancellation.
+pub fn apply_operation_cancellable<F>(
+    selection: &Selection,
+    op: &BatchOp,
+    budget: Budget,
     mut read: F,
+    mut is_cancelled: impl FnMut() -> bool,
 ) -> Result<IntentBatch, ToolError>
 where
     F: FnMut([i32; 3]) -> Option<BlockState>,
@@ -175,6 +189,9 @@ where
     let mut unchanged = 0usize;
 
     for at in selection.iter() {
+        if is_cancelled() {
+            return Err(ToolError::Cancelled { scanned });
+        }
         scanned += 1;
         let Some(current) = read(at) else {
             return Err(ToolError::UnknownBlock { at });

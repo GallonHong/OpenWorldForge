@@ -37,3 +37,28 @@ it('rejects truncated or empty files', async () => {
   await expect(fileInput(new File([], 'empty.mcstructure'))).rejects.toThrow();
   await expect(fileInput(new File([new Uint8Array(8192)], 'empty.mca'))).rejects.toThrow();
 });
+it('checks editable empty views and partial cell responses', () => {
+  const validate = new Ajv2020().compile(schema);
+  const edit = {
+    token: 42,
+    revision: 0,
+    dirty: false,
+    undo: false,
+    redo: false,
+    pending: 1,
+    protected: null,
+  };
+  const state = { ...demo, edit, pages: [{ at: [0, 4, 0], quads: [], parts: [[0, 7, 0, 1]] }] };
+  expect(validate(state)).toBe(true);
+  expect(parsePreview(state).edit?.token).toBe(42);
+  expect(validate({ ...state, pages: [] })).toBe(true);
+  expect(validate({ ...demo, pages: [] })).toBe(false);
+  for (const bad of [
+    { ...state, edit: { ...edit, token: 0 } },
+    { ...state, pages: [{ at: [0, 4, 0], quads: [], parts: [[16, 0, 0, 1]] }] },
+    { ...state, edit: { ...edit, protected: [[1, 2, 3]] } },
+  ]) {
+    expect(validate(bad)).toBe(false);
+    expect(() => parsePreview(bad)).toThrow();
+  }
+});

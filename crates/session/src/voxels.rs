@@ -20,8 +20,8 @@ struct Material {
     #[serde(skip_serializing_if = "Option::is_none")]
     layer: Option<&'static str>,
 }
-#[derive(Serialize)]
-struct Page {
+#[derive(Serialize, Clone)]
+pub(crate) struct Page {
     at: [i32; 3],
     quads: Vec<Quad>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -38,7 +38,7 @@ pub struct Preview {
     chunks: usize,
     secondary: usize,
     palette: Vec<Material>,
-    pages: Vec<Page>,
+    pub(crate) pages: Vec<Page>,
 }
 
 // A small original inspection target spanning the X/Z page seams.
@@ -90,13 +90,21 @@ pub fn preview_range(bytes: &[u8], low: i32, high: i32) -> Result<Preview, &'sta
     } else {
         owf_formats::decode(bytes)?
     };
-    render(world, low, high)
+    render_cached(world, low, high, &[], &Default::default(), false)
 }
 
-pub(crate) fn render(mut world: Volume, low: i32, high: i32) -> Result<Preview, &'static str> {
+pub(crate) fn render_cached(
+    mut world: Volume,
+    low: i32,
+    high: i32,
+    cache: &[Page],
+    dirty: &std::collections::BTreeSet<[i32; 3]>,
+    allow_empty: bool,
+) -> Result<Preview, &'static str> {
     if low > high {
         return Err("起始高度不能大于结束高度");
     }
+    let old_bounds = (world.min, world.max);
     if low > world.min[1] || high < world.max[1] {
         // Slice the transient render copy before culling to expose cut faces.
         let old = std::mem::take(&mut world.pages);
@@ -120,7 +128,10 @@ pub(crate) fn render(mut world: Volume, low: i32, high: i32) -> Result<Preview, 
         }
     }
     if world.pages.is_empty() {
-        return Err("该范围内没有可显示的方块");
+        if !allow_empty || old_bounds.0[0] > old_bounds.1[0] {
+            return Err("该范围内没有可显示的方块");
+        }
+        (world.min, world.max) = old_bounds;
     }
     let kinds = world
         .states
@@ -128,14 +139,30 @@ pub(crate) fn render(mut world: Volume, low: i32, high: i32) -> Result<Preview, 
         .map(owf_geometry::kind)
         .collect::<Vec<_>>();
     let mut pages = Vec::new();
-    let mut budget = 120_000;
+    let mut budget: usize = 120_000;
+    let mut special = 0;
     for at in world.pages {
+        if !dirty.contains(&at)
+            && let Ok(i) = cache.binary_search_by_key(&at, |p| p.at)
+        {
+            let page = &cache[i];
+            budget = budget
+                .checked_sub(page.quads.len() + page.parts.len())
+                .ok_or("可见面过多")?;
+            special += page.parts.len();
+            pages.push(page.clone());
+            continue;
+        }
         let mut parts = Vec::new();
         let quads = mesh_visible(&world.grid, at, budget, &kinds, &mut parts)?;
+        special += parts.len();
         budget -= quads.len() + parts.len();
         if !quads.is_empty() || !parts.is_empty() {
             pages.push(Page { at, quads, parts });
         }
+    }
+    if special > 12000 {
+        return Err("异形方块超过 12,000 格，请缩小范围");
     }
     let palette = world
         .states
