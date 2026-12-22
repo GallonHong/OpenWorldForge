@@ -9,6 +9,84 @@ use crate::tools::{
 };
 
 const HORIZONTAL_DIRS: [&str; 4] = ["north", "east", "south", "west"];
+const VANILLA_RAILS: [&str; 4] = [
+    "minecraft:rail",
+    "minecraft:powered_rail",
+    "minecraft:detector_rail",
+    "minecraft:activator_rail",
+];
+const RAIL_SHAPES: [&str; 6] = [
+    "north_south",
+    "east_west",
+    "south_east",
+    "south_west",
+    "north_west",
+    "north_east",
+];
+const STAIR_SHAPES: [&str; 5] = [
+    "straight",
+    "inner_left",
+    "inner_right",
+    "outer_left",
+    "outer_right",
+];
+
+fn transform_rail_shape(shape: &str, rotation: RotationY, mirror: Mirror) -> Option<&'static str> {
+    if let Some(dir) = shape.strip_prefix("ascending_") {
+        let mapped = transform_horizontal_dir(dir, rotation, mirror)?;
+        return match mapped {
+            "north" => Some("ascending_north"),
+            "east" => Some("ascending_east"),
+            "south" => Some("ascending_south"),
+            "west" => Some("ascending_west"),
+            _ => None,
+        };
+    }
+    let (a, b) = shape.split_once('_')?;
+    if !HORIZONTAL_DIRS.contains(&a) || !HORIZONTAL_DIRS.contains(&b) {
+        return None;
+    }
+    let ma = transform_horizontal_dir(a, rotation, mirror)?;
+    let mb = transform_horizontal_dir(b, rotation, mirror)?;
+    RAIL_SHAPES.iter().copied().find(|cand| {
+        let Some((c1, c2)) = cand.split_once('_') else {
+            return false;
+        };
+        (c1 == ma && c2 == mb) || (c1 == mb && c2 == ma)
+    })
+}
+
+fn transform_text_rotation(val: &str, rotation: RotationY, mirror: Mirror) -> Option<String> {
+    if val.len() > 2 || (val.len() == 2 && val.starts_with('0')) {
+        return None;
+    }
+    let n: u8 = val.parse().ok()?;
+    if n > 15 {
+        return None;
+    }
+    let mirrored = match mirror {
+        Mirror::None => n,
+        Mirror::X => (16 - n) % 16,
+        Mirror::Z => (24 - n) % 16,
+    };
+    let rotated = (mirrored + 4 * (rotation as u8)) % 16;
+    Some(rotated.to_string())
+}
+
+fn transform_orientation(val: &str, rotation: RotationY, mirror: Mirror) -> Option<String> {
+    let mut parts = Vec::new();
+    for seg in val.split('_') {
+        if seg == "up" || seg == "down" {
+            parts.push(seg);
+        } else {
+            parts.push(transform_horizontal_dir(seg, rotation, mirror)?);
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("_"))
+}
 
 fn transform_horizontal_dir(
     dir: &str,
@@ -31,8 +109,10 @@ fn transform_horizontal_dir(
     Some(HORIZONTAL_DIRS[rotated])
 }
 
-/// Transforms directional block-state properties (`axis`, `pillar_axis`, `facing`,
-/// stair `shape`, door `hinge`, and 4-way connection keys `north/east/south/west`)
+/// Transforms directional block-state properties (`axis`, `pillar_axis`,
+/// `horizontal_axis`, `facing`, `horizontal_facing`, vanilla rail `shape`,
+/// stair `shape`, door `hinge`, double-chest `type`, Java text `rotation`,
+/// vanilla `orientation`, and 4-way connection keys `north/east/south/west`)
 /// matching `mirror` followed by clockwise `rotation`.
 ///
 /// Unknown numeric or unrecognized directional properties are preserved unchanged
@@ -85,6 +165,29 @@ pub fn transform_block_state(
                     }
                 }
             }
+            "horizontal_axis" => match value {
+                PropertyValue::String(s) if s == "x" && swaps_xz => {
+                    out.set_property(key.clone(), "z").expect("valid key");
+                }
+                PropertyValue::String(s) if s == "z" && swaps_xz => {
+                    out.set_property(key.clone(), "x").expect("valid key");
+                }
+                PropertyValue::String(s) if matches!(s.as_str(), "x" | "z") => {
+                    out.set_property(key.clone(), value.clone())
+                        .expect("valid key");
+                }
+                _ => {
+                    warnings.push(ToolWarning::new(
+                        Some(at),
+                        Some(key.clone()),
+                        format!(
+                            "unrecognized horizontal_axis value '{value}' preserved without transformation"
+                        ),
+                    ));
+                    out.set_property(key.clone(), value.clone())
+                        .expect("valid key");
+                }
+            },
             "facing" => {
                 match value {
                     PropertyValue::String(s) if s == "up" || s == "down" => {
@@ -115,22 +218,109 @@ pub fn transform_block_state(
                     }
                 }
             }
-            "shape" => match value {
-                PropertyValue::String(s) if reflects => {
-                    let mapped = match s.as_str() {
-                        "inner_left" => "inner_right",
-                        "inner_right" => "inner_left",
-                        "outer_left" => "outer_right",
-                        "outer_right" => "outer_left",
-                        other => other,
-                    };
-                    out.set_property(key.clone(), mapped).expect("valid key");
+            "horizontal_facing" => match value {
+                PropertyValue::String(s) => {
+                    if let Some(mapped) = transform_horizontal_dir(s, rotation, mirror) {
+                        out.set_property(key.clone(), mapped).expect("valid key");
+                    } else {
+                        warnings.push(ToolWarning::new(
+                            Some(at),
+                            Some(key.clone()),
+                            format!(
+                                "unrecognized horizontal_facing value '{s}' preserved without transformation"
+                            ),
+                        ));
+                        out.set_property(key.clone(), value.clone())
+                            .expect("valid key");
+                    }
                 }
                 _ => {
+                    warnings.push(ToolWarning::new(
+                        Some(at),
+                        Some(key.clone()),
+                        format!(
+                            "non-string horizontal_facing value '{value}' preserved without guessing"
+                        ),
+                    ));
                     out.set_property(key.clone(), value.clone())
                         .expect("valid key");
                 }
             },
+            "shape" => {
+                if VANILLA_RAILS.contains(&state.id()) {
+                    match value {
+                        PropertyValue::String(s) => {
+                            if let Some(mapped) = transform_rail_shape(s, rotation, mirror) {
+                                out.set_property(key.clone(), mapped).expect("valid key");
+                            } else {
+                                warnings.push(ToolWarning::new(
+                                    Some(at),
+                                    Some(key.clone()),
+                                    format!(
+                                        "unrecognized rail shape '{s}' on '{}' preserved without transformation",
+                                        state.id()
+                                    ),
+                                ));
+                                out.set_property(key.clone(), value.clone())
+                                    .expect("valid key");
+                            }
+                        }
+                        _ => {
+                            warnings.push(ToolWarning::new(
+                                Some(at),
+                                Some(key.clone()),
+                                format!(
+                                    "non-string rail shape '{value}' on '{}' preserved without guessing",
+                                    state.id()
+                                ),
+                            ));
+                            out.set_property(key.clone(), value.clone())
+                                .expect("valid key");
+                        }
+                    }
+                } else {
+                    match value {
+                        PropertyValue::String(s) if STAIR_SHAPES.contains(&s.as_str()) => {
+                            let mapped = if reflects {
+                                match s.as_str() {
+                                    "inner_left" => "inner_right",
+                                    "inner_right" => "inner_left",
+                                    "outer_left" => "outer_right",
+                                    "outer_right" => "outer_left",
+                                    other => other,
+                                }
+                            } else {
+                                s.as_str()
+                            };
+                            out.set_property(key.clone(), mapped).expect("valid key");
+                        }
+                        PropertyValue::String(s) => {
+                            warnings.push(ToolWarning::new(
+                                Some(at),
+                                Some(key.clone()),
+                                format!(
+                                    "unrecognized shape '{s}' on '{}' preserved without transformation",
+                                    state.id()
+                                ),
+                            ));
+                            out.set_property(key.clone(), value.clone())
+                                .expect("valid key");
+                        }
+                        _ => {
+                            warnings.push(ToolWarning::new(
+                                Some(at),
+                                Some(key.clone()),
+                                format!(
+                                    "non-string shape '{value}' on '{}' preserved without guessing",
+                                    state.id()
+                                ),
+                            ));
+                            out.set_property(key.clone(), value.clone())
+                                .expect("valid key");
+                        }
+                    }
+                }
+            }
             "hinge" => match value {
                 PropertyValue::String(s) if reflects => {
                     let mapped = match s.as_str() {
@@ -145,8 +335,81 @@ pub fn transform_block_state(
                         .expect("valid key");
                 }
             },
-            "rotation"
-            | "facing_direction"
+            "type" if matches!(state.id(), "minecraft:chest" | "minecraft:trapped_chest") => {
+                match value {
+                    PropertyValue::String(s) if reflects => {
+                        let mapped = match s.as_str() {
+                            "left" => "right",
+                            "right" => "left",
+                            other => other,
+                        };
+                        out.set_property(key.clone(), mapped).expect("valid key");
+                    }
+                    _ => {
+                        out.set_property(key.clone(), value.clone())
+                            .expect("valid key");
+                    }
+                }
+            }
+            "rotation" => match value {
+                PropertyValue::String(s) if state.id().starts_with("minecraft:") => {
+                    if let Some(mapped) = transform_text_rotation(s, rotation, mirror) {
+                        out.set_property(key.clone(), mapped).expect("valid key");
+                    } else {
+                        warnings.push(ToolWarning::new(
+                            Some(at),
+                            Some(key.clone()),
+                            format!(
+                                "unsupported rotation value '{s}' on '{}' preserved without guessing",
+                                state.id()
+                            ),
+                        ));
+                        out.set_property(key.clone(), value.clone())
+                            .expect("valid key");
+                    }
+                }
+                _ => {
+                    warnings.push(ToolWarning::new(
+                        Some(at),
+                        Some(key.clone()),
+                        format!(
+                            "numeric/unsupported directional property '{key}={value}' preserved without guessing"
+                        ),
+                    ));
+                    out.set_property(key.clone(), value.clone())
+                        .expect("valid key");
+                }
+            },
+            "orientation" => match value {
+                PropertyValue::String(s) if state.id().starts_with("minecraft:") => {
+                    if let Some(mapped) = transform_orientation(s, rotation, mirror) {
+                        out.set_property(key.clone(), mapped).expect("valid key");
+                    } else {
+                        warnings.push(ToolWarning::new(
+                            Some(at),
+                            Some(key.clone()),
+                            format!(
+                                "unrecognized orientation '{s}' on '{}' preserved without guessing",
+                                state.id()
+                            ),
+                        ));
+                        out.set_property(key.clone(), value.clone())
+                            .expect("valid key");
+                    }
+                }
+                _ => {
+                    warnings.push(ToolWarning::new(
+                        Some(at),
+                        Some(key.clone()),
+                        format!(
+                            "unsupported orientation property '{key}={value}' preserved without guessing"
+                        ),
+                    ));
+                    out.set_property(key.clone(), value.clone())
+                        .expect("valid key");
+                }
+            },
+            "facing_direction"
             | "cardinal_direction"
             | "weirdo_direction"
             | "direction"
@@ -155,7 +418,9 @@ pub fn transform_block_state(
                 warnings.push(ToolWarning::new(
                     Some(at),
                     Some(key.clone()),
-                    format!("numeric/unsupported directional property '{key}={value}' preserved without guessing"),
+                    format!(
+                        "numeric/unsupported directional property '{key}={value}' preserved without guessing"
+                    ),
                 ));
                 out.set_property(key.clone(), value.clone())
                     .expect("valid key");
