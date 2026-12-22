@@ -1,5 +1,7 @@
 # OpenWorldForge · Gemini / Antigravity 开工入口
 
+自动协作请先看 [Mac 一次性接入](.agents/MAC.md)、[当前轮次](.agents/ACTIVE.md)和[双机协作约定](.agents/WORKFLOW.md)。定时任务每次从 `origin/main` 读取这些文件，避免重复执行旧任务。
+
 先阅读并执行根目录 [AGENTS.md](AGENTS.md)。所有 AI 共用这份约束。
 
 1. 核实仓库根目录、当前 SHA、任务基线、主线和关联远端分支。不要从历史任务单的旧 SHA 开始新任务。

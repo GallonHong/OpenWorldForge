@@ -44,6 +44,7 @@ pnpm dev
 4. [贡献指南](CONTRIBUTING.md) · 了解如何提案、分支协作和提交证据。
 5. [界面设计规范](docs/UI_GUIDELINES.md) · 查看设计变量、基础组件、键盘交互与面板示例。
 6. [产品提案 · 统一素材库与创作模式](docs/prd/001-asset-library.md) · 了解本地导入、AI 创作、世界存档、3D 模型与真实世界的计划交互和验收场景。
+7. [协作任务中心](.agents/ACTIVE.md) · 查看当前轮次、共享契约和分支分工。Mac 端见[一次性接入说明](.agents/MAC.md)。
 
 ## 许可与素材
 

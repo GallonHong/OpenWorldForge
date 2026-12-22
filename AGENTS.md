@@ -2,6 +2,8 @@
 
 适用于 Codex、Gemini / Antigravity、DeepSeek 和所有接手者。**先查已有实现，再写缺口。** 新任务和修复都遵守本文件。旧任务单只记录当时的基线，不能拿旧提交覆盖新主线。
 
+自动协作入口为[当前轮次](.agents/ACTIVE.md)和[双机协作约定](.agents/WORKFLOW.md)。仅自动接单时按远端 main 的分工执行。人工指定任务先核对分支边界，保留其他工作。
+
 ## 开工先做复用检查
 
 1. 用 `git rev-parse --show-toplevel`、`git status -sb` 和 `git log -1 --oneline` 确认工作树。正式仓库为 [GallonHong/OpenWorldForge](https://github.com/GallonHong/OpenWorldForge)，根目录有 `apps/desktop`、`crates`、`packages`。只有 Archivox、TerrainForged、Tectonic 和 research 的同名目录是调研区。不要在调研区重建产品。
