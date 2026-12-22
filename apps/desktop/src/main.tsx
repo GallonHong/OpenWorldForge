@@ -3,28 +3,108 @@ import { createRoot } from 'react-dom/client';
 import {
   Box,
   Boxes,
-  ChevronDown,
+  Camera,
+  Columns2,
+  Eye,
+  Focus,
   Grid2x2,
+  Hand,
+  Keyboard,
+  Layers,
+  LockKeyhole,
+  Maximize,
+  Minimize,
   Mouse,
+  MousePointer2,
+  PanelRight,
   RotateCcw,
-  Scan,
+  SquareTerminal,
+  Sun,
   TriangleAlert,
+  ZoomIn,
 } from 'lucide-react';
 import { connect, type Connection } from '@owf/client';
-import { createViewport, type View } from '@owf/viewport';
+import {
+  createViewport,
+  partIds,
+  type PartId,
+  type SceneId,
+  type View,
+  type Mode,
+  type Display,
+} from '@owf/viewport';
+import { ToolButton, Separator, Select, CommandMenu, Dialog } from '@owf/ui';
+import '@owf/ui/styles.css';
+import { Compass, type CompassHandle } from './Compass';
+import { ScenePanels } from './ScenePanels';
 import './style.css';
 
+type DialogName = '操作指南' | '运行信息';
+const modes = [
+  ['select', '选择', MousePointer2, 'Q'],
+  ['pan', '平移', Hand, 'P'],
+  ['zoom', '缩放', ZoomIn, 'Z'],
+] as const;
+const views = { iso: '轴测', front: '正视', top: '俯视' };
+const shortcuts = [
+  ['选择部件', '单击 / Q'],
+  ['旋转视角', '左键拖动'],
+  ['平移视角', '右键拖动 / P'],
+  ['缩放视角', '滚轮 / Z'],
+  ['聚焦所选', 'F / 双击大纲项'],
+  ['复位视角', 'Home'],
+  ['切换网格', 'G'],
+  ['线框模式', 'L'],
+  ['切换侧栏', 'Shift + Space'],
+  ['返回场景 / 关闭弹窗', 'Esc'],
+];
 function App() {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const compass = useRef<CompassHandle>(null);
   const viewer = useRef<ReturnType<typeof createViewport> | null>(null);
   const [connection, setConnection] = useState<Connection>();
   const [error, setError] = useState<string>();
   const [grid, setGrid] = useState(true);
+  const [lighting, light] = useState<'lit' | 'unlit'>('lit');
   const [wire, setWire] = useState(false);
   const [view, setView] = useState<View>('iso');
-
+  const [mode, setMode] = useState<Mode>('select');
+  const [selected, choose] = useState<SceneId>('scene');
+  const [hidden, hide] = useState<Set<PartId>>(new Set());
+  const [sidebar, showSidebar] = useState(() => window.innerWidth > 740);
+  const [dialog, setDialog] = useState<DialogName>();
+  const display: Display = wire ? 'wire' : lighting;
+  const ready = !!connection && !error;
+  const canFocus =
+    ready && (selected === 'scene' ? hidden.size < partIds.length : !hidden.has(selected));
+  const showAll = () => hide(new Set());
+  const toggleSidebar = () => showSidebar((v) => !v);
+  const toggleGrid = () => setGrid((v) => !v);
+  const toggleWire = () => setWire((v) => !v);
+  function toggle(id: PartId) {
+    hide((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+  function orient(next: View) {
+    setView(next);
+    viewer.current?.setView(next);
+  }
+  function focus(id: SceneId) {
+    if (id === 'scene') orient('iso');
+    else viewer.current?.focus(id);
+  }
+  function isolate() {
+    if (selected !== 'scene') hide(new Set(partIds.filter((id) => id !== selected)));
+  }
   useEffect(() => {
     const el = canvas.current!;
+    const compact = window.matchMedia('(max-width: 740px)');
+    const resizePanels = () => showSidebar(!compact.matches);
+    compact.addEventListener('change', resizePanels);
     let active = true;
     const lost = () => setError('三维视口连接中断，请重新加载。');
     el.addEventListener('webglcontextlost', lost);
@@ -32,7 +112,10 @@ function App() {
       try {
         const result = await connect();
         if (!active) return;
-        viewer.current = createViewport(el);
+        viewer.current = createViewport(el, {
+          onPick: choose,
+          onRotate: (dirs) => compass.current?.rotate(dirs),
+        });
         setConnection(result);
       } catch (err) {
         console.error(err);
@@ -42,101 +125,298 @@ function App() {
     void start();
     return () => {
       active = false;
+      compact.removeEventListener('change', resizePanels);
       el.removeEventListener('webglcontextlost', lost);
       viewer.current?.dispose();
       viewer.current = null;
     };
   }, []);
+  useEffect(() => {
+    viewer.current?.showGrid(grid);
+  }, [grid]);
+  useEffect(() => {
+    viewer.current?.setDisplay(display);
+  }, [display]);
+  useEffect(() => {
+    viewer.current?.setMode(mode);
+  }, [mode]);
+  useEffect(() => {
+    viewer.current?.showParts(hidden, selected);
+  }, [hidden, selected]);
 
-  function orient(next: View) {
-    setView(next);
-    viewer.current?.setView(next);
-  }
-  const ready = !!connection && !error;
+  useEffect(() => {
+    function keydown(e: KeyboardEvent) {
+      if (
+        !ready ||
+        dialog ||
+        e.isComposing ||
+        e.repeat ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.defaultPrevented
+      )
+        return;
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        target.closest('input,select,textarea,[contenteditable=true],[role=menu]')
+      )
+        return;
+      if (e.shiftKey && e.code === 'Space') {
+        e.preventDefault();
+        toggleSidebar();
+        return;
+      }
+      if (e.shiftKey) return;
+      switch (e.code) {
+        case 'KeyQ':
+          setMode('select');
+          break;
+        case 'KeyP':
+          setMode('pan');
+          break;
+        case 'KeyZ':
+          setMode('zoom');
+          break;
+        case 'KeyF':
+          if (canFocus) focus(selected);
+          break;
+        case 'KeyG':
+          toggleGrid();
+          break;
+        case 'KeyL':
+          toggleWire();
+          break;
+        case 'Home':
+          orient('iso');
+          break;
+        case 'Escape':
+          choose('scene');
+          break;
+        default:
+          return;
+      }
+      e.preventDefault();
+    }
+    window.addEventListener('keydown', keydown);
+    return () => window.removeEventListener('keydown', keydown);
+  });
+
   return (
-    <main>
+    <main className="ui-workspace">
       <header>
-        <img width="29" height="29" src="/forge.svg" alt="" />
+        <img width={28} height={28} src="/forge.svg" alt="" />
         <strong>OpenWorldForge</strong>
-        <i />
-        <span className="crumb">视口预览</span>
-        <span className="right">
-          <span className="tag">只读示例</span>
+        <Separator />
+        <nav aria-label="主菜单">
+          <CommandMenu
+            label="场景"
+            items={[
+              { label: '聚焦所选', shortcut: 'F', run: () => focus(selected), disabled: !canFocus },
+              { label: '仅显示所选', run: isolate, disabled: selected === 'scene' },
+              { label: '显示全部部件', run: showAll, disabled: !hidden.size },
+              { label: '返回场景', shortcut: 'Esc', run: () => choose('scene') },
+            ]}
+          />
+          <CommandMenu
+            label="视图"
+            items={[
+              {
+                label: '显示网格',
+                checked: grid,
+                shortcut: 'G',
+                run: toggleGrid,
+                disabled: !ready,
+              },
+              {
+                label: '线框模式',
+                checked: wire,
+                shortcut: 'L',
+                run: toggleWire,
+                disabled: !ready,
+              },
+              { label: '复位视角', shortcut: 'Home', run: () => orient('iso'), disabled: !ready },
+            ]}
+          />
+          <CommandMenu
+            label="窗口"
+            items={[
+              {
+                label: '大纲与细节',
+                checked: sidebar,
+                shortcut: 'Shift + Space',
+                run: toggleSidebar,
+                disabled: !ready,
+              },
+              { label: '运行信息', run: () => setDialog('运行信息') },
+            ]}
+          />
+          <CommandMenu
+            label="帮助"
+            items={[
+              { label: '操作指南', run: () => setDialog('操作指南') },
+              { label: '关于 OpenWorldForge', run: () => setDialog('运行信息') },
+            ]}
+          />
+        </nav>
+        <span className="doc-title">
+          <Layers />
+          松林小屋
+        </span>
+        <span className="readonly">
+          <LockKeyhole />
+          只读示例
         </span>
       </header>
-      <section aria-label="三维视口">
-        <canvas ref={canvas} aria-label="松林小屋三维示例" />
-        {error ? (
-          <div className="notice" role="alert">
-            <TriangleAlert />
-            {error}
-            <button onClick={() => location.reload()}>重新加载</button>
-          </div>
-        ) : !ready ? (
-          <div className="notice" role="status">
-            正在启动视口…
-          </div>
-        ) : (
-          <>
-            <div className="location">
-              <Box size={19} />
-              <b>松林小屋</b>
-              <span> / 01</span>
+      <div className="main-tools" role="group" aria-label="场景工具">
+        <div className="mode-group">
+          {modes.map(([id, label, icon, shortcut]) => (
+            <ToolButton
+              key={id}
+              label={label}
+              icon={icon}
+              shortcut={shortcut}
+              active={mode === id}
+              disabled={!ready}
+              onClick={() => setMode(id)}
+            />
+          ))}
+        </div>
+        <Separator />
+        <ToolButton
+          label="聚焦所选"
+          icon={Focus}
+          shortcut="F"
+          disabled={!canFocus}
+          onClick={() => focus(selected)}
+        />
+        <ToolButton
+          label="仅显示所选"
+          icon={Columns2}
+          disabled={!ready || selected === 'scene'}
+          onClick={isolate}
+        />
+        <ToolButton label="显示全部" icon={Eye} disabled={!hidden.size} onClick={showAll} />
+        <div className="spacer" />
+        <ToolButton
+          label="操作指南"
+          icon={Keyboard}
+          compact
+          onClick={() => setDialog('操作指南')}
+        />
+        <Separator />
+        <ToolButton
+          label="大纲与细节"
+          icon={PanelRight}
+          active={sidebar}
+          disabled={!ready}
+          shortcut="Shift + Space"
+          onClick={toggleSidebar}
+        />
+      </div>
+      <div className="workspace-body">
+        <section className="viewport" aria-label="三维视口" data-mode={mode}>
+          <canvas ref={canvas} aria-label="松林小屋三维示例" />
+          <Compass ref={compass} />
+          {error ? (
+            <div className="notice" role="alert">
+              <TriangleAlert />
+              {error}
+              <button onClick={() => location.reload()}>重新加载</button>
             </div>
-            <div className="tools">
-              <label title="切换视角">
-                <Scan size={16} />
-                <select
-                  aria-label="切换视角"
-                  value={view}
-                  onChange={(e) => orient(e.target.value as View)}
-                >
-                  <option value="iso">轴测</option>
-                  <option value="front">正视</option>
-                  <option value="top">俯视</option>
-                </select>
-                <ChevronDown size={13} />
-              </label>
-              <i />
-              <button
-                aria-label="网格"
-                title="网格"
-                aria-pressed={grid}
-                onClick={() => {
-                  viewer.current?.showGrid(!grid);
-                  setGrid(!grid);
-                }}
-              >
-                <Grid2x2 />
-              </button>
-              <button
-                aria-label="线框"
-                title="线框"
-                aria-pressed={wire}
-                onClick={() => {
-                  viewer.current?.setWireframe(!wire);
-                  setWire(!wire);
-                }}
-              >
-                <Boxes />
-              </button>
-              <i />
-              <button aria-label="复位视角" title="复位视角" onClick={() => orient('iso')}>
-                <RotateCcw />
-              </button>
+          ) : !ready ? (
+            <div className="notice" role="status">
+              正在启动视口…
             </div>
-            <div className="hint">
-              <Mouse size={15} />
-              左键旋转
-              <i />
-              右键平移
-              <i />
-              滚轮缩放
-            </div>
-          </>
+          ) : (
+            <>
+              <div className="viewport-controls">
+                <div className="floating">
+                  <Select
+                    label="切换视角"
+                    value={view}
+                    icon={Camera}
+                    options={views}
+                    onChange={orient}
+                  />
+                  <Separator />
+                  <Select
+                    label="光照模式"
+                    icon={Sun}
+                    value={display}
+                    options={{ lit: '光照', unlit: '无光照', wire: '线框' }}
+                    onChange={(value) => {
+                      if (value !== 'wire') light(value);
+                      setWire(value === 'wire');
+                    }}
+                  />
+                </div>
+                <div className="floating">
+                  <ToolButton
+                    label="网格"
+                    shortcut="G"
+                    icon={Grid2x2}
+                    active={grid}
+                    compact
+                    onClick={toggleGrid}
+                  />
+                  <ToolButton
+                    label="线框"
+                    shortcut="L"
+                    icon={Boxes}
+                    active={wire}
+                    compact
+                    onClick={toggleWire}
+                  />
+                  <Separator />
+                  <ToolButton
+                    label="复位视角"
+                    shortcut="Home"
+                    icon={RotateCcw}
+                    compact
+                    onClick={() => orient('iso')}
+                  />
+                  <ToolButton
+                    label={sidebar ? '最大化视口' : '还原视口'}
+                    compact
+                    icon={sidebar ? Maximize : Minimize}
+                    onClick={toggleSidebar}
+                  />
+                </div>
+              </div>
+              <div className="hint">
+                <Mouse />
+                {mode === 'select'
+                  ? '单击选择 · 拖动旋转'
+                  : mode === 'pan'
+                    ? '拖动平移'
+                    : '上下拖动缩放'}
+                <Separator />
+                右键平移
+                <Separator />
+                滚轮缩放
+              </div>
+            </>
+          )}
+        </section>
+        {ready && viewer.current && (
+          <ScenePanels
+            {...{ selected, hidden, choose, toggle, showAll, focus, sidebar }}
+            details={viewer.current.details}
+          />
         )}
-      </section>
+      </div>
       <footer>
+        <ToolButton label="运行信息" icon={SquareTerminal} onClick={() => setDialog('运行信息')} />
+        <Separator />
+        {ready && connection && (
+          <span className="stats">
+            <Box />
+            {partIds.length - hidden.size} / {partIds.length} 部件可见
+          </span>
+        )}
+        <div className="spacer" />
         <span role="status" data-source={connection?.source}>
           <em className={error ? 'bad' : ready ? 'ok' : ''} />
           {error
@@ -149,14 +429,38 @@ function App() {
         </span>
         {ready && connection && (
           <>
-            <i />
+            <Separator />
             <span>WebGL 2</span>
-            <span className="right">页边长 {connection.info.pageEdge} 格</span>
-            <i />
+            <Separator />
             <span>v{connection.info.engineVersion}</span>
           </>
         )}
       </footer>
+      {dialog && (
+        <Dialog title={dialog} onClose={() => setDialog(undefined)}>
+          {dialog === '操作指南' ? (
+            shortcuts.map(([name, key]) => (
+              <div className="shortcut" key={name}>
+                {name}
+                <kbd>{key}</kbd>
+              </div>
+            ))
+          ) : (
+            <>
+              <strong>OpenWorldForge · 视口预览</strong>
+              <p>当前场景只用于查看，显隐和选择仅影响本次预览。</p>
+              {connection && (
+                <p>
+                  {connection.source === 'desktop' ? 'Tauri · Rust' : '浏览器 · 模拟数据'} v
+                  {connection.info.engineVersion} · 协议 v{connection.info.protocolVersion} · 页边长{' '}
+                  {connection.info.pageEdge} 格
+                </p>
+              )}
+              <p>{error ?? (ready ? 'WebGL 2 · 视口已就绪' : '正在启动…')}</p>
+            </>
+          )}
+        </Dialog>
+      )}
     </main>
   );
 }

@@ -1,6 +1,8 @@
 # OpenWorldForge 协作约定
 
-先读 README、docs/ARCHITECTURE.md、docs/CONTRACTS.md 和 docs/ROADMAP.md。启动与验证见 docs/DEVELOPMENT.md。当前为 P1-01 只读桌面骨架，按当前任务的范围工作。
+先读 README、docs/ARCHITECTURE.md、docs/CONTRACTS.md 和 docs/ROADMAP.md。启动与验证见 docs/DEVELOPMENT.md。当前为 P1-02 只读界面，按当前任务的范围工作。
+
+界面任务先读 docs/UI_GUIDELINES.md。优先复用 packages/ui 的变量与基础组件，保持工具栏、菜单、快捷键和三维视口的状态一致。
 
 - 明确本次任务、可改模块和验收输入。避免无关重构，保留其他贡献者未提交的修改。
 - 工程真值由 Rust 会话维护。UI、MCP 与 CLI 必须使用同一套编辑规则，不能各自实现独立的写入逻辑。

@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@owf/client": "workspace:*",
+    "@owf/ui": "workspace:*",
     "@owf/viewport": "workspace:*",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

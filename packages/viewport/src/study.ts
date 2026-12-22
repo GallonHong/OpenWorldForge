@@ -1,12 +1,25 @@
 import * as T from 'three';
 
-// A disposable renderer fixture, in block units. This is not project data or the A01 test vector.
+export const partIds = ['house', 'roof', 'trees', 'fence', 'land', 'water', 'plants'] as const;
+export type PartId = (typeof partIds)[number];
+export type SceneId = PartId | 'scene';
+
+export interface PartInfo {
+  center: number[];
+  size: number[];
+  count: number;
+  colors: { hex: string; count: number }[];
+}
+
+// Renderer fixture in block units. One instanced mesh per independently visible part.
 export function createStudy() {
-  const transforms: T.Matrix4[] = [];
-  const colors: T.Color[] = [];
+  type Instance = { matrix: T.Matrix4; color: number };
+  const parts = new Map(partIds.map((id) => [id, [] as Instance[]]));
+  let part: PartId = 'land';
   const box = (color: number, x: number, y: number, z: number, w = 1, h = 1, d = 1) => {
-    transforms.push(new T.Matrix4().makeScale(w, h, d).setPosition(x, y + h / 2, z));
-    colors.push(new T.Color(color));
+    parts
+      .get(part)!
+      .push({ matrix: new T.Matrix4().makeScale(w, h, d).setPosition(x, y + h / 2, z), color });
   };
   // Repeatable surface variations. Keep the same scene for desktop and browser tests.
   let seed = 17;
@@ -31,14 +44,17 @@ export function createStudy() {
       const lake = pond(x, z);
       const path = z >= 3 && Math.abs(x + 1 + Math.floor((z - 3) / 3)) <= 1;
       const height = lake ? 1.6 : 2.4;
+      part = 'land';
       box(pick(slate), x, 0, z, 1, 1.2);
       box(pick([0x82533a, 0x694534, 0x926043]), x, 1.2, z, 1, height - 1.2);
       if (lake) {
+        part = 'water';
         box(pick([0x3596a2, 0x318993, 0x439faf]), x, height, z, 1, 0.42);
         if (random() < 0.23) box(0x9cd7ca, x, 2.025, z, 0.58, 0.012, 0.09);
       } else {
         box(path ? pick([0xc19459, 0xe2bc7a, 0xd4a867]) : pick(grass), x, height, z, 1, 0.35);
         if (path || (Math.abs(x + 1) <= 4 && Math.abs(z) <= 4)) continue;
+        part = 'plants';
         if (random() < 0.18) {
           box(0x648033, x, 2.75, z, 0.1, 0.36, 0.1);
           box(pick([0xf5e594, 0xe47632, 0xf8fbcb]), x, 3.08, z, 0.29, 0.22, 0.29);
@@ -47,6 +63,7 @@ export function createStudy() {
     }
 
   // Timber frame, recessed windows and a tiled roof.
+  part = 'house';
   const floor = 2.75;
   box(0x71675c, -1, floor, 0, 7, 0.55, 6);
   box(cream, -1, 3.3, 0, 6.8, 3.8, 5.8);
@@ -76,6 +93,7 @@ export function createStudy() {
     box(i % 2 ? wood : 0x93532e, -1.64 + i * 0.32, 3.3, 3.15, 0.31, 2.72, 0.16);
   box(light, -0.5, 4.5, 3.3, 0.17, 0.16, 0.15);
   for (let i = 0; i < 2; i++) box(0x9b856c, -1, floor, 3.75 - i * 0.53, 2.48, 0.27 * (i + 1), 0.53);
+  part = 'roof';
   for (let i = 0; i < 5; i++) {
     if (i < 4) box(0x95512c, -1, 7 + i * 0.75, 0, 6.9 - 1.65 * i, 0.8, 5.8);
     for (const side of i === 4 ? [0] : [-1, 1]) {
@@ -101,12 +119,14 @@ export function createStudy() {
       box(shade, x, y + 1.38 * scale, z, width * 0.62, 0.46 * scale, width * 0.62);
     }
   }
+  part = 'trees';
   tree(-7, -4.6, 1.26);
   tree(-7.7, 1, 0.89);
   tree(-6.6, 5.1, 0.64);
   tree(5.5, -4.9, 1.14);
   tree(8.3, -2.2, 0.68);
   tree(0.3, -6.1, 0.87);
+  part = 'fence';
   for (const x of [-8, -6, -4, 1, 3, 5, 7]) box(wood, x, floor, 6.8, 0.27, 1.26, 0.27);
   for (const y of [3.12, 3.67]) {
     box(wood, -6, y, 6.8, 4, 0.17, 0.16);
@@ -114,12 +134,48 @@ export function createStudy() {
   }
   const geometry = new T.BoxGeometry();
   const material = new T.MeshStandardMaterial({ roughness: 1 });
-  const mesh = new T.InstancedMesh(geometry, material, transforms.length);
-  transforms.forEach((matrix, i) => {
-    mesh.setMatrixAt(i, matrix);
-    mesh.setColorAt(i, colors[i]!);
-  });
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  return mesh;
+  const meshes = new Map<PartId, T.InstancedMesh>();
+  const bounds = new Map<SceneId, T.Box3>();
+  const details = new Map<SceneId, PartInfo>();
+  const whole = new T.Box3();
+  function record(id: SceneId, box: T.Box3, items: Instance[]) {
+    const counts = new Map<number, number>();
+    for (const { color } of items) counts.set(color, (counts.get(color) ?? 0) + 1);
+    bounds.set(id, box);
+    details.set(id, {
+      center: box.getCenter(new T.Vector3()).toArray(),
+      size: box.getSize(new T.Vector3()).toArray(),
+      count: items.length,
+      colors: [...counts]
+        .sort((a, b) => b[1] - a[1])
+        .map(([color, count]) => ({
+          hex: '#' + color.toString(16).padStart(6, '0').toUpperCase(),
+          count,
+        })),
+    });
+  }
+  for (const [id, items] of parts) {
+    const mesh = new T.InstancedMesh(geometry, material, items.length);
+    items.forEach(({ matrix, color }, i) => {
+      mesh.setMatrixAt(i, matrix);
+      mesh.setColorAt(i, new T.Color(color));
+    });
+    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.computeBoundingBox();
+    meshes.set(id, mesh);
+    record(id, mesh.boundingBox!, items);
+    whole.union(mesh.boundingBox!);
+  }
+  record('scene', whole, [...parts.values()].flat());
+  return {
+    meshes,
+    details,
+    bounds,
+    material,
+    dispose() {
+      meshes.forEach((mesh) => mesh.dispose());
+      geometry.dispose();
+      material.dispose();
+    },
+  };
 }

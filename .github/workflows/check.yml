@@ -33,4 +33,25 @@ jobs:
       - run: pnpm exec playwright install --only-shell chromium
       - run: pnpm test:e2e
       - run: pnpm build
+      - name: Check Windows WebView2 runtime
+        shell: pwsh
+        run: |
+          $id = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          function Get-WebViewRuntimeVersion {
+            foreach ($key in "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$id", "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$id") {
+              $version = Get-ItemPropertyValue -Path $key -Name pv -ErrorAction SilentlyContinue
+              if ($version -and $version -ne '0.0.0.0') { return $version }
+            }
+          }
+          if (!(Get-WebViewRuntimeVersion)) {
+            $setup = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+            $signature = Get-AuthenticodeSignature -FilePath $setup
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation,') {
+              throw 'Unexpected WebView2 installer signature'
+            }
+            $process = Start-Process -FilePath $setup -ArgumentList '/silent','/install' -WindowStyle Hidden -Wait -PassThru
+            if (!(Get-WebViewRuntimeVersion)) { throw "WebView2 setup failed with exit code $($process.ExitCode)" }
+          }
+          Write-Output "WebView2 $(Get-WebViewRuntimeVersion)"
       - run: pnpm test:desktop

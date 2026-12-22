@@ -29,6 +29,9 @@ importers:
       '@owf/client':
         specifier: workspace:*
         version: link:../../packages/client
+      '@owf/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
       '@owf/viewport':
         specifier: workspace:*
         version: link:../../packages/viewport
@@ -67,6 +70,19 @@ importers:
       ajv:
         specifier: ^8.18.0
         version: 8.20.0
+
+  packages/ui:
+    dependencies:
+      lucide-react:
+        specifier: ^0.577.0
+        version: 0.577.0(react@19.3.1)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+    devDependencies:
+      '@types/react':
+        specifier: ^19.2.0
+        version: 19.3.4
 
   packages/viewport:
     dependencies:

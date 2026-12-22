@@ -1,0 +1,32 @@
+:root {
+  color-scheme: dark;
+  --ui-base: #111215;
+  --ui-bar: #1c1e22;
+  --ui-panel: #24262a;
+  --ui-raised: #303237;
+  --ui-field: #17191d;
+  --ui-edge: #101114;
+  --ui-rule: #3b3e44;
+  --ui-text: #e3e6ea;
+  --ui-muted: #a6adb8;
+  --ui-bright: #fff;
+  --ui-hover: #3d4249;
+  --ui-press: #4b515a;
+  --ui-accent: #47a8ff;
+  --ui-selected: #175b98;
+  --ui-on: #277bc5;
+  --ui-focus: #77c6ff;
+  --ui-ok: #62d5a0;
+  --ui-error: #ff9688;
+  --ui-x: #f77a72;
+  --ui-y: #85d181;
+  --ui-z: #6eaffc;
+  --ui-icon: 16px;
+  --ui-radius: 4px;
+  --ui-row: 28px;
+  --ui-small: 12px;
+  --ui-body: 13px;
+  --ui-font: 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
+  --ui-mono: Consolas, 'Cascadia Mono', monospace;
+  --ui-shadow: 0 7px 24px #0007, 0 1px 3px #0004;
+}
