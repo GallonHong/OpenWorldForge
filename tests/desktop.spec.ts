@@ -90,6 +90,27 @@ test('Tauri IPC and dock restore', async ({}, testInfo) => {
     const before = await page.locator('canvas').screenshot();
     await page.getByLabel('切换视角').selectOption('front');
     expect((await page.locator('canvas').screenshot()).equals(before)).toBe(false);
+    await page.getByLabel('切换视角').selectOption('perspective');
+    const canvas = page.locator('canvas');
+    const bounds = (await canvas.boundingBox())!;
+    const viewport = page.getByRole('region', { name: '三维视口' });
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await page.mouse.down({ button: 'right' });
+    await expect(viewport).toHaveAttribute('data-flight', 'true');
+    const initial = await canvas.screenshot();
+    await page.keyboard.down('w');
+    try {
+      await expect.poll(async () => !(await canvas.screenshot()).equals(initial)).toBe(true);
+    } finally {
+      await page.keyboard.up('w');
+      await page.mouse.up({ button: 'right' });
+    }
+    await expect(viewport).toHaveAttribute('data-flight', 'false');
+    await page.keyboard.press('Shift+1');
+    await page.keyboard.press('Home');
+    await expect(page.getByLabel('切换视角')).toHaveValue('iso');
+    await page.keyboard.press('1');
+    await expect(page.getByLabel('切换视角')).toHaveValue('perspective');
     await page.getByRole('button', { name: '池塘', exact: true }).click();
     await expect(page.getByRole('region', { name: '细节' })).toContainText('池塘');
     await page.getByRole('button', { name: '隐藏池塘' }).click();
@@ -106,6 +127,9 @@ test('Tauri IPC and dock restore', async ({}, testInfo) => {
     const left = page.getByRole('separator', { name: '左栏宽度' });
     await expect(left).toHaveAttribute('aria-valuenow', '276');
     await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    await page.getByLabel('切换视角').selectOption('perspective');
+    await page.mouse.move(8, 62);
+    await page.screenshot({ path: testInfo.outputPath('navigation.png') });
     if (await page.evaluate(() => window.innerWidth >= 990)) {
       await page.getByRole('button', { name: '窗口', exact: true }).click();
       await page.getByRole('menuitemcheckbox', { name: '两侧分栏' }).click();

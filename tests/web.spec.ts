@@ -100,6 +100,90 @@ async function center(item: Locator) {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
 
+test('perspective flight owns movement keys only while active and stops on blur', async ({
+  page,
+}, testInfo) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto('/');
+  await expect(page.getByText('浏览器模拟数据')).toBeVisible();
+  const canvas = page.locator('canvas');
+  const viewport = page.getByRole('region', { name: '三维视口' });
+  const view = page.getByLabel('切换视角');
+  const speed = page.getByLabel('飞行速度');
+  await page.keyboard.press('v');
+  await expect(view).toHaveValue('perspective');
+  await expect(speed).toHaveValue('3');
+  await page.screenshot({ path: testInfo.outputPath('perspective.png') });
+  const { x, y } = await center(canvas);
+  await page.mouse.click(x, y);
+  const details = page.getByRole('region', { name: '细节' });
+  await expect(details).not.toContainText('松林小屋');
+  const name = await details.locator('.object-title b').innerText();
+  await page.keyboard.press('p');
+  await page.mouse.move(x, y);
+  await page.mouse.down({ button: 'right' });
+  await expect(viewport).toHaveAttribute('data-flight', 'true');
+  await page.mouse.wheel(0, -100);
+  await expect(speed).toHaveValue('4');
+  await page.mouse.move(x + 35, y - 12);
+  const before = await canvas.screenshot();
+  await page.keyboard.down('q');
+  await expect.poll(async () => !(await canvas.screenshot()).equals(before)).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await expect(viewport).toHaveAttribute('data-flight', 'false');
+  await page.keyboard.up('q');
+  await page.mouse.up({ button: 'right' });
+  await expect(viewport).toHaveAttribute('data-mode', 'pan');
+  await page.mouse.down({ button: 'right' });
+  await page.keyboard.press('Escape');
+  await page.mouse.up({ button: 'right' });
+  await expect(viewport).toHaveAttribute('data-flight', 'false');
+  await expect(details).toContainText(name);
+  await page.keyboard.press('q');
+  await expect(viewport).toHaveAttribute('data-mode', 'select');
+  await page.keyboard.press('f');
+  await expect(view).toHaveValue('perspective');
+  await expect(details).toContainText(name);
+  expect(errors).toEqual([]);
+});
+
+test('camera slots restore projection and pose without replacing scene selection', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const canvas = page.locator('canvas');
+  const view = page.getByLabel('切换视角');
+  await page.getByRole('button', { name: '池塘', exact: true }).click();
+  await page.keyboard.press('v');
+  await page.keyboard.press('f');
+  const focused = await canvas.screenshot();
+  await page.keyboard.press('Shift+1');
+  await expect(page.getByText('已记录机位 1')).toBeVisible();
+  await view.selectOption('side');
+  await page.getByRole('button', { name: '机位', exact: true }).click();
+  await page.getByRole('menuitem', { name: /记录机位 2/ }).click();
+  await page.keyboard.press('1');
+  await expect(view).toHaveValue('perspective');
+  await expect(page.getByText('已切换到机位 1')).toBeHidden();
+  expect((await canvas.screenshot()).equals(focused)).toBe(true);
+  await page.getByRole('button', { name: '松树群', exact: true }).click();
+  await page.keyboard.press('2');
+  await expect(view).toHaveValue('side');
+  await expect(page.getByRole('region', { name: '细节' })).toContainText('松树群');
+  await page.getByRole('searchbox').fill('松');
+  await page.keyboard.press('1');
+  await expect(view).toHaveValue('side');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '机位', exact: true }).click();
+  await page.getByRole('menuitem', { name: /调用机位 1/ }).click();
+  await expect(view).toHaveValue('perspective');
+  await page.setViewportSize({ width: 780, height: 520 });
+  await expect(page.getByLabel('飞行速度')).toBeVisible();
+  await page.getByRole('button', { name: '复位视角' }).click();
+  await expect(view).toHaveValue('iso');
+});
+
 test('dock by title, cancel, stack and restore without losing the active scene', async ({
   page,
 }, testInfo) => {

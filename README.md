@@ -4,7 +4,7 @@
 
 OpenWorldForge is an early-stage desktop editor for Minecraft worlds. The current bootstrap displays a read-only 3D scene and verifies the Rust connection.
 
-> **P1-03 · 工作区布局。** 在只读示例中点选小屋、树木或池塘，按 F 聚焦。拖动场景大纲或细节面板的标题可重新停靠，拖动分隔条可调整大小。布局自动保存在本机，可从“窗口”菜单重置。方块编辑、存档交换和 MCP 工作台尚未实现。
+> **P1-04 · 视口导航。** 在只读示例中按 V 切到透视，按住右键移动鼠标看向四周，用 WASD 移动、Q/E 升降。选中部件按 F 聚焦。Shift + 1 记录当前机位，按 1 回到该处。面板布局自动保存在本机。方块编辑、存档交换和 MCP 工作台尚未实现。
 
 ## 启动
 

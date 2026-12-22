@@ -7,6 +7,7 @@ import {
   Columns2,
   Eye,
   Focus,
+  Gauge,
   Grid2x2,
   Hand,
   Keyboard,
@@ -27,6 +28,8 @@ import { connect, type Connection } from '@owf/client';
 import {
   createViewport,
   partIds,
+  speeds,
+  type CameraPose,
   type PartId,
   type SceneId,
   type View,
@@ -46,11 +49,17 @@ const modes = [
   ['pan', '平移', Hand, 'P'],
   ['zoom', '缩放', ZoomIn, 'Z'],
 ] as const;
-const views = { iso: '轴测', front: '正视', top: '俯视' };
+const views = { iso: '轴测', perspective: '透视', front: '正视', side: '侧视', top: '俯视' };
+const speedLabels = Object.fromEntries(speeds.map((v, i) => [String(i), v + ' 格/秒']));
+const slots = [1, 2, 3];
 const shortcuts = [
   ['选择部件', '单击 / Q'],
   ['旋转视角', '左键拖动'],
-  ['平移视角', '右键拖动 / P'],
+  ['平移视角', '正交右键 / 透视中键 / P'],
+  ['切换透视与轴测', 'V'],
+  ['透视飞行', '按住右键 + WASD / QE'],
+  ['飞行调速 / 临时加速', '右键 + 滚轮 / Shift'],
+  ['记录 / 调用机位', 'Shift + 1–3 / 1–3'],
   ['缩放视角', '滚轮 / Z'],
   ['聚焦所选', 'F / 双击大纲项'],
   ['复位视角', 'Home'],
@@ -72,6 +81,10 @@ function App() {
   const [lighting, light] = useState<'lit' | 'unlit'>('lit');
   const [wire, setWire] = useState(false);
   const [view, setView] = useState<View>('iso');
+  const [flying, setFlying] = useState(false);
+  const [speed, setSpeed] = useState(3);
+  const [poses, setPoses] = useState<Record<number, CameraPose>>({});
+  const [notice, setNotice] = useState('');
   const [mode, setMode] = useState<Mode>('select');
   const [selected, choose] = useState<SceneId>('scene');
   const [hidden, hide] = useState<Set<PartId>>(new Set());
@@ -98,9 +111,25 @@ function App() {
     viewer.current?.setView(next);
   }
   function focus(id: SceneId) {
-    if (id === 'scene') orient('iso');
-    else viewer.current?.focus(id);
+    viewer.current?.focus(id);
   }
+  function bookmark(slot: number, record: boolean) {
+    const viewport = viewer.current;
+    if (!viewport) return;
+    if (record) {
+      setPoses({ ...poses, [slot]: viewport.capture() });
+      setNotice('已记录机位 ' + slot);
+    } else if (poses[slot]) {
+      viewport.restore(poses[slot]);
+      setView(poses[slot].view);
+      setNotice('已切换到机位 ' + slot);
+    } else setNotice('机位 ' + slot + ' 为空，按 Shift + ' + slot + ' 记录');
+  }
+  useEffect(() => {
+    if (!notice) return;
+    const timeout = setTimeout(() => setNotice(''), 1800);
+    return () => clearTimeout(timeout);
+  }, [notice]);
   function isolate() {
     if (selected !== 'scene') hide(new Set(partIds.filter((id) => id !== selected)));
   }
@@ -115,6 +144,8 @@ function App() {
         if (!active) return;
         viewer.current = createViewport(el, {
           onPick: choose,
+          onFlight: setFlying,
+          onSpeed: setSpeed,
           onRotate: (dirs) => compass.current?.rotate(dirs),
         });
         setConnection(result);
@@ -163,6 +194,11 @@ function App() {
         target.closest('input,select,textarea,[contenteditable=true],[role=menu]')
       )
         return;
+      if (/^Digit[123]$/.test(e.code)) {
+        e.preventDefault();
+        bookmark(Number(e.code.slice(-1)), e.shiftKey);
+        return;
+      }
       if (e.shiftKey && e.code === 'Space') {
         e.preventDefault();
         toggleSidebar();
@@ -170,6 +206,9 @@ function App() {
       }
       if (e.shiftKey) return;
       switch (e.code) {
+        case 'KeyV':
+          orient(view === 'perspective' ? 'iso' : 'perspective');
+          break;
         case 'KeyQ':
           setMode('select');
           break;
@@ -247,6 +286,13 @@ function App() {
                 disabled: !ready,
               },
               { label: '复位视角', shortcut: 'Home', run: () => orient('iso'), disabled: !ready },
+              {
+                label: '透视视角',
+                checked: view === 'perspective',
+                shortcut: 'V',
+                run: () => orient(view === 'perspective' ? 'iso' : 'perspective'),
+                disabled: !ready,
+              },
             ]}
           />
           <CommandMenu
@@ -303,6 +349,23 @@ function App() {
         />
         <ToolButton label="显示全部" icon={Eye} disabled={!hidden.size} onClick={showAll} />
         <div className="spacer" />
+        <CommandMenu
+          label="机位"
+          items={[
+            ...slots.map((n) => ({
+              label: '调用机位 ' + n,
+              shortcut: String(n),
+              disabled: !ready || !poses[n],
+              run: () => bookmark(n, false),
+            })),
+            ...slots.map((n) => ({
+              label: (poses[n] ? '覆盖机位 ' : '记录机位 ') + n,
+              shortcut: 'Shift + ' + n,
+              disabled: !ready,
+              run: () => bookmark(n, true),
+            })),
+          ]}
+        />
         <ToolButton
           label="操作指南"
           icon={Keyboard}
@@ -324,8 +387,8 @@ function App() {
         outliner={inspection && <Outliner {...inspection} />}
         inspector={inspection && <Inspector {...inspection} />}
       >
-        <section className="viewport" aria-label="三维视口" data-mode={mode}>
-          <canvas ref={canvas} aria-label="松林小屋三维示例" />
+        <section className="viewport" aria-label="三维视口" data-mode={mode} data-flight={flying}>
+          <canvas ref={canvas} tabIndex={-1} aria-label="松林小屋三维示例" />
           <Compass ref={compass} />
           {error ? (
             <div className="notice" role="alert">
@@ -393,17 +456,35 @@ function App() {
                   />
                 </div>
               </div>
+              {view === 'perspective' && (
+                <div className="floating flight-speed">
+                  <Select
+                    label="飞行速度"
+                    icon={Gauge}
+                    value={String(speed)}
+                    options={speedLabels}
+                    onChange={(value) => viewer.current?.setSpeed(Number(value))}
+                  />
+                </div>
+              )}
+              {notice && (
+                <div className="pose-notice" role="status">
+                  {notice}
+                </div>
+              )}
               <div className="hint">
                 <Mouse />
-                {mode === 'select'
-                  ? '单击选择 · 拖动旋转'
-                  : mode === 'pan'
-                    ? '拖动平移'
-                    : '上下拖动缩放'}
+                {flying
+                  ? 'WASD 移动 · Q 降 E 升'
+                  : mode === 'select'
+                    ? '单击选择 · 拖动旋转'
+                    : mode === 'pan'
+                      ? '拖动平移'
+                      : '上下拖动缩放'}
                 <Separator />
-                右键平移
+                {flying ? 'Shift 加速' : view === 'perspective' ? '按住右键飞行' : '右键平移'}
                 <Separator />
-                滚轮缩放
+                {flying ? '滚轮调速' : '滚轮缩放'}
               </div>
             </>
           )}

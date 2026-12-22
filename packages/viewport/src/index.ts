@@ -1,15 +1,25 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createStudy, type SceneId, type PartId } from './study';
+import { attachFlight } from './flight';
+export { speeds } from './flight';
 export { partIds, type PartId, type SceneId, type PartInfo } from './study';
 
-export type View = 'iso' | 'front' | 'top';
+export type View = 'iso' | 'front' | 'top' | 'side' | 'perspective';
+export type CameraPose = {
+  view: View;
+  position: [number, number, number];
+  target: [number, number, number];
+  zoom: number;
+};
 export type Mode = 'select' | 'pan' | 'zoom';
 export type Display = 'lit' | 'unlit' | 'wire';
 
 type Options = {
   onPick: (id: SceneId) => void;
   onRotate: (directions: { x: number; y: number; z: number }[]) => void;
+  onFlight: (active: boolean) => void;
+  onSpeed: (index: number) => void;
 };
 
 export function createViewport(canvas: HTMLCanvasElement, options: Options) {
@@ -20,11 +30,15 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   renderer.shadowMap.autoUpdate = false;
   renderer.shadowMap.needsUpdate = true;
   const scene = new T.Scene();
-  const camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 260);
+  const ortho = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 260);
+  const perspective = new T.PerspectiveCamera(47, 1, 0.05, 600);
+  let camera: typeof ortho | typeof perspective = ortho;
+  let currentView: View = 'iso';
   const controls = new OrbitControls(camera, canvas);
   controls.minZoom = 0.5;
   controls.maxZoom = 6;
-  controls.maxPolarAngle = Math.PI / 2 - 0.035;
+  controls.minDistance = 0.25;
+  controls.maxDistance = 250;
   controls.screenSpacePanning = true;
   controls.zoomToCursor = true;
   const model = createStudy();
@@ -91,10 +105,49 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       axes.map((axis) => axis.clone().transformDirection(camera.matrixWorldInverse)),
     );
   };
+  const forward = new T.Vector3();
+  let orbitDistance = 1;
+  const flight = attachFlight(canvas, perspective, {
+    available: () => camera === perspective,
+    onSpeed: options.onSpeed,
+    onFlight(active) {
+      if (active) {
+        down = null;
+        orbitDistance = perspective.position.distanceTo(controls.target);
+      }
+      options.onFlight(active);
+    },
+    update() {
+      perspective.getWorldDirection(forward);
+      controls.target.copy(perspective.position).addScaledVector(forward, orbitDistance);
+      render();
+    },
+  });
+  function project(view: View) {
+    flight.stop();
+    currentView = view;
+    camera = view === 'perspective' ? perspective : ortho;
+    controls.object = camera;
+    controls.maxPolarAngle = camera === perspective ? Math.PI : Math.PI / 2;
+    controls.mouseButtons.MIDDLE = camera === perspective ? T.MOUSE.PAN : T.MOUSE.DOLLY;
+  }
   function setView(view: View) {
+    project(view);
     controls.target.set(0, 4.6, 0);
-    const offset = { iso: [25, 19, 36], front: [0, 0.04, 45], top: [0, 45, 0.001] } as const;
+    const offset = {
+      iso: [25, 19, 36],
+      front: [0, 0, 45],
+      top: [0, 45, 0.001],
+      side: [45, 0, 0],
+      perspective: [16, 10, 25],
+    } as const;
     camera.position.fromArray(offset[view]).add(controls.target);
+    if (view === 'perspective' && perspective.aspect < 1.2) {
+      camera.position
+        .sub(controls.target)
+        .multiplyScalar(1.2 / perspective.aspect)
+        .add(controls.target);
+    }
     camera.zoom = 1;
     camera.updateProjectionMatrix();
     controls.update();
@@ -105,11 +158,13 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     if (!w || !h) return;
     const aspect = w / h;
     const half = Math.max(13.4, 16.6 / aspect);
-    camera.left = -half * aspect;
-    camera.right = half * aspect;
-    camera.top = half;
-    camera.bottom = -half;
-    camera.updateProjectionMatrix();
+    ortho.left = -half * aspect;
+    ortho.right = half * aspect;
+    ortho.top = half;
+    ortho.bottom = -half;
+    ortho.updateProjectionMatrix();
+    perspective.aspect = aspect;
+    perspective.updateProjectionMatrix();
     renderer.setSize(w, h, false);
     render();
   }
@@ -121,6 +176,24 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   return {
     details: model.details,
     setView,
+    setSpeed: flight.setSpeed,
+    capture(): CameraPose {
+      return {
+        view: currentView,
+        position: camera.position.toArray(),
+        target: controls.target.toArray(),
+        zoom: camera.zoom,
+      };
+    },
+    restore(pose: CameraPose) {
+      project(pose.view);
+      camera.position.fromArray(pose.position);
+      controls.target.fromArray(pose.target);
+      camera.zoom = pose.zoom;
+      camera.updateProjectionMatrix();
+      controls.update();
+      render();
+    },
     setMode(mode: Mode) {
       controls.mouseButtons.LEFT = {
         select: T.MOUSE.ROTATE,
@@ -141,16 +214,24 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
     focus(id: SceneId) {
+      flight.stop();
       const box = model.bounds.get(id)!;
       const offset = camera.position.clone().sub(controls.target);
       box.getCenter(controls.target);
-      camera.position.copy(controls.target).add(offset);
       const diameter = box.getSize(new T.Vector3()).length();
-      camera.zoom = T.MathUtils.clamp(
-        (Math.min(camera.top, camera.right) * 1.75) / diameter,
-        0.5,
-        6,
-      );
+      if (camera instanceof T.PerspectiveCamera) {
+        const angle = Math.atan(
+          Math.tan(T.MathUtils.degToRad(camera.fov / 2)) * Math.min(camera.aspect, 1),
+        );
+        offset.setLength((diameter * 0.55) / Math.sin(angle));
+      } else {
+        camera.zoom = T.MathUtils.clamp(
+          (Math.min(camera.top, camera.right) * 1.75) / diameter,
+          0.5,
+          6,
+        );
+      }
+      camera.position.copy(controls.target).add(offset);
       camera.updateProjectionMatrix();
       controls.update();
       render();
@@ -168,6 +249,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
     dispose() {
+      flight.dispose();
       canvas.removeEventListener('pointerdown', startPick);
       canvas.removeEventListener('pointerup', pick);
       sizes.disconnect();

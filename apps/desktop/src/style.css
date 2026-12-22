@@ -86,6 +86,7 @@ header .ui-sep {
   flex: 1;
 }
 .viewport {
+  container-type: inline-size;
   position: relative;
   grid-area: 1 / 3 / -1 / 4;
   min-height: 0;
@@ -109,6 +110,37 @@ canvas {
 }
 .viewport[data-mode='zoom'] canvas {
   cursor: ns-resize;
+}
+.viewport[data-flight='true'] canvas {
+  cursor: crosshair;
+}
+.viewport[data-flight='true'] .flight-speed {
+  border-color: var(--ui-accent);
+  background: #183d5d;
+}
+.flight-speed,
+.pose-notice {
+  position: absolute;
+  right: 12px;
+  top: 49px;
+}
+.pose-notice {
+  right: auto;
+  left: 12px;
+  background: #162333eb;
+  padding: 6px 10px;
+  border-left: 2px solid var(--ui-accent);
+  border-radius: 3px;
+  font-size: var(--ui-small);
+  pointer-events: none;
+}
+.main-tools .ui-menu [role='menu'] {
+  left: auto;
+  right: 0;
+}
+.ui-dialog-content {
+  max-height: calc(90dvh - 48px);
+  overflow-y: auto;
 }
 .viewport-controls {
   position: absolute;
@@ -162,6 +194,17 @@ canvas {
 .hint .ui-sep {
   height: 11px;
   background: #677280;
+}
+@container (max-width: 490px) {
+  .hint {
+    font-size: 11px;
+    gap: 4px;
+  }
+}
+@container (max-width: 410px) {
+  .hint {
+    display: none;
+  }
 }
 .notice {
   position: absolute;

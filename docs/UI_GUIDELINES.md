@@ -1,6 +1,6 @@
 # OpenWorldForge 界面设计规范
 
-P1-03 · Windows 桌面基线。参考 [UE5 编辑器界面](https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-editor-interface) 的工具分区、[场景大纲](https://dev.epicgames.com/documentation/en-us/unreal-engine/outliner-in-unreal-engine)和选择联动。图标使用 Lucide 和项目自己的标志。当前场景为只读渲染样例。
+P1-04 · Windows 桌面基线。参考 [UE5 编辑器界面](https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-editor-interface) 的工具分区、[场景大纲](https://dev.epicgames.com/documentation/en-us/unreal-engine/outliner-in-unreal-engine)和选择联动。图标使用 Lucide 和项目自己的标志。当前场景为只读渲染样例。
 
 ## 一、看哪里，改什么
 
@@ -75,7 +75,9 @@ export function AssetSummary({ name }: { name: string }) {
 
 ## 四、交互与验收
 
-- Q 选择，P 平移，Z 缩放。选择模式单击部件，拖动旋转；右键平移、滚轮缩放。F 或双击大纲项聚焦。Home 复位。G 切换网格，L 切换线框，Shift + Space 最大化或还原视口。
+- Q 选择，P 平移，Z 缩放。选择模式单击部件，拖动旋转。正交用右键平移，透视用中键平移。F 或双击大纲项在当前投影下聚焦。Home 复位至轴测。G 切换网格，L 切换线框，Shift + Space 最大化或还原视口。
+- V 在透视与轴测预设之间切换。透视下按住右键移动鼠标转向，WASD 依相机方向移动，Q 下降，E 上升。滚轮在飞行时切换每秒 1、2、4、8、16、32 格六档速度，其他时候缩放。按住 Shift 临时加速至三倍。松开右键、Esc、窗口失焦均停止飞行。该模式可以穿过模型。
+- “机位”菜单可记录和调用本次会话的三个视角。Shift + 1、2、3 记录或覆盖，单按 1、2、3 调用。机位只保存投影、位置、观察点和缩放。选中对象、隐藏列表与面板布局保持原样。
 - 文字输入、中文输入法组合、下拉框、菜单与弹窗优先处理按键。Esc 先关闭当前浮层或清空搜索。普通视口上下文中 Esc 返回整场景。焦点框必须可见。
 - 隐藏、取消选择、隔离和删除语义不同。隐藏对象仍能在大纲中找到并恢复。大纲筛选不改变实际可见性。最大化视口时保留侧栏筛选与折叠状态。
 - 每个新控件必须可用或能说明禁用原因。尚未接入的存档、撤销和生成操作不放到主工具栏。
