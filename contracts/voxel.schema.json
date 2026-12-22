@@ -260,6 +260,9 @@
             "cleared": { "type": "integer", "minimum": 0 },
             "skipped": { "type": "integer", "minimum": 0 },
             "conflicts": { "type": "integer", "minimum": 0 },
+            "entity_migrated": { "type": "integer", "minimum": 0 },
+            "entity_protected": { "type": "integer", "minimum": 0 },
+            "entity_unsupported": { "type": "integer", "minimum": 0 },
             "first_conflict": { "$ref": "#/$defs/xyz" },
             "conflict_reason": { "type": "string" },
             "issues": {
@@ -274,6 +277,44 @@
                   "sample_block": { "type": "string" },
                   "source_local": { "$ref": "#/$defs/xyz" },
                   "target_world": { "$ref": "#/$defs/xyz" }
+                }
+              }
+            },
+            "entity_previews": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["source_local", "target_world", "summary"],
+                "properties": {
+                  "source_local": { "$ref": "#/$defs/xyz" },
+                  "target_world": { "$ref": "#/$defs/xyz" },
+                  "summary": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "kind"],
+                    "properties": {
+                      "id": { "type": "string" },
+                      "kind": { "type": "string" },
+                      "custom_name": { "type": "string" },
+                      "sign_lines": { "type": "array", "items": { "type": "string" } },
+                      "back_sign_lines": { "type": "array", "items": { "type": "string" } },
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["slot", "id", "count"],
+                          "properties": {
+                            "slot": { "type": "integer" },
+                            "id": { "type": "string" },
+                            "count": { "type": "integer" },
+                            "name": { "type": "string" }
+                          }
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }

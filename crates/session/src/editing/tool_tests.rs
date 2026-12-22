@@ -215,3 +215,271 @@ fn directional_unknowns_warn_and_corrupt_patches_never_publish() {
         assert!(Editor::open(corrupt, 0, 127).is_err());
     }
 }
+
+#[test]
+fn selection_tools_copy_move_overlap_array_and_protect_entities() {
+    use owf_formats::structure::{BedrockPaletteEntry, NbtRoot, NbtValue, write_le_root};
+
+    let ver = bridge::default_bedrock_version();
+    let air = BedrockPaletteEntry::new("minecraft:air", vec![], ver).unwrap();
+    let chest_b = BedrockPaletteEntry::new(
+        "minecraft:chest",
+        vec![(String::from("facing_direction"), NbtValue::Int(2))],
+        ver,
+    )
+    .unwrap();
+    let make_struct = |size: [i32; 3], primary: Vec<i32>, pos_data: Vec<(String, NbtValue)>| {
+        let vol = (size[0] * size[1] * size[2]) as usize;
+        let mut default_fields = vec![(
+            String::from("block_palette"),
+            NbtValue::List {
+                elem_type: 10,
+                items: vec![
+                    NbtValue::Compound(air.raw_fields().to_vec()),
+                    NbtValue::Compound(chest_b.raw_fields().to_vec()),
+                ],
+            },
+        )];
+        if !pos_data.is_empty() {
+            default_fields.push((
+                String::from("block_position_data"),
+                NbtValue::Compound(pos_data),
+            ));
+        }
+        write_le_root(&NbtRoot {
+            name: String::new(),
+            entries: vec![
+                (String::from("format_version"), NbtValue::Int(1)),
+                (
+                    String::from("size"),
+                    NbtValue::List {
+                        elem_type: 3,
+                        items: size.into_iter().map(NbtValue::Int).collect(),
+                    },
+                ),
+                (
+                    String::from("structure_world_origin"),
+                    NbtValue::List {
+                        elem_type: 3,
+                        items: vec![NbtValue::Int(0), NbtValue::Int(0), NbtValue::Int(0)],
+                    },
+                ),
+                (
+                    String::from("structure"),
+                    NbtValue::Compound(vec![
+                        (
+                            String::from("block_indices"),
+                            NbtValue::List {
+                                elem_type: 9,
+                                items: vec![
+                                    NbtValue::List {
+                                        elem_type: 3,
+                                        items: primary.into_iter().map(NbtValue::Int).collect(),
+                                    },
+                                    NbtValue::List {
+                                        elem_type: 3,
+                                        items: vec![NbtValue::Int(-1); vol],
+                                    },
+                                ],
+                            },
+                        ),
+                        (
+                            String::from("palette"),
+                            NbtValue::Compound(vec![(
+                                String::from("default"),
+                                NbtValue::Compound(default_fields),
+                            )]),
+                        ),
+                    ]),
+                ),
+            ],
+        })
+        .unwrap()
+    };
+
+    // 8x1x1 Bedrock scene with one chest carrying a custom name at [0,0,0].
+    let mut primary = vec![0; 8];
+    primary[0] = 1;
+    let chest_entry = NbtValue::Compound(vec![(
+        String::from("block_entity_data"),
+        NbtValue::Compound(vec![
+            (String::from("id"), NbtValue::String(String::from("Chest"))),
+            (String::from("x"), NbtValue::Int(0)),
+            (String::from("y"), NbtValue::Int(0)),
+            (String::from("z"), NbtValue::Int(0)),
+            (
+                String::from("CustomName"),
+                NbtValue::String(String::from("移动箱")),
+            ),
+        ]),
+    )]);
+    let (mut e, _) = Editor::open(
+        make_struct([8, 1, 1], primary, vec![(String::from("0"), chest_entry)]),
+        i32::MIN,
+        i32::MAX,
+    )
+    .unwrap();
+
+    // Ordinary brush still cannot overwrite the chest entity.
+    assert!(
+        run(
+            &mut e,
+            json!({"action":"preview","stroke":{"min":[0,0,0],"max":[0,0,0],"brush":{"id":"minecraft:glass"}}})
+        )
+        .is_err()
+    );
+
+    // Move overlapping region [0..=1, 0, 0] -> [1..=2, 0, 0] moves entity cleanly without duplicating.
+    tool(
+        &mut e,
+        json!({"mode":"move","source":{"min":[0,0,0],"max":[1,0,0]},"delta":[1,0,0],"orientation":{"rotation":0}}),
+    )
+    .unwrap();
+    commit(&mut e);
+    assert!(!e.live_entities.contains_key(&[0, 0, 0]));
+    assert!(e.live_entities.contains_key(&[1, 0, 0]));
+    let moved_fields = e.live_entities[&[1, 0, 0]].decode_bedrock().unwrap();
+    assert_eq!(entity::get_int(&moved_fields, "x"), Some(1));
+    assert_eq!(entity::get_str(&moved_fields, "CustomName"), Some("移动箱"));
+
+    // Linear array copies chest to [3,0,0] and [5,0,0] with updated coordinates.
+    tool(
+        &mut e,
+        json!({"mode":"array","source":{"min":[1,0,0],"max":[1,0,0]},"step":[2,0,0],"copies":2,"include_air":false,"empty":true}),
+    )
+    .unwrap();
+    commit(&mut e);
+    for x in [1, 3, 5] {
+        let f = e.live_entities[&[x, 0, 0]].decode_bedrock().unwrap();
+        assert_eq!(entity::get_int(&f, "x"), Some(x));
+        assert_eq!(entity::get_str(&f, "CustomName"), Some("移动箱"));
+    }
+
+    // Copy & paste to [7,0,0] with 90° rotation updates entity coordinate and protects target.
+    run(
+        &mut e,
+        json!({"action":"copy","source":{"min":[1,0,0],"max":[1,0,0]}}),
+    )
+    .unwrap();
+    tool(
+        &mut e,
+        json!({"mode":"paste","target":[7,0,0],"orientation":{"rotation":90},"empty":true}),
+    )
+    .unwrap();
+    commit(&mut e);
+    let pasted_f = e.live_entities[&[7, 0, 0]].decode_bedrock().unwrap();
+    assert_eq!(entity::get_int(&pasted_f, "x"), Some(7));
+    // Pasting over existing entity at [5,0,0] is rejected.
+    assert!(
+        tool(
+            &mut e,
+            json!({"mode":"paste","target":[5,0,0],"orientation":{"rotation":0},"empty":false})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn sparse_65536_cell_asset_with_multiple_entities_stays_within_budget() {
+    use owf_formats::structure::{BedrockPaletteEntry, NbtRoot, NbtValue, write_le_root};
+    let ver = bridge::default_bedrock_version();
+    let air = BedrockPaletteEntry::new("minecraft:air", vec![], ver).unwrap();
+    let sign_b = BedrockPaletteEntry::new(
+        "minecraft:standing_sign",
+        vec![(String::from("ground_sign_direction"), NbtValue::Int(0))],
+        ver,
+    )
+    .unwrap();
+    // 64 x 16 x 64 = 65,536 cells, sparse: only 16 signs populated.
+    let vol = 64 * 16 * 64;
+    let mut primary = vec![-1i32; vol];
+    let mut pos_data = Vec::new();
+    for i in 0..16 {
+        let x = i * 4;
+        let idx = x * (16 * 64);
+        primary[idx] = 1;
+        pos_data.push((
+            idx.to_string(),
+            NbtValue::Compound(vec![(
+                String::from("block_entity_data"),
+                NbtValue::Compound(vec![
+                    (String::from("id"), NbtValue::String(String::from("Sign"))),
+                    (String::from("x"), NbtValue::Int(x as i32)),
+                    (String::from("y"), NbtValue::Int(0)),
+                    (String::from("z"), NbtValue::Int(0)),
+                    (
+                        String::from("FrontText"),
+                        NbtValue::Compound(vec![(
+                            String::from("Text"),
+                            NbtValue::String(format!("标志 #{i}")),
+                        )]),
+                    ),
+                ]),
+            )]),
+        ));
+    }
+    let bytes = write_le_root(&NbtRoot {
+        name: String::new(),
+        entries: vec![
+            (String::from("format_version"), NbtValue::Int(1)),
+            (
+                String::from("size"),
+                NbtValue::List {
+                    elem_type: 3,
+                    items: vec![NbtValue::Int(64), NbtValue::Int(16), NbtValue::Int(64)],
+                },
+            ),
+            (
+                String::from("structure"),
+                NbtValue::Compound(vec![
+                    (
+                        String::from("block_indices"),
+                        NbtValue::List {
+                            elem_type: 9,
+                            items: vec![
+                                NbtValue::List {
+                                    elem_type: 3,
+                                    items: primary.into_iter().map(NbtValue::Int).collect(),
+                                },
+                                NbtValue::List {
+                                    elem_type: 3,
+                                    items: vec![NbtValue::Int(-1); vol],
+                                },
+                            ],
+                        },
+                    ),
+                    (
+                        String::from("palette"),
+                        NbtValue::Compound(vec![(
+                            String::from("default"),
+                            NbtValue::Compound(vec![
+                                (
+                                    String::from("block_palette"),
+                                    NbtValue::List {
+                                        elem_type: 10,
+                                        items: vec![
+                                            NbtValue::Compound(air.raw_fields().to_vec()),
+                                            NbtValue::Compound(sign_b.raw_fields().to_vec()),
+                                        ],
+                                    },
+                                ),
+                                (
+                                    String::from("block_position_data"),
+                                    NbtValue::Compound(pos_data),
+                                ),
+                            ]),
+                        )]),
+                    ),
+                ]),
+            ),
+        ],
+    })
+    .unwrap();
+    let mut e = demo();
+    let meta = e
+        .import_asset(e.token, String::from("sparse64k.mcstructure"), bytes)
+        .unwrap();
+    assert_eq!(meta.entity_count, 16);
+    assert_eq!(meta.block_count, 16);
+    assert!(meta.byte_cost < asset::MAX_ASSET_BYTES);
+}

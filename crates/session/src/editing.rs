@@ -327,6 +327,10 @@ impl Editor {
         } else {
             java_entities
         };
+        let mut base = base;
+        for &at in base_entities.keys() {
+            base.entity_cells.insert(at);
+        }
         let mut live_entities = base_entities.clone();
         let mut current = base.clone();
         let mut effects = Vec::new();
@@ -438,7 +442,22 @@ impl Editor {
                                 first.property.as_deref().unwrap_or("未知属性")
                             ));
                         }
-                        pending = Some(Step::Patch(Patch::from_batch(plan.batch)));
+                        let patch = if plan.entity_writes.is_empty() {
+                            Patch::from_batch(plan.batch)
+                        } else {
+                            let primary = plan
+                                .batch
+                                .intents
+                                .into_iter()
+                                .map(|i| (i.at, i.state, None))
+                                .collect();
+                            Patch::from_bridge_with_entities(
+                                primary,
+                                Vec::new(),
+                                plan.entity_writes,
+                            )?
+                        };
+                        pending = Some(Step::Patch(patch));
                     }
                 };
             }
