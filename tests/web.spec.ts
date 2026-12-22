@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 
 test('preview opens, redraws the scene and resets the camera', async ({ page }, testInfo) => {
   const errors: string[] = [];
@@ -20,6 +20,11 @@ test('preview opens, redraws the scene and resets the camera', async ({ page }, 
   await wire.click();
   await expect(wire).toHaveAttribute('aria-pressed', 'true');
   await page.setViewportSize({ width: 810, height: 540 });
+  // Measure after the workspace observer has applied the compact sidebar width.
+  await expect(page.getByRole('separator', { name: '右栏宽度' })).toHaveAttribute(
+    'aria-valuenow',
+    '277',
+  );
   const splitWidth = await canvas.evaluate((el) => el.clientWidth);
   expect(splitWidth).toBeGreaterThan(440);
   expect(splitWidth).toBeLessThan(810);
@@ -88,4 +93,121 @@ test('search, menus and modal keep their own keyboard focus', async ({ page }) =
   await expect(search).toBeHidden();
   await page.keyboard.press('Shift+Space');
   await expect(button('几何信息')).toHaveAttribute('aria-expanded', 'false');
+});
+
+async function center(item: Locator) {
+  const box = (await item.boundingBox())!;
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+test('dock by title, cancel, stack and restore without losing the active scene', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 860 });
+  await page.goto('/');
+  const heading = page.getByRole('heading', { name: '场景大纲' });
+  const detail = page.getByRole('region', { name: '细节' });
+  const roof = page.getByRole('button', { name: '瓦顶与烟囱', exact: true });
+  const search = page.getByRole('searchbox');
+  const canvas = page.locator('canvas');
+  await roof.click();
+  await search.fill('瓦顶');
+  await page.getByRole('button', { name: '几何信息' }).click();
+  const drag = async (x: number, y: number) => {
+    const start = await center(heading);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(x, y, { steps: 5 });
+    await expect(page.locator('.drop-preview')).toBeVisible();
+  };
+  await drag(36, 165);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await expect(page.locator('.drop-preview')).toHaveCount(0);
+  expect((await center(heading)).x).toBeGreaterThan((await center(canvas)).x);
+  await drag(36, 165);
+  await page.mouse.up();
+  await expect(page.getByRole('separator', { name: '左栏宽度' })).toBeVisible();
+  expect((await center(heading)).x).toBeLessThan((await center(canvas)).x);
+  expect((await center(detail)).x).toBeGreaterThan((await center(canvas)).x);
+  await expect(roof).toHaveAttribute('aria-pressed', 'true');
+  await expect(detail).toContainText('瓦顶与烟囱');
+  await expect(search).toHaveValue('瓦顶');
+  await expect(page.getByRole('button', { name: '几何信息' })).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
+  await page.screenshot({ path: testInfo.outputPath('split.png') });
+  await page.setViewportSize({ width: 780, height: 520 });
+  await expect(page.getByRole('separator', { name: '上方面板高度' })).toBeVisible();
+  expect(await canvas.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(420);
+  await page.setViewportSize({ width: 1440, height: 860 });
+  await expect(page.getByRole('separator', { name: '左栏宽度' })).toBeVisible();
+  await drag(1360, 760);
+  await page.mouse.up();
+  await expect(page.getByRole('separator', { name: '上方面板高度' })).toBeVisible();
+  expect((await center(heading)).y).toBeGreaterThan((await center(detail)).y);
+  await expect(search).toHaveValue('瓦顶');
+  await page.reload();
+  await expect(heading).toBeVisible();
+  expect((await center(heading)).y).toBeGreaterThan((await center(detail)).y);
+  await expect(search).toHaveValue('');
+});
+
+test('divider drag, keyboard, window menu, persistent geometry and reset', async ({ page }) => {
+  await page.goto('/');
+  const resize = page.getByRole('separator', { name: '右栏宽度' });
+  const rows = page.getByRole('separator', { name: '上方面板高度' });
+  const value = async (el: Locator) => Number(await el.getAttribute('aria-valuenow'));
+  const menu = async (name: string) => {
+    await page.getByRole('button', { name: '窗口', exact: true }).click();
+    await page.getByRole('menu').getByText(name, { exact: true }).click();
+  };
+  const initial = await value(resize);
+  const initialTop = await value(rows);
+  const start = await center(resize);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x - 62, start.y, { steps: 6 });
+  await page.mouse.up();
+  await expect(resize).toHaveAttribute('aria-valuenow', String(initial + 62));
+  await rows.press('ArrowDown');
+  await page.reload();
+  await expect(resize).toHaveAttribute('aria-valuenow', String(initial + 62));
+  await expect(rows).toHaveAttribute('aria-valuenow', String(initialTop + 12));
+  await rows.dblclick();
+  await expect(rows).toHaveAttribute('aria-valuenow', String(initialTop));
+  await menu('停靠左侧');
+  await expect(resize).toHaveCount(0);
+  await menu('交换面板位置');
+  await menu('两侧分栏');
+  await expect(rows).toHaveCount(0);
+  await menu('重置工作区布局');
+  await expect(resize).toHaveAttribute('aria-valuenow', String(initial));
+  await expect(rows).toHaveAttribute('aria-valuenow', String(initialTop));
+  await page.reload();
+  await expect(page.getByRole('heading', { name: '场景大纲' })).toBeVisible();
+  expect((await center(page.getByRole('heading', { name: '场景大纲' }))).y).toBeLessThan(
+    (await center(rows)).y,
+  );
+  await expect(resize).toHaveAttribute('aria-valuenow', String(initial));
+});
+
+test('invalid or unavailable local preferences keep a usable workspace', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('owf.workspace.v1', '{"dock":"left","ratio":-42}');
+    Storage.prototype.setItem = () => {
+      throw new Error('no storage');
+    };
+  });
+  await page.goto('/');
+  const resize = page.getByRole('separator', { name: '右栏宽度' });
+  await expect(resize).toBeVisible();
+  await resize.press('Home');
+  await expect(resize).toHaveAttribute('aria-valuenow', '276');
+  await expect(page.getByRole('alert')).toContainText('布局仅本次有效');
+  await page.setViewportSize({ width: 620, height: 540 });
+  await expect(page.getByRole('searchbox')).toBeHidden();
+  await page.getByRole('button', { name: '还原视口' }).click();
+  await expect(page.getByRole('searchbox')).toBeVisible();
 });

@@ -32,7 +32,6 @@ const objects: Record<SceneId, { name: string; icon: LucideIcon; tint: string }>
   plants: { name: '花草与碎石', icon: Sprout, tint: '#9bcc80' },
 };
 export type Inspection = {
-  sidebar: boolean;
   selected: SceneId;
   hidden: ReadonlySet<PartId>;
   choose: (id: SceneId) => void;
@@ -42,7 +41,7 @@ export type Inspection = {
   details: ReadonlyMap<SceneId, PartInfo>;
 };
 
-function Outliner({ selected, hidden, choose, toggle, showAll, focus }: Inspection) {
+export function Outliner({ selected, hidden, choose, toggle, showAll, focus }: Inspection) {
   const [query, search] = useState('');
   const [expanded, expand] = useState(true);
   const filter = query.trim();
@@ -134,7 +133,7 @@ function Outliner({ selected, hidden, choose, toggle, showAll, focus }: Inspecti
   );
 }
 
-function Inspector({ selected, details, hidden, focus }: Inspection) {
+export function Inspector({ selected, details, hidden, focus }: Inspection) {
   const info = details.get(selected)!;
   const { name, icon: Icon, tint } = objects[selected];
   const invisible = selected !== 'scene' && hidden.has(selected);
@@ -184,14 +183,5 @@ function Inspector({ selected, details, hidden, focus }: Inspection) {
         </Property>
       </Foldout>
     </Panel>
-  );
-}
-
-export function ScenePanels(props: Inspection) {
-  return (
-    <aside aria-label="场景检查器" hidden={!props.sidebar}>
-      <Outliner {...props} />
-      <Inspector {...props} />
-    </aside>
   );
 }

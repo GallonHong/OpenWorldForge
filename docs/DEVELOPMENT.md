@@ -1,4 +1,4 @@
-# P1-02 开发与验证
+# P1-03 开发与验证
 
 目标是让第二位贡献者能独立打开同一份三维示例，核对前端和 Rust 的通信。当前没有世界编辑、工程保存、MCP 服务、导入或导出。示例中的几何在本地创建，不读取任何游戏资源。
 
@@ -22,6 +22,10 @@ pnpm dev
 
 新增面板时，先阅读[界面设计规范](UI_GUIDELINES.md)，通过 `@owf/ui` 引入公共组件。预览选中状态和隐藏列表属于桌面应用。视口模块只回传部件 ID、几何信息和相机方向。
 
+### 工作区复核
+
+在 1280 × 800 窗口选中屋顶，在大纲搜索“瓦顶”，拖动“场景大纲”标题到左边缘。确认出现蓝色预览，松开时两侧分栏，搜索与选择仍在。调整分隔条后重开应用，确认停靠与尺寸恢复，场景选择与筛选回到初始状态。将窗口缩至 780 × 520 后再放大，检查双栏能恢复。最后用“窗口 → 重置工作区布局”回到默认右栏。
+
 ### 浏览器单独开发
 
 ```powershell
@@ -41,7 +45,7 @@ pnpm dev:web
 | `pnpm exec playwright install --only-shell chromium` | 首次安装浏览器测试运行时 |
 | `pnpm test:e2e` | 自动启动独立 Vite 实例，测试浏览器渲染和视口工具。先退出已有开发服务 |
 | `pnpm build` | 构建嵌入前端的 Windows EXE，不生成安装包 |
-| `pnpm test:desktop` | 构建后启动 Release 程序，核对真实 IPC 和画布重绘。只在测试子进程中使用独立 WebView2 测试目录和随机本机调试端口 |
+| `pnpm test:desktop` | 使用独立的 WebView2 测试目录和随机本机端口启动 Release 程序。核对真实 IPC、画布重绘和选择，关闭测试窗口后再次启动，核对布局恢复 |
 
 双击 `target\release\openworldforge.exe` 可独立打开已构建的示例，运行需要 WebView2。直接执行 `cargo build --release` 不包含 Tauri 的完整前端打包步骤，请使用 `pnpm build`。测试截图位于 `test-results` 下，下一轮 Playwright 运行会清理该目录。
 
