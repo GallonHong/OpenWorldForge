@@ -1,6 +1,7 @@
 //! Single-user working copy. Each mutation is validated and meshed before it replaces the live state.
 mod asset;
 pub use asset::{AssetMeta, PlacementStats};
+mod bridge;
 mod schematic;
 pub use schematic::SchematicDelta;
 mod structure;
@@ -31,6 +32,8 @@ struct Effect {
     changed: usize,
     invalidate: PageSet,
     cells: Vec<[i32; 3]>,
+    bedrock_records: Vec<([i32; 3], owf_formats::structure::BedrockPaletteEntry)>,
+    secondary_water: Vec<([i32; 3], bool)>,
 }
 fn affected(cells: impl Iterator<Item = [i32; 3]>, mut pages: PageSet) -> PageSet {
     for at in cells {
@@ -175,6 +178,8 @@ impl Stroke {
                 batch.touched_pages.iter().copied().collect(),
             ),
             cells: batch.intents.iter().map(|i| i.at).collect(),
+            bedrock_records: Vec::new(),
+            secondary_water: Vec::new(),
         };
         for intent in batch.intents {
             let at = intent.at;
@@ -361,7 +366,7 @@ impl Editor {
                 copied = Some(self.capture(source)?);
             }
             Action::Tool { tool } => {
-                let (plan, stats, p_asset) = match tool {
+                match tool {
                     Tool::Place {
                         asset_id,
                         asset_version,
@@ -369,31 +374,46 @@ impl Editor {
                         anchor,
                         orientation,
                         empty,
+                        allow_partial,
                     } => {
-                        let (plan, stats, key) = self.plan_place(
+                        let (patch, dest, warnings, stats, key) = self.plan_place(
                             asset_id,
                             asset_version,
                             target,
                             anchor,
                             orientation,
                             empty,
+                            allow_partial,
                         )?;
-                        (plan, Some(stats), Some(key))
+                        destination = Some([dest.min(), dest.max()]);
+                        placement = Some(stats);
+                        next_pending_asset = Some(key);
+                        if let Some(first) = warnings.first() {
+                            let [x, y, z] = first.at.unwrap_or(dest.min());
+                            warning = Some(format!(
+                                "有 {} 项方向属性保留原值，请核对 {}（{x}, {y}, {z}）",
+                                warnings.len(),
+                                first.property.as_deref().unwrap_or("未知属性")
+                            ));
+                        }
+                        pending = Some(Step::Patch(patch));
                     }
-                    other => (self.plan(other)?, None, None),
+                    other => {
+                        let plan = self.plan(other)?;
+                        destination = Some([plan.destination.min(), plan.destination.max()]);
+                        placement = None;
+                        next_pending_asset = None;
+                        if let Some(first) = plan.batch.warnings.first() {
+                            let [x, y, z] = first.at.unwrap_or(plan.destination.min());
+                            warning = Some(format!(
+                                "有 {} 项方向属性保留原值，请核对 {}（{x}, {y}, {z}）",
+                                plan.batch.warnings.len(),
+                                first.property.as_deref().unwrap_or("未知属性")
+                            ));
+                        }
+                        pending = Some(Step::Patch(Patch::from_batch(plan.batch)));
+                    }
                 };
-                destination = Some([plan.destination.min(), plan.destination.max()]);
-                placement = stats;
-                next_pending_asset = p_asset;
-                if let Some(first) = plan.batch.warnings.first() {
-                    let [x, y, z] = first.at.unwrap_or(plan.destination.min());
-                    warning = Some(format!(
-                        "有 {} 项方向属性保留原值，请核对 {}（{x}, {y}, {z}）",
-                        plan.batch.warnings.len(),
-                        first.property.as_deref().unwrap_or("未知属性")
-                    ));
-                }
-                pending = Some(Step::Patch(Patch::from_batch(plan.batch)));
             }
             Action::Protect { min, max } => {
                 if next.protected.is_some() {

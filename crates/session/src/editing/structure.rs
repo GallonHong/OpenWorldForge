@@ -59,8 +59,29 @@ impl Editor {
                     .or_insert(Some(i));
             }
         }
-        let coordinates = self.net_changes(options.max_ops)?;
+        let mut coordinates = self.net_changes(options.max_ops)?;
+        let mut desired_bedrock: BTreeMap<[i32; 3], BedrockPaletteEntry> = BTreeMap::new();
+        let mut desired_water: BTreeMap<[i32; 3], bool> = BTreeMap::new();
+        for effect in &self.effects[..self.history.cursor] {
+            for (at, rec) in &effect.bedrock_records {
+                desired_bedrock.insert(*at, rec.clone());
+            }
+            for (at, wet) in &effect.secondary_water {
+                desired_water.insert(*at, *wet);
+                coordinates.insert(*at);
+            }
+        }
+        if coordinates.len() > options.max_ops {
+            return Err("单次结构导出最多包含 65,536 格净修改，请先另存工程".into());
+        }
+        let uniform_version = versions
+            .first()
+            .copied()
+            .flatten()
+            .filter(|&n| versions.len() == 1 && n > 0);
         let mut entries = Vec::with_capacity(coordinates.len());
+        let mut primary_checked = Vec::new();
+        let mut secondary_edits = Vec::new();
         for at in coordinates {
             let id = tools::known(&self.current, at).ok_or("目标超出结构范围")?;
             let state = &self.current.states[id as usize];
@@ -68,59 +89,120 @@ impl Editor {
             let CellValue::Palette(old_id) = old.primary else {
                 return Err(format!("{at:?} 的主层未指定，不能将附加层当作主层覆盖"));
             };
-            if old.secondary.is_some_and(|s| s != CellValue::Unspecified) {
+            let old_sec_water = match old.secondary {
+                Some(CellValue::Palette(i)) => {
+                    input.palette_entry(i).is_some_and(bridge::is_still_water)
+                }
+                _ => false,
+            };
+            let has_non_water_sec = match old.secondary {
+                Some(CellValue::Palette(i)) => {
+                    !input.palette_entry(i).is_some_and(bridge::is_still_water)
+                }
+                _ => false,
+            };
+            if has_non_water_sec {
+                return Err(format!(
+                    "{at:?} 存在非静水附加层，无法安全导出。请撤销相关修改。"
+                ));
+            }
+            let target_wet = desired_water.get(&at).copied().unwrap_or(old_sec_water);
+            let sec_changed = target_wet != old_sec_water;
+            if old.secondary.is_some_and(|s| s != CellValue::Unspecified)
+                && !desired_water.contains_key(&at)
+            {
                 return Err(format!(
                     "{at:?} 存在含水或其他附加层，无法安全导出。请撤销相关修改。"
                 ));
             }
-            let target = match indices.get(state) {
-                Some(Some(index)) => CellTarget::ExistingPaletteIndex(*index),
-                Some(None) => {
-                    return Err(format!(
-                        "{at:?} 的 {} 对应多条基岩版调色板记录，无法唯一确定",
-                        state.id()
-                    ));
-                }
-                None => {
-                    // Only explicit, property-free Bedrock blocks with a single known source version.
-                    // No conversion of Java variants, numeric orientations, or block entities.
-                    let version = versions
-                        .first()
-                        .copied()
-                        .flatten()
-                        .filter(|&n| versions.len() == 1 && n > 0);
-                    let simple = matches!(
-                        state.id(),
-                        "minecraft:air"
-                            | "minecraft:cobblestone"
-                            | "minecraft:glass"
-                            | "minecraft:gold_block"
-                    );
-                    let Some(version) = version.filter(|_| state.properties().is_empty() && simple)
-                    else {
-                        return Err(format!(
-                            "{at:?} 缺少可确认的基岩版记录 {}。请吸取原结构中的方块，或另存工程。",
-                            state.id()
-                        ));
-                    };
-                    // Only source indices are stable. The codec owns additions and deduplication.
-                    CellTarget::BedrockRecord(
-                        BedrockPaletteEntry::new(state.id(), vec![], version)
-                            .map_err(diagnostic)?,
-                    )
-                }
-            };
-            entries.push(PatchEntry {
-                at,
-                layer: LayerTarget::Primary,
-                target,
-                expected_old: Some(CellExpectation::PaletteIndex(old_id)),
-            });
+
+            let primary_changed = self.current.grid.get(at) != self.base.grid.get(at);
+            if primary_changed {
+                let target = if let Some(exact_rec) = desired_bedrock.get(&at) {
+                    CellTarget::BedrockRecord(exact_rec.clone())
+                } else {
+                    match indices.get(state) {
+                        Some(Some(index)) => CellTarget::ExistingPaletteIndex(*index),
+                        Some(None) => {
+                            return Err(format!(
+                                "{at:?} 的 {} 对应多条基岩版调色板记录，无法唯一确定",
+                                state.id()
+                            ));
+                        }
+                        None => {
+                            let simple = matches!(
+                                state.id(),
+                                "minecraft:air"
+                                    | "minecraft:cobblestone"
+                                    | "minecraft:glass"
+                                    | "minecraft:gold_block"
+                            );
+                            if state.properties().is_empty() && simple {
+                                let Some(version) = uniform_version else {
+                                    return Err(format!(
+                                        "{at:?} 的原调色板版本不统一，无法新增 {}",
+                                        state.id()
+                                    ));
+                                };
+                                CellTarget::BedrockRecord(
+                                    BedrockPaletteEntry::new(state.id(), vec![], version)
+                                        .map_err(diagnostic)?,
+                                )
+                            } else if let Ok(mapped) =
+                                bridge::java_to_bedrock(state, uniform_version)
+                            {
+                                CellTarget::BedrockRecord(mapped.entry)
+                            } else {
+                                return Err(format!(
+                                    "{at:?} 缺少可确认的基岩版记录 {}。请吸取原结构中的方块，或另存工程。",
+                                    state.id()
+                                ));
+                            }
+                        }
+                    }
+                };
+                entries.push(PatchEntry {
+                    at,
+                    layer: LayerTarget::Primary,
+                    target,
+                    expected_old: Some(CellExpectation::PaletteIndex(old_id)),
+                });
+                primary_checked.push(at);
+            }
+
+            if sec_changed {
+                let sec_target = if target_wet {
+                    let version = uniform_version.unwrap_or_else(bridge::default_bedrock_version);
+                    CellTarget::BedrockRecord(bridge::still_water_record(version))
+                } else {
+                    CellTarget::Unspecified
+                };
+                entries.push(PatchEntry {
+                    at,
+                    layer: LayerTarget::Secondary,
+                    target: sec_target,
+                    expected_old: None,
+                });
+                secondary_edits.push((at, target_wet));
+            }
         }
+        let patch_options = if secondary_edits.is_empty() {
+            options
+        } else {
+            PatchOptions {
+                policy: owf_formats::structure::ProtectionPolicy {
+                    protect_secondary_layer: false,
+                    ..options.policy
+                },
+                ..options
+            }
+        };
         let (bytes, audit) = input
-            .apply_patch(&entries, options, || false)
+            .apply_patch(&entries, patch_options, || false)
             .map_err(diagnostic)?;
-        if audit.changed != entries.len() || audit.secondary_changes != 0 {
+        if audit.primary_changes != primary_checked.len()
+            || audit.secondary_changes != secondary_edits.len()
+        {
             return Err("结构修改数与预期不符，已停止导出".into());
         }
         verify_patch_roundtrip(&input, &bytes, &audit.changed_coords, limits)
@@ -133,23 +215,31 @@ impl Editor {
                 .iter()
                 .map(BedrockPaletteEntry::to_world_block_state)
                 .collect();
-            for entry in &entries {
-                let at = entry.at;
-                let cell = output.get_cell(at).map_err(diagnostic)?;
+            for at in &primary_checked {
+                let cell = output.get_cell(*at).map_err(diagnostic)?;
                 let expected = self
                     .current
                     .grid
-                    .get(at)
+                    .get(*at)
                     .and_then(|&id| self.current.states.get(id as usize));
                 let actual = match cell.primary {
                     CellValue::Palette(i) => palette[i].as_ref(),
                     CellValue::Unspecified => None,
                 };
-                if expected.is_none()
-                    || expected != actual
-                    || cell.secondary != input.get_cell(at).map_err(diagnostic)?.secondary
-                {
+                if expected.is_none() || expected != actual {
                     return Err(format!("回读 {at:?} 与工程内容不一致，已停止导出"));
+                }
+            }
+            for (at, expected_wet) in &secondary_edits {
+                let cell = output.get_cell(*at).map_err(diagnostic)?;
+                let actual_wet = match cell.secondary {
+                    Some(CellValue::Palette(i)) => {
+                        output.palette_entry(i).is_some_and(bridge::is_still_water)
+                    }
+                    _ => false,
+                };
+                if actual_wet != *expected_wet {
+                    return Err(format!("回读 {at:?} 的含水附加层不一致，已停止导出"));
                 }
             }
         }

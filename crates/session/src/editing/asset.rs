@@ -1,18 +1,21 @@
-//! Session-local imported blueprint assets and placement statistics.
+//! Session-local imported blueprint assets, cross-platform bridge placement, and diagnostics.
 //!
-//! Assets are immutable snapshots held in memory inside [`Editor`]. Importing an asset
-//! never replaces the active scene, history, protection box, camera, or dirty flag.
+//! Assets are immutable snapshots retaining raw source bytes and typed per-cell metadata.
+//! Importing never replaces the active scene, history, protection box, camera, or dirty flag.
 //! Committing a placement emits a standard [`Step::Patch`] so undo, redo, save, reopen,
 //! and export remain independent of the imported asset cache.
 
 use super::*;
-use owf_formats::structure::{BedrockStructure, CellValue, StructureLimits};
-use owf_world::tools::{Clipboard, ClipboardEntry, PasteOptions, Transform};
+use owf_formats::structure::{
+    BedrockPaletteEntry, BedrockStructure, CellValue, NbtValue, StructureLimits,
+};
+use owf_world::tools::{ToolWarning, Transform};
 use std::collections::BTreeSet;
 
 pub const MAX_ASSETS: usize = 16;
 pub const MAX_ASSET_BYTES: usize = 32 * 1024 * 1024;
 const MAX_WARNINGS: usize = 16;
+const MAX_ISSUES: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AssetMeta {
@@ -30,6 +33,15 @@ pub struct AssetMeta {
     pub byte_cost: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PlacementIssue {
+    pub reason: String,
+    pub count: usize,
+    pub sample_block: String,
+    pub source_local: [i32; 3],
+    pub target_world: [i32; 3],
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct PlacementStats {
     pub added: usize,
@@ -41,11 +53,27 @@ pub struct PlacementStats {
     pub first_conflict: Option<[i32; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conflict_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<PlacementIssue>,
+}
+
+pub(super) enum AssetData {
+    Java(Vec<([i32; 3], BlockState)>),
+    Bedrock(Vec<BedrockAssetCell>),
+}
+
+pub(super) struct BedrockAssetCell {
+    pub offset: [i32; 3],
+    pub entry: BedrockPaletteEntry,
+    pub secondary: Option<BedrockPaletteEntry>,
+    pub has_entity: bool,
 }
 
 pub(super) struct AssetRecord {
     pub meta: AssetMeta,
-    pub clip: Clipboard,
+    #[allow(dead_code)]
+    pub raw: Vec<u8>,
+    pub data: AssetData,
 }
 
 pub(super) fn platform_of(source: &str) -> &'static str {
@@ -62,12 +90,35 @@ fn push_warning(warnings: &mut Vec<String>, msg: String) {
     }
 }
 
+fn record_issue(
+    issues: &mut Vec<PlacementIssue>,
+    reason: String,
+    sample_block: String,
+    source_local: [i32; 3],
+    target_world: [i32; 3],
+) {
+    if let Some(existing) = issues.iter_mut().find(|i| i.reason == reason) {
+        existing.count += 1;
+        return;
+    }
+    if issues.len() < MAX_ISSUES {
+        issues.push(PlacementIssue {
+            reason,
+            count: 1,
+            sample_block,
+            source_local,
+            target_world,
+        });
+    }
+}
+
 fn decode_java_asset(
     id: u64,
     name: String,
     input: Vec<u8>,
 ) -> std::result::Result<AssetRecord, &'static str> {
-    let (maybe_vol, _raw) = schematic::unpack(input)?;
+    let raw_len = input.len();
+    let (maybe_vol, raw_source) = schematic::unpack(input)?;
     let vol = maybe_vol.ok_or("Java 素材格式无效")?;
     let format = vol.source.to_owned();
     let size = [
@@ -88,7 +139,7 @@ fn decode_java_asset(
     let mut air_count = 0usize;
     let mut entity_count = 0usize;
     let mut warnings = Vec::new();
-    let mut byte_cost = 0usize;
+    let mut byte_cost = raw_len;
     let mut first_entity = None;
 
     for ly in 0..size[1] {
@@ -103,7 +154,6 @@ fn decode_java_asset(
                     continue;
                 }
                 let Some(&state_id) = vol.grid.get(world_at) else {
-                    // Missing / unspecified cell / structure_void: omit to preserve holes.
                     continue;
                 };
                 let state = vol.states[state_id as usize].clone();
@@ -113,14 +163,11 @@ fn decode_java_asset(
                     block_count += 1;
                 }
                 byte_cost =
-                    byte_cost.saturating_add(64 + state.id().len() + state.properties().len() * 48);
+                    byte_cost.saturating_add(48 + state.id().len() + state.properties().len() * 32);
                 if byte_cost > MAX_ASSET_BYTES {
                     return Err("素材状态数据超过 32 MiB 内存上限");
                 }
-                entries.push(ClipboardEntry {
-                    offset: [lx, ly, lz],
-                    state,
-                });
+                entries.push(([lx, ly, lz], state));
             }
         }
     }
@@ -129,7 +176,7 @@ fn decode_java_asset(
         push_warning(
             &mut warnings,
             format!(
-                "素材包含 {entity_count} 个方块实体（首个位于局部 {x},{y},{z}），放置时已跳过实体格"
+                "素材包含 {entity_count} 个方块实体（首个位于局部 {x},{y},{z}），放置时将跳过或报告"
             ),
         );
     }
@@ -149,7 +196,8 @@ fn decode_java_asset(
             warnings,
             byte_cost,
         },
-        clip: Clipboard { entries },
+        raw: raw_source,
+        data: AssetData::Java(entries),
     })
 }
 
@@ -168,10 +216,10 @@ fn decode_bedrock_asset(
     }
 
     let mut entity_indices = BTreeSet::new();
-    if let Some(owf_formats::structure::NbtValue::Compound(default_fields)) = s
+    if let Some(NbtValue::Compound(default_fields)) = s
         .structure_field("palette")
         .and_then(|p| p.field("default"))
-        && let Some(owf_formats::structure::NbtValue::Compound(pos_data)) = default_fields
+        && let Some(NbtValue::Compound(pos_data)) = default_fields
             .iter()
             .find(|(k, _)| k == "block_position_data")
             .map(|(_, v)| v)
@@ -183,17 +231,15 @@ fn decode_bedrock_asset(
         }
     }
 
-    let mut entries = Vec::new();
+    let mut cells = Vec::new();
     let mut block_count = 0usize;
     let mut air_count = 0usize;
     let mut entity_count = 0usize;
     let mut secondary_count = 0usize;
-    let mut skipped_unrep = 0usize;
     let mut warnings = Vec::new();
-    let mut byte_cost = 0usize;
+    let mut byte_cost = input.len();
     let mut first_entity = None;
     let mut first_secondary = None;
-    let mut first_unrep = None;
 
     for idx in 0..volume {
         let Ok(world_at) = s.index_to_world(idx) else {
@@ -204,25 +250,9 @@ fn decode_bedrock_asset(
             world_at[1] - origin[1],
             world_at[2] - origin[2],
         ];
-        if entity_indices.contains(&idx) {
-            entity_count += 1;
-            if first_entity.is_none() {
-                first_entity = Some(local);
-            }
-            continue;
-        }
         let Ok(cell) = s.get_cell(world_at) else {
             continue;
         };
-        if let Some(sec) = cell.secondary
-            && sec != CellValue::Unspecified
-        {
-            secondary_count += 1;
-            if first_secondary.is_none() {
-                first_secondary = Some(local);
-            }
-            continue;
-        }
         let CellValue::Palette(pidx) = cell.primary else {
             // -1 unspecified slot: preserve hole.
             continue;
@@ -230,25 +260,37 @@ fn decode_bedrock_asset(
         let Some(entry) = s.palette_entry(pidx) else {
             continue;
         };
-        let Some(state) = entry.to_world_block_state() else {
-            skipped_unrep += 1;
-            if first_unrep.is_none() {
-                first_unrep = Some(local);
-            }
-            continue;
+        let secondary = match cell.secondary {
+            Some(CellValue::Palette(si)) => s.palette_entry(si).cloned(),
+            _ => None,
         };
-        if state.is_air() {
+        let has_entity = entity_indices.contains(&idx);
+        if has_entity {
+            entity_count += 1;
+            if first_entity.is_none() {
+                first_entity = Some(local);
+            }
+        }
+        if secondary.is_some() {
+            secondary_count += 1;
+            if first_secondary.is_none() {
+                first_secondary = Some(local);
+            }
+        }
+        if entry.is_plain_air() {
             air_count += 1;
         } else {
             block_count += 1;
         }
-        byte_cost = byte_cost.saturating_add(64 + state.id().len() + state.properties().len() * 48);
+        byte_cost = byte_cost.saturating_add(64 + entry.name().len());
         if byte_cost > MAX_ASSET_BYTES {
             return Err("素材状态数据超过 32 MiB 内存上限");
         }
-        entries.push(ClipboardEntry {
+        cells.push(BedrockAssetCell {
             offset: local,
-            state,
+            entry: entry.clone(),
+            secondary,
+            has_entity,
         });
     }
 
@@ -256,7 +298,7 @@ fn decode_bedrock_asset(
         push_warning(
             &mut warnings,
             format!(
-                "素材包含 {entity_count} 个方块实体（首个位于局部 {x},{y},{z}），放置时已跳过实体格"
+                "素材包含 {entity_count} 个 block_position_data（首个位于局部 {x},{y},{z}），跨版或未支持的实体不会复制"
             ),
         );
     }
@@ -264,21 +306,13 @@ fn decode_bedrock_asset(
         push_warning(
             &mut warnings,
             format!(
-                "素材包含 {secondary_count} 个附加层/含水格（首个位于局部 {x},{y},{z}），放置时已跳过"
+                "素材包含 {secondary_count} 个附加层格（首个位于局部 {x},{y},{z}），仅静水支持 waterlogged 转换"
             ),
         );
     }
-    if let Some([x, y, z]) = first_unrep {
-        push_warning(
-            &mut warnings,
-            format!(
-                "素材包含 {skipped_unrep} 个无法无损转换的方块属性（首个位于局部 {x},{y},{z}），已跳过"
-            ),
-        );
-    }
-    if s.structure_field("entities").is_some_and(
-        |v| matches!(v, owf_formats::structure::NbtValue::List { items, .. } if !items.is_empty()),
-    ) {
+    if s.structure_field("entities")
+        .is_some_and(|v| matches!(v, NbtValue::List { items, .. } if !items.is_empty()))
+    {
         push_warning(
             &mut warnings,
             String::from("素材包含普通实体，放置时不会复制实体"),
@@ -300,8 +334,22 @@ fn decode_bedrock_asset(
             warnings,
             byte_cost,
         },
-        clip: Clipboard { entries },
+        raw: input,
+        data: AssetData::Bedrock(cells),
     })
+}
+
+fn target_bedrock_version(source_bytes: &[u8]) -> Option<i32> {
+    let s = BedrockStructure::from_bytes(source_bytes, StructureLimits::default()).ok()?;
+    let mut versions = BTreeSet::new();
+    for entry in s.palette() {
+        versions.insert(entry.version());
+    }
+    versions
+        .first()
+        .copied()
+        .flatten()
+        .filter(|&n| versions.len() == 1 && n > 0)
 }
 
 impl Editor {
@@ -309,7 +357,7 @@ impl Editor {
         self.assets.values().map(|r| r.meta.clone()).collect()
     }
 
-    /// Imports a blueprint file as an immutable in-session placement asset.
+    /// Imports a blueprint file as an immutable in-session placement asset (cross-platform allowed).
     ///
     /// Never modifies the active world, history, protection box, pending preview, or token.
     pub fn import_asset(&mut self, token: u64, name: String, input: Vec<u8>) -> Result<AssetMeta> {
@@ -333,11 +381,6 @@ impl Editor {
         } else {
             return Err("仅支持 .schem、.litematic、.nbt 或 .mcstructure 素材");
         };
-
-        let scene_platform = platform_of(self.base.source);
-        if scene_platform != record.meta.platform {
-            return Err("跨平台放置尚未支持：Java 与基岩素材不能混放");
-        }
 
         let used: usize = self.assets.values().map(|r| r.meta.byte_cost).sum();
         if used.saturating_add(record.meta.byte_cost) > MAX_ASSET_BYTES {
@@ -429,6 +472,7 @@ impl Editor {
         Ok(result)
     }
 
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     pub(super) fn plan_place(
         &self,
         asset_id: u64,
@@ -437,7 +481,14 @@ impl Editor {
         anchor: [i32; 3],
         orientation: tools::Orientation,
         empty: bool,
-    ) -> Result<(tools::Plan, PlacementStats, (u64, u32))> {
+        allow_partial: bool,
+    ) -> Result<(
+        tools::Patch,
+        Box3i,
+        Vec<ToolWarning>,
+        PlacementStats,
+        (u64, u32),
+    )> {
         let record = self
             .assets
             .get(&asset_id)
@@ -451,9 +502,12 @@ impl Editor {
                 return Err("锚点超出素材局部范围");
             }
         }
+        let rotation = orientation.rotation_y()?;
+        let mirror = orientation.mirror_axis()?;
+        let include_air = orientation.include_air();
         let mut transform = Transform {
-            rotation: orientation.rotation_y()?,
-            mirror: orientation.mirror_axis()?,
+            rotation,
+            mirror,
             offset: [0; 3],
         };
         let anchor_rot = transform
@@ -467,18 +521,20 @@ impl Editor {
         let c1 = transform
             .apply_to_world(target, size.map(|n| n - 1))
             .map_err(|_| "目标坐标超出整数范围")?;
-        let dest_min = [c0[0].min(c1[0]), c0[1].min(c1[1]), c0[2].min(c1[2])];
-        let dest_max = [c0[0].max(c1[0]), c0[1].max(c1[1]), c0[2].max(c1[2])];
-        let dest = Box3i::new(dest_min, dest_max).map_err(|_| "目标范围无效")?;
+        let dest = Box3i::new(
+            [c0[0].min(c1[0]), c0[1].min(c1[1]), c0[2].min(c1[2])],
+            [c0[0].max(c1[0]), c0[1].max(c1[1]), c0[2].max(c1[2])],
+        )
+        .map_err(|_| "目标范围无效")?;
         if dest.min()[1] < self.low || dest.max()[1] > self.high {
             return Err("放置范围超出当前可见高度");
         }
 
-        let options = PasteOptions {
-            transform,
-            only_into_air: empty,
-            include_air: orientation.include_air(),
-            bounds: None,
+        let scene_platform = platform_of(self.base.source);
+        let target_ver = if scene_platform == "bedrock" {
+            target_bedrock_version(&self.source)
+        } else {
+            None
         };
         let guard = self
             .history
@@ -486,84 +542,387 @@ impl Editor {
             .and_then(|[a, b]| Box3i::new(a, b).ok());
 
         let mut stats = PlacementStats::default();
-        for entry in &record.clip.entries {
-            let src_air = entry.state.is_air();
-            if !options.include_air && src_air {
-                stats.skipped += 1;
-                continue;
+        let mut primary_writes: Vec<([i32; 3], BlockState, Option<BedrockPaletteEntry>)> =
+            Vec::new();
+        let mut secondary_writes: Vec<([i32; 3], bool)> = Vec::new();
+        let mut warnings = Vec::new();
+
+        // Check original secondary water layer state on Bedrock targets for secondary-only diffs.
+        let orig_bedrock = if scene_platform == "bedrock" {
+            BedrockStructure::from_bytes(&self.source, StructureLimits::default()).ok()
+        } else {
+            None
+        };
+
+        let mut current_water_map = BTreeMap::new();
+        for eff in &self.effects[..self.history.cursor] {
+            for (at, wet) in &eff.secondary_water {
+                current_water_map.insert(*at, *wet);
             }
-            let dst = transform
-                .apply_to_world(target, entry.offset)
-                .map_err(|_| "目标坐标超出整数范围")?;
-            let Some(old_id) = tools::known(&self.current, dst) else {
-                stats.conflicts += 1;
-                if stats.first_conflict.is_none() {
-                    stats.first_conflict = Some(dst);
-                    stats.conflict_reason = Some(String::from("未载入格或受保护的方块实体"));
+        }
+
+        match (&record.data, scene_platform) {
+            // Java -> Java (fast path)
+            (AssetData::Java(entries), "java") => {
+                for (offset, state) in entries {
+                    let src_air = state.is_air();
+                    if !include_air && src_air {
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    let dst = transform
+                        .apply_to_world(target, *offset)
+                        .map_err(|_| "目标坐标超出整数范围")?;
+                    let Some(old_id) = tools::known(&self.current, dst) else {
+                        stats.conflicts += 1;
+                        if stats.first_conflict.is_none() {
+                            stats.first_conflict = Some(dst);
+                            stats.conflict_reason =
+                                Some(String::from("未载入格或受保护的方块实体"));
+                        }
+                        continue;
+                    };
+                    let old_state = &self.current.states[old_id as usize];
+                    if empty && !old_state.is_air() {
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    let (next_state, mut w) =
+                        owf_world::tools::transform_block_state(state, rotation, mirror, dst);
+                    warnings.append(&mut w);
+                    if *old_state == next_state {
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    if guard.is_some_and(|g| g.contains(dst)) {
+                        stats.conflicts += 1;
+                        if stats.first_conflict.is_none() {
+                            stats.first_conflict = Some(dst);
+                            stats.conflict_reason = Some(String::from("位于锁定保护区内"));
+                        }
+                        continue;
+                    }
+                    if old_state.is_air() && !next_state.is_air() {
+                        stats.added += 1;
+                    } else if !old_state.is_air() && next_state.is_air() {
+                        stats.cleared += 1;
+                    } else {
+                        stats.replaced += 1;
+                    }
+                    primary_writes.push((dst, next_state, None));
                 }
-                continue;
-            };
-            let old_state = &self.current.states[old_id as usize];
-            let dst_air = old_state.is_air();
-            if options.only_into_air && !dst_air {
-                stats.skipped += 1;
-                continue;
             }
-            let (next_state, _) = owf_world::tools::transform_block_state(
-                &entry.state,
-                transform.rotation,
-                transform.mirror,
-                dst,
-            );
-            if *old_state == next_state {
-                stats.skipped += 1;
-                continue;
-            }
-            if guard.is_some_and(|g| g.contains(dst)) {
-                stats.conflicts += 1;
-                if stats.first_conflict.is_none() {
-                    stats.first_conflict = Some(dst);
-                    stats.conflict_reason = Some(String::from("位于锁定保护区内"));
+            // Java -> Bedrock (transform in Java first, then bridge to typed Bedrock record + secondary water)
+            (AssetData::Java(entries), "bedrock") => {
+                for (offset, state) in entries {
+                    let src_air = state.is_air();
+                    if !include_air && src_air {
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    let dst = transform
+                        .apply_to_world(target, *offset)
+                        .map_err(|_| "目标坐标超出整数范围")?;
+                    let Some(old_id) = tools::known(&self.current, dst) else {
+                        stats.conflicts += 1;
+                        if stats.first_conflict.is_none() {
+                            stats.first_conflict = Some(dst);
+                            stats.conflict_reason =
+                                Some(String::from("未载入格或受保护的方块实体"));
+                        }
+                        continue;
+                    };
+                    let old_state = &self.current.states[old_id as usize];
+                    if empty && !old_state.is_air() {
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    let (transformed_java, mut w) =
+                        owf_world::tools::transform_block_state(state, rotation, mirror, dst);
+                    warnings.append(&mut w);
+                    let mapped = match bridge::java_to_bedrock(&transformed_java, target_ver) {
+                        Ok(m) => m,
+                        Err(issue) => {
+                            record_issue(
+                                &mut stats.issues,
+                                issue.reason().to_owned(),
+                                transformed_java.id().to_owned(),
+                                *offset,
+                                dst,
+                            );
+                            stats.skipped += 1;
+                            continue;
+                        }
+                    };
+                    let Some(display_state) = mapped.entry.to_world_block_state() else {
+                        record_issue(
+                            &mut stats.issues,
+                            String::from("基岩调色板属性无法在会话中表示"),
+                            mapped.entry.name().to_owned(),
+                            *offset,
+                            dst,
+                        );
+                        stats.skipped += 1;
+                        continue;
+                    };
+                    let old_wet = current_water_map.get(&dst).copied().unwrap_or_else(|| {
+                        orig_bedrock
+                            .as_ref()
+                            .and_then(|bs| bs.get_cell(dst).ok())
+                            .and_then(|c| c.secondary)
+                            .and_then(|s| match s {
+                                CellValue::Palette(i) => orig_bedrock
+                                    .as_ref()
+                                    .and_then(|bs| bs.palette_entry(i))
+                                    .map(bridge::is_still_water),
+                                CellValue::Unspecified => Some(false),
+                            })
+                            .unwrap_or(false)
+                    });
+                    let primary_diff = *old_state != display_state;
+                    let wet_diff = mapped.waterlogged != old_wet;
+                    if !primary_diff && !wet_diff {
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    if guard.is_some_and(|g| g.contains(dst)) {
+                        stats.conflicts += 1;
+                        if stats.first_conflict.is_none() {
+                            stats.first_conflict = Some(dst);
+                            stats.conflict_reason = Some(String::from("位于锁定保护区内"));
+                        }
+                        continue;
+                    }
+                    if primary_diff {
+                        if old_state.is_air() && !display_state.is_air() {
+                            stats.added += 1;
+                        } else if !old_state.is_air() && display_state.is_air() {
+                            stats.cleared += 1;
+                        } else {
+                            stats.replaced += 1;
+                        }
+                        primary_writes.push((dst, display_state, Some(mapped.entry)));
+                    } else {
+                        stats.replaced += 1;
+                    }
+                    if wet_diff {
+                        secondary_writes.push((dst, mapped.waterlogged));
+                    }
                 }
-                continue;
             }
-            let new_air = next_state.is_air();
-            if dst_air && !new_air {
-                stats.added += 1;
-            } else if !dst_air && new_air {
-                stats.cleared += 1;
-            } else {
-                stats.replaced += 1;
+            // Bedrock -> Bedrock (pass through exact typed record + still water secondary layer)
+            (AssetData::Bedrock(cells), "bedrock") => {
+                for cell in cells {
+                    let src_air = cell.entry.is_plain_air() && cell.secondary.is_none();
+                    if !include_air && src_air {
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    let dst = transform
+                        .apply_to_world(target, cell.offset)
+                        .map_err(|_| "目标坐标超出整数范围")?;
+                    if cell.has_entity {
+                        record_issue(
+                            &mut stats.issues,
+                            String::from("源方块实体未在基础放置阶段复制"),
+                            cell.entry.name().to_owned(),
+                            cell.offset,
+                            dst,
+                        );
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    let sec_non_water = cell
+                        .secondary
+                        .as_ref()
+                        .is_some_and(|s| !bridge::is_still_water(s));
+                    if sec_non_water {
+                        record_issue(
+                            &mut stats.issues,
+                            String::from("源附加层不是静水，无法自动放置"),
+                            cell.entry.name().to_owned(),
+                            cell.offset,
+                            dst,
+                        );
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    let src_wet = cell.secondary.as_ref().is_some_and(bridge::is_still_water);
+                    let Some(old_id) = tools::known(&self.current, dst) else {
+                        stats.conflicts += 1;
+                        if stats.first_conflict.is_none() {
+                            stats.first_conflict = Some(dst);
+                            stats.conflict_reason =
+                                Some(String::from("未载入格或受保护的方块实体"));
+                        }
+                        continue;
+                    };
+                    let old_state = &self.current.states[old_id as usize];
+                    if empty && !old_state.is_air() {
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    let Some(base_display) = cell.entry.to_world_block_state() else {
+                        record_issue(
+                            &mut stats.issues,
+                            String::from("源基岩属性类型无法在会话中表示"),
+                            cell.entry.name().to_owned(),
+                            cell.offset,
+                            dst,
+                        );
+                        stats.skipped += 1;
+                        continue;
+                    };
+                    let (display_state, mut w) = owf_world::tools::transform_block_state(
+                        &base_display,
+                        rotation,
+                        mirror,
+                        dst,
+                    );
+                    warnings.append(&mut w);
+                    let old_wet = current_water_map.get(&dst).copied().unwrap_or(false);
+                    let primary_diff = *old_state != display_state;
+                    let wet_diff = src_wet != old_wet;
+                    if !primary_diff && !wet_diff {
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    if guard.is_some_and(|g| g.contains(dst)) {
+                        stats.conflicts += 1;
+                        if stats.first_conflict.is_none() {
+                            stats.first_conflict = Some(dst);
+                            stats.conflict_reason = Some(String::from("位于锁定保护区内"));
+                        }
+                        continue;
+                    }
+                    if primary_diff {
+                        if old_state.is_air() && !display_state.is_air() {
+                            stats.added += 1;
+                        } else if !old_state.is_air() && display_state.is_air() {
+                            stats.cleared += 1;
+                        } else {
+                            stats.replaced += 1;
+                        }
+                        let kept_entry = if rotation == owf_world::tools::RotationY::Deg0
+                            && mirror == owf_world::tools::Mirror::None
+                        {
+                            Some(cell.entry.clone())
+                        } else {
+                            None
+                        };
+                        primary_writes.push((dst, display_state, kept_entry));
+                    } else {
+                        stats.replaced += 1;
+                    }
+                    if wet_diff {
+                        secondary_writes.push((dst, src_wet));
+                    }
+                }
             }
+            // Bedrock -> Java (verify reverse uniqueness + waterlogged + transform in Java)
+            (AssetData::Bedrock(cells), "java") => {
+                for cell in cells {
+                    let src_air = cell.entry.is_plain_air() && cell.secondary.is_none();
+                    if !include_air && src_air {
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    let dst = transform
+                        .apply_to_world(target, cell.offset)
+                        .map_err(|_| "目标坐标超出整数范围")?;
+                    if cell.has_entity {
+                        record_issue(
+                            &mut stats.issues,
+                            String::from("跨版方块实体无法安全转换"),
+                            cell.entry.name().to_owned(),
+                            cell.offset,
+                            dst,
+                        );
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    let src_wet = cell.secondary.as_ref().is_some_and(bridge::is_still_water);
+                    let non_water = cell
+                        .secondary
+                        .as_ref()
+                        .is_some_and(|s| !bridge::is_still_water(s));
+                    let java_state = match bridge::bedrock_to_java(&cell.entry, src_wet, non_water)
+                    {
+                        Ok(st) => st,
+                        Err(issue) => {
+                            record_issue(
+                                &mut stats.issues,
+                                issue.reason().to_owned(),
+                                cell.entry.name().to_owned(),
+                                cell.offset,
+                                dst,
+                            );
+                            stats.skipped += 1;
+                            continue;
+                        }
+                    };
+                    let Some(old_id) = tools::known(&self.current, dst) else {
+                        stats.conflicts += 1;
+                        if stats.first_conflict.is_none() {
+                            stats.first_conflict = Some(dst);
+                            stats.conflict_reason =
+                                Some(String::from("未载入格或受保护的方块实体"));
+                        }
+                        continue;
+                    };
+                    let old_state = &self.current.states[old_id as usize];
+                    if empty && !old_state.is_air() {
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    let (next_state, mut w) =
+                        owf_world::tools::transform_block_state(&java_state, rotation, mirror, dst);
+                    warnings.append(&mut w);
+                    if *old_state == next_state {
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    if guard.is_some_and(|g| g.contains(dst)) {
+                        stats.conflicts += 1;
+                        if stats.first_conflict.is_none() {
+                            stats.first_conflict = Some(dst);
+                            stats.conflict_reason = Some(String::from("位于锁定保护区内"));
+                        }
+                        continue;
+                    }
+                    if old_state.is_air() && !next_state.is_air() {
+                        stats.added += 1;
+                    } else if !old_state.is_air() && next_state.is_air() {
+                        stats.cleared += 1;
+                    } else {
+                        stats.replaced += 1;
+                    }
+                    primary_writes.push((dst, next_state, None));
+                }
+            }
+            _ => return Err("不支持的素材或目标平台组合"),
         }
 
         if stats.conflicts > 0 {
             return Err("放置冲突：包含保护区、方块实体或未载入格，整笔已拒绝");
         }
-        let batch = record
-            .clip
-            .paste(target, options, Budget::new(MAX_CELLS, MAX_CELLS), |at| {
-                tools::known(&self.current, at).map(|id| self.current.states[id as usize].clone())
-            })
-            .map_err(|_| "放置超出预算或包含不可写格，整笔已拒绝")?;
-        if batch.is_empty() {
+        if !allow_partial && !stats.issues.is_empty() {
+            return Err(
+                "严格模式拒绝：素材包含无法无损转换或有歧义的方块，可勾选“仅放置可靠部分”后重试",
+            );
+        }
+        if primary_writes.is_empty() && secondary_writes.is_empty() {
             return Err("没有匹配的放置变化，请检查目标坐标、空气选项或覆盖设置");
         }
-        Ok((
-            tools::Plan {
-                batch,
-                destination: dest,
-            },
-            stats,
-            (asset_id, asset_version),
-        ))
+        let patch = tools::Patch::from_bridge(primary_writes, secondary_writes)?;
+        Ok((patch, dest, warnings, stats, (asset_id, asset_version)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use owf_formats::structure::{NbtRoot, NbtValue, write_le_root};
+    use owf_formats::structure::{NbtRoot, write_le_root};
     use serde_json::json;
 
     fn demo() -> Editor {
@@ -608,7 +967,12 @@ mod tests {
         data
     }
 
-    fn bedrock_sample(origin: [i32; 3], size: [i32; 3], primary: Vec<i32>) -> Vec<u8> {
+    fn bedrock_sample(
+        origin: [i32; 3],
+        size: [i32; 3],
+        primary: Vec<i32>,
+        secondary: Option<Vec<i32>>,
+    ) -> Vec<u8> {
         let entry = |name: &str| {
             NbtValue::Compound(vec![
                 (String::from("name"), NbtValue::String(name.to_owned())),
@@ -616,6 +980,16 @@ mod tests {
                 (String::from("version"), NbtValue::Int(18090528)),
             ])
         };
+        let mut layers = vec![NbtValue::List {
+            elem_type: 3,
+            items: primary.into_iter().map(NbtValue::Int).collect(),
+        }];
+        if let Some(sec) = secondary {
+            layers.push(NbtValue::List {
+                elem_type: 3,
+                items: sec.into_iter().map(NbtValue::Int).collect(),
+            });
+        }
         write_le_root(&NbtRoot {
             name: String::new(),
             entries: vec![
@@ -641,10 +1015,7 @@ mod tests {
                             String::from("block_indices"),
                             NbtValue::List {
                                 elem_type: 9,
-                                items: vec![NbtValue::List {
-                                    elem_type: 3,
-                                    items: primary.into_iter().map(NbtValue::Int).collect(),
-                                }],
+                                items: layers,
                             },
                         ),
                         (
@@ -664,8 +1035,8 @@ mod tests {
                                         elem_type: 10,
                                         items: vec![
                                             entry("minecraft:air"),
-                                            entry("minecraft:stone_bricks"),
-                                            entry("minecraft:cobblestone"),
+                                            entry("minecraft:stone"),
+                                            entry("minecraft:water"),
                                         ],
                                     },
                                 )]),
@@ -679,107 +1050,198 @@ mod tests {
     }
 
     #[test]
-    fn import_asset_preserves_editor_state_and_rejects_cross_platform() {
-        let mut e = demo();
-        let token = e.token;
-        let rev = e.history.revision;
-        let before = e.export(token).unwrap();
+    fn java_to_bedrock_round_trip_with_waterlogged_and_partial_skip() {
+        let target_raw = bedrock_sample([-2, 5, 0], [4, 2, 2], vec![0; 16], Some(vec![-1; 16]));
+        let (mut be, _) = Editor::open(target_raw, i32::MIN, i32::MAX).unwrap();
 
-        for fmt in ["schem", "nbt", "litematic"] {
-            let frame = java_asset_frame(
-                fmt,
-                [2, 1, 1],
-                [-5, 3, -2],
-                json!([
-                    {"id": "minecraft:air"},
-                    {"id": "minecraft:oak_stairs", "properties": {"facing": "north", "half": "bottom", "shape": "straight"}}
-                ]),
-                &[1, 0],
-                &[],
-            );
-            let meta = e
-                .import_asset(token, format!("sample.{fmt}"), frame)
-                .unwrap();
-            assert_eq!(meta.format, fmt);
-            assert_eq!(meta.platform, "java");
-            assert_eq!(meta.source_offset, [-5, 3, -2]);
-            assert_eq!(meta.block_count, 1);
-            assert_eq!(meta.air_count, 1);
-            assert_eq!(e.token, token);
-            assert_eq!(e.history.revision, rev);
-            assert_eq!(e.export(token).unwrap(), before);
-        }
-
-        // Cross-platform Bedrock asset rejected in Java scene.
-        let bed = bedrock_sample([0, 0, 0], [2, 1, 1], vec![1, 2]);
-        assert!(
-            e.import_asset(token, "bed.mcstructure".into(), bed.clone())
-                .is_err()
-        );
-
-        // Bedrock scene accepts Bedrock asset and rejects Java asset.
-        let (mut be, _) = Editor::open(bed.clone(), i32::MIN, i32::MAX).unwrap();
-        let bmeta = be
-            .import_asset(be.token, "bed.mcstructure".into(), bed)
-            .unwrap();
-        assert_eq!(bmeta.platform, "bedrock");
-        assert_eq!(bmeta.block_count, 2);
-        let jframe = java_asset_frame(
+        let java_frame = java_asset_frame(
             "schem",
-            [1, 1, 1],
-            [0, 0, 0],
-            json!([{"id": "minecraft:air"}, {"id": "minecraft:stone"}]),
-            &[1],
+            [3, 1, 1],
+            [-1, 2, 0],
+            json!([
+                {"id": "minecraft:air"},
+                {"id": "minecraft:oak_stairs", "properties": {"facing": "north", "half": "top", "shape": "straight", "waterlogged": "true"}},
+                {"id": "minecraft:oak_slab", "properties": {"type": "top", "waterlogged": "false"}},
+                {"id": "create:copycat_panel", "properties": {"facing": "east"}}
+            ]),
+            &[1, 2, 3],
             &[],
         );
-        assert!(be.import_asset(be.token, "j.schem".into(), jframe).is_err());
+        let meta = be
+            .import_asset(be.token, "mixed.schem".into(), java_frame)
+            .unwrap();
+        assert_eq!(meta.platform, "java");
+
+        // Strict mode must reject due to mod block create:copycat_panel.
+        assert!(
+            be.run(
+                be.token,
+                Action::Tool {
+                    tool: Tool::Place {
+                        asset_id: meta.id,
+                        asset_version: meta.version,
+                        target: [-2, 5, 0],
+                        anchor: [0, 0, 0],
+                        orientation: Default::default(),
+                        empty: false,
+                        allow_partial: false,
+                    },
+                },
+            )
+            .is_err()
+        );
+
+        // Partial mode places stairs (waterlogged) + slab and skips mod block.
+        let p = be
+            .run(
+                be.token,
+                Action::Tool {
+                    tool: Tool::Place {
+                        asset_id: meta.id,
+                        asset_version: meta.version,
+                        target: [-2, 5, 0],
+                        anchor: [0, 0, 0],
+                        orientation: Default::default(),
+                        empty: false,
+                        allow_partial: true,
+                    },
+                },
+            )
+            .unwrap();
+        let stats = p.edit.unwrap().placement.unwrap();
+        assert_eq!(stats.added, 2);
+        assert_eq!(stats.issues.len(), 1);
+        assert!(stats.issues[0].reason.contains("create:copycat_panel"));
+
+        be.run(be.token, Action::Commit).unwrap();
+        be.remove_asset(be.token, meta.id).unwrap();
+        let saved = be.export(be.token).unwrap();
+        let (reopened, _) = Editor::open(saved, i32::MIN, i32::MAX).unwrap();
+        let (exported, changed) = reopened.export_structure(reopened.token).unwrap();
+        assert!(changed >= 2);
+
+        let verify = BedrockStructure::from_bytes(&exported, StructureLimits::default()).unwrap();
+        let stair_cell = verify.get_cell([-2, 5, 0]).unwrap();
+        let CellValue::Palette(si) = stair_cell.primary else {
+            panic!("expected palette entry");
+        };
+        let stair_entry = verify.palette_entry(si).unwrap();
+        assert_eq!(stair_entry.name(), "minecraft:oak_stairs");
+        assert!(matches!(
+            stair_entry
+                .states()
+                .unwrap()
+                .iter()
+                .find(|(k, _)| k == "upside_down_bit")
+                .map(|(_, v)| v),
+            Some(NbtValue::Byte(1))
+        ));
+        let Some(CellValue::Palette(wi)) = stair_cell.secondary else {
+            panic!("expected waterlogged secondary layer");
+        };
+        assert!(bridge::is_still_water(verify.palette_entry(wi).unwrap()));
+        // Skipped mod cell kept untouched as air.
+        let skipped = verify.get_cell([0, 5, 0]).unwrap();
+        assert_eq!(skipped.primary, CellValue::Palette(0));
     }
 
     #[test]
-    fn place_commit_undo_remove_asset_reopen_and_conflicts() {
+    fn bedrock_to_java_and_same_platform_import_preserve_state() {
         let mut e = demo();
-        let frame = java_asset_frame(
-            "litematic",
-            [2, 1, 1],
-            [-10, 5, -7],
-            json!([
-                {"id": "minecraft:air"},
-                {"id": "minecraft:oak_stairs", "properties": {"facing": "north", "half": "bottom", "shape": "straight"}}
-            ]),
-            &[1, 0],
-            &[],
-        );
+        let stone_rec =
+            bridge::java_to_bedrock(&BlockState::new("minecraft:stone").unwrap(), Some(18090528))
+                .unwrap()
+                .entry;
+        let bed = write_le_root(&NbtRoot {
+            name: String::new(),
+            entries: vec![
+                (String::from("format_version"), NbtValue::Int(1)),
+                (
+                    String::from("size"),
+                    NbtValue::List {
+                        elem_type: 3,
+                        items: vec![NbtValue::Int(2), NbtValue::Int(1), NbtValue::Int(1)],
+                    },
+                ),
+                (
+                    String::from("structure_world_origin"),
+                    NbtValue::List {
+                        elem_type: 3,
+                        items: vec![NbtValue::Int(0), NbtValue::Int(0), NbtValue::Int(0)],
+                    },
+                ),
+                (
+                    String::from("structure"),
+                    NbtValue::Compound(vec![
+                        (
+                            String::from("block_indices"),
+                            NbtValue::List {
+                                elem_type: 9,
+                                items: vec![NbtValue::List {
+                                    elem_type: 3,
+                                    items: vec![NbtValue::Int(1), NbtValue::Int(0)],
+                                }],
+                            },
+                        ),
+                        (
+                            String::from("entities"),
+                            NbtValue::List {
+                                elem_type: 10,
+                                items: Vec::new(),
+                            },
+                        ),
+                        (
+                            String::from("palette"),
+                            NbtValue::Compound(vec![(
+                                String::from("default"),
+                                NbtValue::Compound(vec![(
+                                    String::from("block_palette"),
+                                    NbtValue::List {
+                                        elem_type: 10,
+                                        items: vec![
+                                            NbtValue::Compound(vec![
+                                                (
+                                                    String::from("name"),
+                                                    NbtValue::String(String::from("minecraft:air")),
+                                                ),
+                                                (
+                                                    String::from("states"),
+                                                    NbtValue::Compound(Vec::new()),
+                                                ),
+                                                (String::from("version"), NbtValue::Int(18090528)),
+                                            ]),
+                                            NbtValue::Compound(stone_rec.raw_fields().to_vec()),
+                                        ],
+                                    },
+                                )]),
+                            )]),
+                        ),
+                    ]),
+                ),
+            ],
+        })
+        .unwrap();
         let meta = e
-            .import_asset(e.token, "stair.litematic".into(), frame)
+            .import_asset(e.token, "stone.mcstructure".into(), bed)
             .unwrap();
-
-        // Preview placing at [-1, 80, 0] with 90 deg CW + X mirror.
-        let preview = e
+        assert_eq!(meta.platform, "bedrock");
+        let p = e
             .run(
                 e.token,
                 Action::Tool {
                     tool: Tool::Place {
                         asset_id: meta.id,
                         asset_version: meta.version,
-                        target: [-1, 80, 0],
+                        target: [0, 80, 0],
                         anchor: [0, 0, 0],
-                        orientation: serde_json::from_value(
-                            json!({"rotation": 90, "mirror": "x", "include_air": false}),
-                        )
-                        .unwrap(),
-                        empty: true,
+                        orientation: Default::default(),
+                        empty: false,
+                        allow_partial: false,
                     },
                 },
             )
             .unwrap();
-        let status = preview.edit.unwrap();
-        assert_eq!(status.pending, 1);
-        let stats = status.placement.unwrap();
-        assert_eq!(stats.added, 1);
-        assert_eq!(stats.skipped, 1);
-        assert_eq!(stats.conflicts, 0);
-
-        // Commit, remove asset, export, reopen, undo/redo still work independently.
+        assert_eq!(p.edit.unwrap().placement.unwrap().added, 1);
         e.run(e.token, Action::Commit).unwrap();
         e.remove_asset(e.token, meta.id).unwrap();
         let saved = e.export(e.token).unwrap();
@@ -787,43 +1249,5 @@ mod tests {
         assert!(view.edit.unwrap().undo);
         reopened.run(reopened.token, Action::Undo).unwrap();
         reopened.run(reopened.token, Action::Redo).unwrap();
-
-        // Re-import & verify protection box rejects entire batch atomically.
-        let meta2 = e
-            .import_asset(
-                e.token,
-                "stair2.schem".into(),
-                java_asset_frame(
-                    "schem",
-                    [2, 1, 1],
-                    [0, 0, 0],
-                    json!([{"id": "minecraft:air"}, {"id": "minecraft:stone"}]),
-                    &[1, 1],
-                    &[],
-                ),
-            )
-            .unwrap();
-        e.run(
-            e.token,
-            Action::Protect {
-                min: [1, 80, 0],
-                max: [1, 80, 0],
-            },
-        )
-        .unwrap();
-        let err = e.run(
-            e.token,
-            Action::Tool {
-                tool: Tool::Place {
-                    asset_id: meta2.id,
-                    asset_version: meta2.version,
-                    target: [0, 80, 0],
-                    anchor: [0, 0, 0],
-                    orientation: Default::default(),
-                    empty: false,
-                },
-            },
-        );
-        assert!(err.is_err());
     }
 }

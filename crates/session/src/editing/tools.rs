@@ -205,6 +205,8 @@ pub enum Tool {
         anchor: Point,
         orientation: Orientation,
         empty: bool,
+        #[serde(default)]
+        allow_partial: bool,
     },
 }
 pub(super) struct Plan {
@@ -349,6 +351,10 @@ impl Editor {
 pub(super) struct Patch {
     palette: Vec<Brush>,
     writes: Vec<[i32; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) bedrock_palette: Option<Vec<Option<Vec<u8>>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) secondary_writes: Option<Vec<[i32; 4]>>,
 }
 impl Patch {
     pub(super) fn from_batch(batch: IntentBatch) -> Self {
@@ -363,17 +369,79 @@ impl Patch {
             });
             writes.push([x, y, z, idx]);
         }
-        Self { palette, writes }
+        Self {
+            palette,
+            writes,
+            bedrock_palette: None,
+            secondary_writes: None,
+        }
+    }
+    pub(super) fn from_bridge(
+        primary: Vec<(
+            [i32; 3],
+            BlockState,
+            Option<owf_formats::structure::BedrockPaletteEntry>,
+        )>,
+        secondary_water: Vec<([i32; 3], bool)>,
+    ) -> Result<Self> {
+        let mut palette = Vec::new();
+        let mut bedrock_palette = Vec::new();
+        let mut has_bedrock = false;
+        let mut ids: BTreeMap<(BlockState, Option<Vec<u8>>), i32> = BTreeMap::new();
+        let mut writes = Vec::with_capacity(primary.len());
+        let mut sorted = primary;
+        sorted.sort_by(|a, b| compare_coords(a.0, b.0));
+        for ([x, y, z], state, brec) in sorted {
+            let raw_rec = if let Some(entry) = brec {
+                has_bedrock = true;
+                let root = owf_formats::structure::NbtRoot {
+                    name: String::new(),
+                    entries: entry.raw_fields().to_vec(),
+                };
+                Some(
+                    owf_formats::structure::write_le_root(&root)
+                        .map_err(|_| "无法序列化基岩调色板记录")?,
+                )
+            } else {
+                None
+            };
+            let key = (state.clone(), raw_rec.clone());
+            let idx = *ids.entry(key).or_insert_with(|| {
+                palette.push(brush(&state));
+                bedrock_palette.push(raw_rec);
+                palette.len() as i32 - 1
+            });
+            writes.push([x, y, z, idx]);
+        }
+        let sec = if secondary_water.is_empty() {
+            None
+        } else {
+            let mut s = secondary_water;
+            s.sort_by(|a, b| compare_coords(a.0, b.0));
+            Some(
+                s.into_iter()
+                    .map(|([x, y, z], wet)| [x, y, z, i32::from(wet)])
+                    .collect(),
+            )
+        };
+        Ok(Self {
+            palette,
+            writes,
+            bedrock_palette: has_bedrock.then_some(bedrock_palette),
+            secondary_writes: sec,
+        })
     }
     pub(super) fn size(&self) -> Result<usize> {
-        if self.palette.is_empty()
-            || self.palette.len() > 8192
-            || self.writes.is_empty()
-            || self.writes.len() > MAX_CELLS
+        let sec_len = self.secondary_writes.as_ref().map_or(0, Vec::len);
+        let total = self.writes.len().saturating_add(sec_len);
+        if self.palette.len() > 8192
+            || total == 0
+            || total > MAX_CELLS
+            || (!self.writes.is_empty() && self.palette.is_empty())
         {
             return Err("工程的批量修改数量无效");
         }
-        Ok(self.writes.len())
+        Ok(total)
     }
     pub(super) fn apply(&self, world: &mut Volume) -> Result<Effect> {
         self.size()?;
@@ -383,6 +451,7 @@ impl Patch {
             .map(|b| world.register(b.state()?))
             .collect::<Result<Vec<_>>>()?;
         let mut cells = Vec::with_capacity(self.writes.len());
+        let mut bedrock_records = Vec::new();
         for &[x, y, z, index] in &self.writes {
             let at = [x, y, z];
             let id = *ids.get(index as usize).ok_or("工程的批量修改索引无效")?;
@@ -397,12 +466,38 @@ impl Patch {
                 return Err("工程批量修改与原始数据不一致");
             }
             write_cell(world, at, id)?;
+            if let Some(bpal) = &self.bedrock_palette
+                && let Some(Some(raw)) = bpal.get(index as usize)
+            {
+                let root = owf_formats::structure::read_le_root(
+                    raw,
+                    owf_formats::structure::StructureLimits::default(),
+                )
+                .map_err(|_| "工程中的基岩调色板记录损坏")?;
+                let entry =
+                    owf_formats::structure::BedrockPaletteEntry::from_raw_compound(root.entries)
+                        .map_err(|_| "工程中的基岩调色板记录无效")?;
+                bedrock_records.push((at, entry));
+            }
             cells.push(at);
         }
+        let mut secondary_water = Vec::new();
+        if let Some(sec_writes) = &self.secondary_writes {
+            for &[x, y, z, flag] in sec_writes {
+                let at = [x, y, z];
+                secondary_water.push((at, flag != 0));
+                if !cells.contains(&at) {
+                    cells.push(at);
+                }
+            }
+        }
+        let changed = self.writes.len() + secondary_water.len();
         Ok(Effect {
-            changed: cells.len(),
+            changed,
             invalidate: affected(cells.iter().copied(), PageSet::new()),
             cells,
+            bedrock_records,
+            secondary_water,
         })
     }
 }
