@@ -7,6 +7,7 @@
 //! local slot index `x + 16 * z + 256 * y`.
 
 pub mod box3;
+pub mod ops;
 pub mod selection;
 pub mod shapes;
 
@@ -19,6 +20,7 @@ use crate::block::BlockState;
 use crate::grid::split;
 
 pub use box3::{Box3i, BoxCoordsIter, BoxPagesIter, PageSlice};
+pub use ops::{BatchOp, BlockFilter, WeightedEntry, WeightedPalette, apply_operation};
 pub use selection::{Selection, SelectionIter};
 pub use shapes::{Axis, ShapeMode, cylinder, ellipsoid, line, sphere};
 
@@ -221,4 +223,29 @@ pub fn collect_touched_pages(intents: &[Intent]) -> Vec<[i32; 3]> {
         set.insert(page);
     }
     set.into_iter().collect()
+}
+
+/// Canonicalizes `intents` (page then local order) and builds an [`IntentBatch`].
+pub(crate) fn build_batch(
+    mut intents: Vec<Intent>,
+    scanned: usize,
+    matched: usize,
+    unchanged: usize,
+    warnings: Vec<ToolWarning>,
+) -> IntentBatch {
+    intents.sort_by(|a, b| compare_coords(a.at, b.at));
+    let touched_pages = collect_touched_pages(&intents);
+    let emitted = intents.len();
+    IntentBatch {
+        intents,
+        stats: IntentStats {
+            scanned,
+            matched,
+            unchanged,
+            emitted,
+            touched_pages: touched_pages.len(),
+        },
+        touched_pages,
+        warnings,
+    }
 }
