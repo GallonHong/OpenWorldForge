@@ -74,6 +74,65 @@
 .world-panel .material-row {
   padding-block: 4px;
 }
+.material-ledger {
+  padding: 8px 10px;
+}
+.ledger-tools,
+.material-ledger td:first-child > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ledger-tools .ui-search {
+  flex: 1;
+  min-width: 0;
+}
+.material-ledger textarea {
+  width: 100%;
+  color: var(--ui-text);
+  background: var(--ui-field);
+}
+.material-ledger table {
+  margin-top: 6px;
+  width: 100%;
+  border-collapse: collapse;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.material-ledger th,
+.material-ledger td {
+  padding: 4px;
+  white-space: nowrap;
+}
+.material-ledger th:first-child,
+.material-ledger td:first-child {
+  width: 100%;
+  max-width: 0;
+  text-align: left;
+}
+.material-ledger td span span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.material-ledger tbody tr:hover {
+  background: var(--ui-hover);
+}
+.material-ledger th,
+.material-ledger p {
+  color: var(--ui-muted);
+  font-weight: normal;
+  font-size: 11px;
+}
+.material-ledger p {
+  margin: 6px 0 0;
+}
+.material-ledger th {
+  border-bottom: 1px solid var(--ui-rule);
+}
+.ledger-more {
+  color: var(--ui-focus);
+  padding: 4px;
+}
 .material-row:hover {
   background: var(--ui-hover);
 }

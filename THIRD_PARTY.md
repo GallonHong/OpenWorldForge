@@ -9,6 +9,7 @@
 | `packages/client/src/archivox/index.ts` | [Sponge 编解码](https://github.com/ariamather/Archivox/blob/d3df54cf229ef47166b48de3a71d542ad08c44e6/packages/schematic/src/index.ts)，保留读写和数据验证，移除汇总所有格式的 exchange 再导出。 |
 | 同目录的 `exchange-common.ts`、`sponge-legacy.ts`、`nbt-limits.ts` | [同名上游模块](https://github.com/ariamather/Archivox/tree/d3df54cf229ef47166b48de3a71d542ad08c44e6/packages/schematic/src)。复用坐标、状态、实体处理、旧格式升级和 NBT 读取限制。 |
 | 同目录的 `scene.ts` | 摘取上游 packages/core/src/index.ts、parts.ts 和 packages/schematic/src/litematica.ts 的 SceneBlock、ScenePart 和 LitematicaRegion 等类型，隔离整套 Studio 依赖。 |
+| 同目录的 `material-counts.ts` | 适配上游 [materialCounts.ts](https://github.com/ariamather/Archivox/blob/d3df54cf229ef47166b48de3a71d542ad08c44e6/apps/studio/src/materialCounts.ts) 的备料规则与 [MaterialLedger.tsx](https://github.com/ariamather/Archivox/blob/d3df54cf229ef47166b48de3a71d542ad08c44e6/apps/studio/src/editor/MaterialLedger.tsx) 的 CSV 转义。直接按预览调色板计数加权，限制多件属性范围，对未知用量留空，不引入 Studio 查询或性能监控。 |
 
 以上文件加来源及改动标记、改本地导入和排版。未带入上游示例、游戏资源、旧发行包或其他格式映射数据。上游 NOTICE 按原文保留，其中描述的发行内容属于上游项目。
 
