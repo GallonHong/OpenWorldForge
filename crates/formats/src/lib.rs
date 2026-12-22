@@ -1,5 +1,6 @@
 //! Read-only, bounded previews. No ambient filesystem access and no write path.
 mod nbt;
+pub mod structure;
 use flate2::read::{GzDecoder, ZlibDecoder};
 use nbt::Tag;
 use owf_world::{
