@@ -36,7 +36,8 @@ import {
 import { ToolButton, Separator, Select, CommandMenu, Dialog } from '@owf/ui';
 import '@owf/ui/styles.css';
 import { Compass, type CompassHandle } from './Compass';
-import { ScenePanels } from './ScenePanels';
+import { Outliner, Inspector } from './ScenePanels';
+import { Workspace, useWorkspace } from './Workspace';
 import './style.css';
 
 type DialogName = '操作指南' | '运行信息';
@@ -56,6 +57,9 @@ const shortcuts = [
   ['切换网格', 'G'],
   ['线框模式', 'L'],
   ['切换侧栏', 'Shift + Space'],
+  ['停靠面板', '拖动标题到左侧或右侧'],
+  ['调整分隔条', '拖动 / 方向键 / 双击复位'],
+  ['恢复默认布局', '窗口 → 重置工作区布局'],
   ['返回场景 / 关闭弹窗', 'Esc'],
 ];
 function App() {
@@ -71,14 +75,14 @@ function App() {
   const [mode, setMode] = useState<Mode>('select');
   const [selected, choose] = useState<SceneId>('scene');
   const [hidden, hide] = useState<Set<PartId>>(new Set());
-  const [sidebar, showSidebar] = useState(() => window.innerWidth > 740);
+  const workspace = useWorkspace();
+  const { visible: sidebar, toggle: toggleSidebar } = workspace;
   const [dialog, setDialog] = useState<DialogName>();
   const display: Display = wire ? 'wire' : lighting;
   const ready = !!connection && !error;
   const canFocus =
     ready && (selected === 'scene' ? hidden.size < partIds.length : !hidden.has(selected));
   const showAll = () => hide(new Set());
-  const toggleSidebar = () => showSidebar((v) => !v);
   const toggleGrid = () => setGrid((v) => !v);
   const toggleWire = () => setWire((v) => !v);
   function toggle(id: PartId) {
@@ -102,9 +106,6 @@ function App() {
   }
   useEffect(() => {
     const el = canvas.current!;
-    const compact = window.matchMedia('(max-width: 740px)');
-    const resizePanels = () => showSidebar(!compact.matches);
-    compact.addEventListener('change', resizePanels);
     let active = true;
     const lost = () => setError('三维视口连接中断，请重新加载。');
     el.addEventListener('webglcontextlost', lost);
@@ -125,7 +126,6 @@ function App() {
     void start();
     return () => {
       active = false;
-      compact.removeEventListener('change', resizePanels);
       el.removeEventListener('webglcontextlost', lost);
       viewer.current?.dispose();
       viewer.current = null;
@@ -203,6 +203,16 @@ function App() {
     return () => window.removeEventListener('keydown', keydown);
   });
 
+  const inspection = ready &&
+    viewer.current && {
+      selected,
+      hidden,
+      choose,
+      toggle,
+      showAll,
+      focus,
+      details: viewer.current.details,
+    };
   return (
     <main className="ui-workspace">
       <header>
@@ -242,13 +252,7 @@ function App() {
           <CommandMenu
             label="窗口"
             items={[
-              {
-                label: '大纲与细节',
-                checked: sidebar,
-                shortcut: 'Shift + Space',
-                run: toggleSidebar,
-                disabled: !ready,
-              },
+              ...workspace.items.map((item) => ({ ...item, disabled: item.disabled || !ready })),
               { label: '运行信息', run: () => setDialog('运行信息') },
             ]}
           />
@@ -315,7 +319,11 @@ function App() {
           onClick={toggleSidebar}
         />
       </div>
-      <div className="workspace-body">
+      <Workspace
+        workspace={workspace}
+        outliner={inspection && <Outliner {...inspection} />}
+        inspector={inspection && <Inspector {...inspection} />}
+      >
         <section className="viewport" aria-label="三维视口" data-mode={mode}>
           <canvas ref={canvas} aria-label="松林小屋三维示例" />
           <Compass ref={compass} />
@@ -400,13 +408,7 @@ function App() {
             </>
           )}
         </section>
-        {ready && viewer.current && (
-          <ScenePanels
-            {...{ selected, hidden, choose, toggle, showAll, focus, sidebar }}
-            details={viewer.current.details}
-          />
-        )}
-      </div>
+      </Workspace>
       <footer>
         <ToolButton label="运行信息" icon={SquareTerminal} onClick={() => setDialog('运行信息')} />
         <Separator />
@@ -417,6 +419,11 @@ function App() {
           </span>
         )}
         <div className="spacer" />
+        {workspace.unsaved && (
+          <span className="layout-warning" role="alert">
+            布局仅本次有效
+          </span>
+        )}
         <span role="status" data-source={connection?.source}>
           <em className={error ? 'bad' : ready ? 'ok' : ''} />
           {error

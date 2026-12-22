@@ -1,6 +1,6 @@
 # OpenWorldForge 界面设计规范
 
-P1-02 · Windows 桌面基线。参考 [UE5 编辑器界面](https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-editor-interface) 的工具分区、[场景大纲](https://dev.epicgames.com/documentation/en-us/unreal-engine/outliner-in-unreal-engine)和选择联动。图标使用 Lucide 和项目自己的标志。当前场景为只读渲染样例。
+P1-03 · Windows 桌面基线。参考 [UE5 编辑器界面](https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-editor-interface) 的工具分区、[场景大纲](https://dev.epicgames.com/documentation/en-us/unreal-engine/outliner-in-unreal-engine)和选择联动。图标使用 Lucide 和项目自己的标志。当前场景为只读渲染样例。
 
 ## 一、看哪里，改什么
 
@@ -13,7 +13,14 @@ P1-02 · Windows 桌面基线。参考 [UE5 编辑器界面](https://dev.epicgam
 | 细节 | 选中对象的中心、尺寸、几何数量与主要颜色。分组可以折叠 | 右栏下半，内容过长独立滚动 |
 | 状态栏 | 运行环境、可见数量、真实连接或模拟状态、版本 | 高 28 px |
 
-窗口高度不足时优先让面板内容滚动，搜索、标题及常用操作仍可用。950 px 及以下收起部分工具文字，保留图标、提示和无障碍名称。桌面最低基线为 780 × 520。740 px 及以下的浏览器预览默认收起侧栏，用大纲开关呼出。自由停靠、拖动分隔条和工作区持久化留给 P1-03。
+窗口高度不足时优先让面板内容滚动，搜索、标题及常用操作仍可用。950 px 及以下收起部分工具文字，保留图标、提示和无障碍名称。桌面最低基线为 780 × 520。740 px 及以下的浏览器预览默认收起侧栏，用大纲开关呼出。
+
+### 面板停靠
+
+- 拖动标题到左右边缘，蓝色区域显示松开后的位置。已有面板时可放在其上方或下方。按 Esc 或拖回中央松开可取消。窗口宽度达到 990 px 时允许两侧分栏。更窄时分栏暂时叠放，放大后恢复。
+- 分隔条宽 6 px。可拖动，也可用 Tab 聚焦后按方向键、Home 或 End 调整，双击恢复单条默认值。桌面栏宽为 276–560 px，并至少给视口保留 420 px。
+- “窗口”菜单可以直接切换停靠侧、两侧分栏、交换面板和重置布局。重置只影响布局。当前支持主窗口内停靠，暂不支持拆出独立窗口。
+- 完成调整后自动保存位置、顺序、宽度和上下比例。最大化、场景选择、筛选和折叠状态只在本次会话保留。浏览器和桌面版各自保存偏好，存储不可写时底栏提示“布局仅本次有效”。
 
 ## 二、颜色与尺寸
 

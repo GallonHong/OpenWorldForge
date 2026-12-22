@@ -1,0 +1,126 @@
+.workspace-body {
+  position: relative;
+  display: grid;
+  min-height: 0;
+  min-width: 0;
+  margin: 3px 3px 0;
+  isolation: isolate;
+}
+.dock-panel {
+  min-height: 0;
+  min-width: 0;
+  container-type: inline-size;
+}
+.dock-panel .ui-panel {
+  height: 100%;
+}
+.dock-panel.left,
+.rows.left {
+  grid-column: 1;
+}
+.dock-panel.right,
+.rows.right {
+  grid-column: 5;
+}
+.dock-panel h2 {
+  cursor: grab;
+  touch-action: none;
+}
+.dock-panel h2::before {
+  content: '';
+  width: 7px;
+  height: 12px;
+  background: radial-gradient(circle, #868c96 1px, transparent 1.2px) 0 0 / 4px 4px;
+}
+.dock-panel h2:hover::before {
+  background-image: radial-gradient(circle, var(--ui-focus) 1px, transparent 1.2px);
+}
+.dock-panel h2:active {
+  cursor: grabbing;
+}
+.divider {
+  grid-row: 1 / -1;
+  cursor: col-resize;
+  touch-action: none;
+  display: grid;
+  place-items: center;
+  outline: none;
+}
+.divider.left:not(.rows) {
+  grid-column: 2;
+}
+.divider.right:not(.rows) {
+  grid-column: 4;
+}
+.divider.rows {
+  grid-row: 2;
+  cursor: row-resize;
+}
+.divider::after {
+  content: '';
+  background: #575b62;
+  border-radius: 2px;
+  width: 2px;
+  height: 26px;
+}
+.divider.rows::after {
+  width: 26px;
+  height: 2px;
+}
+.divider:is(:hover, :focus-visible, :active) {
+  background: var(--ui-selected);
+}
+.divider:is(:hover, :focus-visible, :active)::after {
+  background: var(--ui-focus);
+}
+.dock-guide,
+.drop-preview {
+  position: absolute;
+  pointer-events: none;
+}
+.dock-guide {
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.drop-preview {
+  background: #309aff38;
+  border: 2px solid var(--ui-accent);
+  border-radius: 5px;
+}
+.dock-guide span {
+  position: relative;
+  padding: 7px 14px;
+  color: white;
+  box-shadow: var(--ui-shadow);
+  background: #182837f5;
+  border: 1px solid var(--ui-accent);
+  border-radius: 5px;
+}
+.layout-warning {
+  color: #ffc878;
+}
+@container (max-width: 300px) {
+  .ui-vector span {
+    padding: 4px 3px;
+  }
+  .ui-property > span {
+    padding-left: 9px;
+  }
+  .ui-property > div {
+    padding-inline: 5px;
+  }
+}
+@media (max-width: 740px) {
+  .workspace-body :is(.dock-panel, .divider.rows) {
+    grid-column: 1 / -1;
+    width: min(280px, 100%);
+    z-index: 1;
+    box-shadow: var(--ui-shadow);
+  }
+  .workspace-body .right {
+    justify-self: end;
+  }
+}
