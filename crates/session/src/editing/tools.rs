@@ -126,22 +126,31 @@ pub struct Orientation {
     include_air: bool,
 }
 impl Orientation {
+    pub(super) fn rotation_y(&self) -> Result<RotationY> {
+        match self.rotation {
+            0 => Ok(RotationY::Deg0),
+            90 => Ok(RotationY::Deg90),
+            180 => Ok(RotationY::Deg180),
+            270 => Ok(RotationY::Deg270),
+            _ => Err("仅支持 90° 的整数倍旋转"),
+        }
+    }
+    pub(super) fn mirror_axis(&self) -> Result<Mirror> {
+        match self.mirror.as_str() {
+            "" | "none" => Ok(Mirror::None),
+            "x" => Ok(Mirror::X),
+            "z" => Ok(Mirror::Z),
+            _ => Err("不支持的镜像轴"),
+        }
+    }
+    pub(super) fn include_air(&self) -> bool {
+        self.include_air
+    }
     // Anchor at the minimum corner of the transformed footprint, including for mirrors.
     fn placement(&self, size: Point, target: Point, empty: bool) -> Result<(PasteOptions, Box3i)> {
         let mut transform = Transform {
-            rotation: match self.rotation {
-                0 => RotationY::Deg0,
-                90 => RotationY::Deg90,
-                180 => RotationY::Deg180,
-                270 => RotationY::Deg270,
-                _ => return Err("仅支持 90° 的整数倍旋转"),
-            },
-            mirror: match self.mirror.as_str() {
-                "" | "none" => Mirror::None,
-                "x" => Mirror::X,
-                "z" => Mirror::Z,
-                _ => return Err("不支持的镜像轴"),
-            },
+            rotation: self.rotation_y()?,
+            mirror: self.mirror_axis()?,
             offset: [0; 3],
         };
         let opposite = transform
@@ -188,6 +197,14 @@ pub enum Tool {
         brush: Brush,
         diagonal: bool,
         strict: bool,
+    },
+    Place {
+        asset_id: u64,
+        asset_version: u32,
+        target: Point,
+        anchor: Point,
+        orientation: Orientation,
+        empty: bool,
     },
 }
 pub(super) struct Plan {
@@ -313,6 +330,9 @@ impl Editor {
                     flood_fill(seed, brush.state()?, &config, get, || false).map_err(explain)?,
                     bounds,
                 )
+            }
+            Tool::Place { .. } => {
+                return Err("内部错误：Place 应由 plan_place 处理");
             }
         };
         if batch.is_empty() {

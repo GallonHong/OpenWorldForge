@@ -1,4 +1,6 @@
 //! Single-user working copy. Each mutation is validated and meshed before it replaces the live state.
+mod asset;
+pub use asset::{AssetMeta, PlacementStats};
 mod schematic;
 pub use schematic::SchematicDelta;
 mod structure;
@@ -228,6 +230,10 @@ pub struct Status {
     pub destination: Option<[[i32; 3]; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placement: Option<PlacementStats>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<AssetMeta>,
     pub protected: Option<[[i32; 3]; 2]>,
     pub token: u64,
     pub revision: u32,
@@ -259,6 +265,9 @@ pub struct Editor {
     preview_effect: Effect,
     history: History,
     pending: Option<Step>,
+    pending_asset: Option<(u64, u32)>,
+    assets: BTreeMap<u64, asset::AssetRecord>,
+    next_asset_id: u64,
     clipboard: Option<Snapshot>,
     token: u64,
     low: i32,
@@ -316,6 +325,9 @@ impl Editor {
             saved: history.revision,
             history,
             pending: None,
+            pending_asset: None,
+            assets: BTreeMap::new(),
+            next_asset_id: 1,
             clipboard: None,
             token: 0,
             low,
@@ -334,6 +346,8 @@ impl Editor {
         let mut copied = None;
         let mut destination = None;
         let mut warning = None;
+        let mut placement = None;
+        let mut next_pending_asset = self.pending_asset;
         let mut commit = false;
         let mut world = self.current.clone();
         let mut effect = Effect::default();
@@ -347,8 +361,30 @@ impl Editor {
                 copied = Some(self.capture(source)?);
             }
             Action::Tool { tool } => {
-                let plan = self.plan(tool)?;
+                let (plan, stats, p_asset) = match tool {
+                    Tool::Place {
+                        asset_id,
+                        asset_version,
+                        target,
+                        anchor,
+                        orientation,
+                        empty,
+                    } => {
+                        let (plan, stats, key) = self.plan_place(
+                            asset_id,
+                            asset_version,
+                            target,
+                            anchor,
+                            orientation,
+                            empty,
+                        )?;
+                        (plan, Some(stats), Some(key))
+                    }
+                    other => (self.plan(other)?, None, None),
+                };
                 destination = Some([plan.destination.min(), plan.destination.max()]);
+                placement = stats;
+                next_pending_asset = p_asset;
                 if let Some(first) = plan.batch.warnings.first() {
                     let [x, y, z] = first.at.unwrap_or(plan.destination.min());
                     warning = Some(format!(
@@ -377,7 +413,16 @@ impl Editor {
                 pending = Some(Step::Brush(stroke));
             }
             Action::Commit => {
+                if let Some((aid, aver)) = self.pending_asset
+                    && !self
+                        .assets
+                        .get(&aid)
+                        .is_some_and(|r| r.meta.version == aver)
+                {
+                    return Err("素材已被移除或更新，无法提交过期预览");
+                }
                 pending = Some(self.pending.clone().ok_or("没有可应用的预览")?);
+                next_pending_asset = None;
                 commit = true;
             }
             Action::Undo => {
@@ -405,6 +450,7 @@ impl Editor {
             }
             Action::Cancel => {
                 effect = self.preview_effect.clone();
+                next_pending_asset = None;
             }
         }
         if let Some(stroke) = &pending {
@@ -472,6 +518,8 @@ impl Editor {
             clipboard: self.clipboard.as_ref().map(|c| c.size),
             destination,
             warning,
+            placement,
+            assets: self.list_assets(),
             protected: next.protected,
             token,
             revision: next.revision,
@@ -482,6 +530,7 @@ impl Editor {
         });
         self.history = next;
         self.pending = pending;
+        self.pending_asset = next_pending_asset;
         self.token = token;
         self.low = low;
         self.high = high;

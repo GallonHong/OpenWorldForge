@@ -180,6 +180,81 @@ async fn save_schematic(
     .map_err(|_| "蓝图写入中断")?
 }
 
+#[tauri::command]
+async fn import_asset(
+    workspace: tauri::State<'_, Workspace>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<owf_session::editing::AssetMeta, String> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("需要二进制素材请求".into());
+    };
+    if data.len() < 12 || data[0] != 1 {
+        return Err("无法识别素材导入请求".into());
+    }
+    if data.len() > 32 * 1024 * 1024 + 1024 {
+        return Err("素材请求超过 32 MiB 上限".into());
+    }
+    let token = u64::from_le_bytes(data[1..9].try_into().unwrap());
+    let name_len = u16::from_le_bytes(data[9..11].try_into().unwrap()) as usize;
+    let rest = data.get(11..).ok_or("素材头不完整")?;
+    let (name_bytes, payload) = rest.split_at_checked(name_len).ok_or("素材文件名不完整")?;
+    let name = std::str::from_utf8(name_bytes)
+        .map_err(|_| "素材文件名编码无效")?
+        .to_owned();
+    let payload = payload.to_vec();
+    let handle = workspace.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .lock()
+            .map_err(|_| "工作区不可用")?
+            .as_mut()
+            .ok_or("请先打开方块场景")?
+            .import_asset(token, name, payload)
+    })
+    .await
+    .map_err(|_| "素材导入任务中断")?
+    .map_err(str::to_owned)
+}
+
+#[tauri::command]
+async fn remove_asset(
+    workspace: tauri::State<'_, Workspace>,
+    token: u64,
+    asset_id: u64,
+) -> Result<owf_session::voxels::Preview, String> {
+    let handle = workspace.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .lock()
+            .map_err(|_| "工作区不可用")?
+            .as_mut()
+            .ok_or("请先打开方块场景")?
+            .remove_asset(token, asset_id)
+    })
+    .await
+    .map_err(|_| "移除素材任务中断")?
+    .map_err(str::to_owned)
+}
+
+#[tauri::command]
+async fn clear_assets(
+    workspace: tauri::State<'_, Workspace>,
+    token: u64,
+) -> Result<owf_session::voxels::Preview, String> {
+    let handle = workspace.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .lock()
+            .map_err(|_| "工作区不可用")?
+            .as_mut()
+            .ok_or("请先打开方块场景")?
+            .clear_assets(token)
+    })
+    .await
+    .map_err(|_| "清空素材任务中断")?
+    .map_err(str::to_owned)
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(Workspace::default())
@@ -191,6 +266,9 @@ fn main() {
             export_structure,
             schematic_delta,
             save_schematic,
+            import_asset,
+            remove_asset,
+            clear_assets,
             resources::installed_versions,
             resources::read_vanilla
         ])
