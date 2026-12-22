@@ -2,6 +2,7 @@
 pub mod block;
 pub mod grid;
 pub mod palette;
+pub mod tools;
 
 pub const PAGE_EDGE: i32 = 16;
 
