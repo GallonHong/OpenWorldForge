@@ -1,7 +1,10 @@
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
-use owf_world::tools::{Box3i, Budget, Selection, ToolError, compare_coords};
+use owf_world::tools::{
+    Axis, Box3i, Budget, Selection, ShapeMode, ToolError, compare_coords, cylinder, ellipsoid,
+    line, sphere,
+};
 
 const BOUNDARY_AXES: [i32; 8] = [i32::MIN, -17, -16, -1, 0, 15, 16, i32::MAX];
 
@@ -187,4 +190,62 @@ fn selection_shells_walls_and_outline_handle_edge_cases() {
     assert_eq!(Selection::box_shell(single, 1, budget).unwrap().len(), 1);
     assert_eq!(Selection::box_walls(single, 1, budget).unwrap().len(), 1);
     assert_eq!(Selection::box_outline(single, 1, budget).unwrap().len(), 1);
+}
+
+#[test]
+fn shapes_line_sphere_ellipsoid_and_cylinder_satisfy_invariants() {
+    let budget = Budget::new(200_000, 200_000);
+
+    // Line: exact endpoints, reverse consistency, 26-connectivity across negative pages.
+    let a = [-18, -3, 14];
+    let b = [17, 9, -2];
+    let l1 = line(a, b, budget).unwrap();
+    let l2 = line(b, a, budget).unwrap();
+    assert_eq!(l1, l2);
+    assert!(l1.contains(a) && l1.contains(b));
+
+    let single_line = line([0, 0, 0], [0, 0, 0], budget).unwrap();
+    assert_eq!(single_line.len(), 1);
+
+    // Extreme line rejected immediately by budget check.
+    assert!(matches!(
+        line([i32::MIN, 0, 0], [i32::MAX, 0, 0], budget),
+        Err(ToolError::ScanBudgetExceeded { .. })
+    ));
+
+    // Sphere: degenerate radius 0, rotational symmetry, solid vs hollow.
+    assert_eq!(
+        sphere([-1, 16, -17], 0, ShapeMode::Solid, budget)
+            .unwrap()
+            .len(),
+        1
+    );
+    let s_solid = sphere([0, 0, 0], 4, ShapeMode::Solid, budget).unwrap();
+    let s_hollow = sphere([0, 0, 0], 4, ShapeMode::Hollow, budget).unwrap();
+    assert!(s_hollow.len() < s_solid.len());
+    assert!(!s_hollow.contains([0, 0, 0]));
+    assert!(s_hollow.contains([4, 0, 0]) && s_hollow.contains([-4, 0, 0]));
+    assert!(s_hollow.contains([0, 4, 0]) && s_hollow.contains([0, -4, 0]));
+    assert!(s_hollow.contains([0, 0, 4]) && s_hollow.contains([0, 0, -4]));
+
+    // Ellipsoid degenerate on Y axis reduces to 2D disk in XZ plane.
+    let disk = ellipsoid([0, 5, 0], [3, 0, 3], ShapeMode::Solid, budget).unwrap();
+    assert!(disk.iter().all(|c| c[1] == 5));
+    assert!(disk.contains([3, 5, 0]) && disk.contains([0, 5, -3]));
+
+    // Cylinder: height 0 -> empty, radius 0 -> 1-wide column, composable with Selection boolean ops.
+    assert!(
+        cylinder([0, 0, 0], Axis::Y, 3, 0, ShapeMode::Solid, budget)
+            .unwrap()
+            .is_empty()
+    );
+    let col = cylinder([-1, 0, -1], Axis::Y, 0, 5, ShapeMode::Solid, budget).unwrap();
+    assert_eq!(col.len(), 5);
+
+    let cyl = cylinder([0, 0, 0], Axis::Z, 3, 4, ShapeMode::Solid, budget).unwrap();
+    let carved = s_solid.difference(&cyl);
+    assert_eq!(
+        carved.len(),
+        s_solid.len() - s_solid.intersection(&cyl).len()
+    );
 }

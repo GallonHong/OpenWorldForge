@@ -8,6 +8,7 @@
 
 pub mod box3;
 pub mod selection;
+pub mod shapes;
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -19,6 +20,7 @@ use crate::grid::split;
 
 pub use box3::{Box3i, BoxCoordsIter, BoxPagesIter, PageSlice};
 pub use selection::{Selection, SelectionIter};
+pub use shapes::{Axis, ShapeMode, cylinder, ellipsoid, line, sphere};
 
 /// Scan and output limits supplied by the caller to bound memory and CPU time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
