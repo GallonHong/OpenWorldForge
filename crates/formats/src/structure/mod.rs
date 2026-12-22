@@ -4,12 +4,15 @@
 //! independent `Vec<u8>` outputs without filesystem access. Does **not** guess
 //! Java-to-Bedrock block ID mappings.
 
+pub mod audit;
 pub mod codec;
 pub mod error;
 pub mod nbt;
 pub mod palette;
 pub mod patch;
 pub mod view;
+
+pub use audit::{RoundtripReport, verify_patch_roundtrip};
 
 pub use codec::BedrockStructure;
 pub use error::{StructureError, StructureLimits, StructureWarning, StructureWrapper};

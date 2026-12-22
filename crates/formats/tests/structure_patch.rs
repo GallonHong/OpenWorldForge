@@ -1,7 +1,7 @@
 use owf_formats::structure::{
     BedrockPaletteEntry, BedrockStructure, CellExpectation, CellTarget, CellValue, LayerTarget,
     NbtRoot, NbtValue, PatchEntry, PatchOptions, ProtectionPolicy, StructureError, StructureLimits,
-    entries_from_intent_batch, write_le_root,
+    entries_from_intent_batch, verify_patch_roundtrip, write_le_root,
 };
 use owf_world::block::{BlockState, PropertyValue};
 use owf_world::tools::{BatchOp, BlockFilter, Box3i, Budget, Selection, apply_operation};
@@ -537,4 +537,58 @@ fn protection_policy_guards_block_entities_secondary_layer_and_unknown_metadata(
         )
         .unwrap();
     assert_eq!(open_audit.secondary_changes, 1);
+}
+
+#[test]
+fn roundtrip_verifier_checks_untouched_cells_metadata_and_preview_subset() {
+    let raw = build_palette_struct(
+        vec![
+            entry_nbt("minecraft:air", vec![], 18090528, None),
+            entry_nbt("minecraft:stone_bricks", vec![], 18090528, Some(7)),
+            entry_nbt("minecraft:cobblestone", vec![], 18090528, None),
+        ],
+        vec![1, 1, 0, 1],
+    );
+    let s = BedrockStructure::from_bytes(&raw, StructureLimits::default()).unwrap();
+    let (patched, audit) = s
+        .apply_patch(
+            &[
+                PatchEntry {
+                    at: [3, 0, 0],
+                    layer: LayerTarget::Primary,
+                    target: CellTarget::ExistingPaletteIndex(2),
+                    expected_old: None,
+                },
+                PatchEntry {
+                    at: [0, 0, 0],
+                    layer: LayerTarget::Primary,
+                    target: CellTarget::ExistingPaletteIndex(2),
+                    expected_old: None,
+                },
+            ],
+            PatchOptions::default(),
+            || false,
+        )
+        .unwrap();
+
+    // Canonical order: [0,0,0] comes before [3,0,0].
+    assert_eq!(audit.changed_coords, vec![[0, 0, 0], [3, 0, 0]]);
+    assert_eq!(audit.touched_pages, vec![[0, 0, 0]]);
+
+    let report = verify_patch_roundtrip(
+        &s,
+        &patched,
+        &audit.changed_coords,
+        StructureLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(report.untouched_cells_checked, 2);
+    assert_eq!(report.preserved_palette_prefix, 3);
+    assert_eq!(report.preview_checked_cells, 3);
+
+    // Omitting an actually edited coordinate must fail verification.
+    assert!(matches!(
+        verify_patch_roundtrip(&s, &patched, &[[0, 0, 0]], StructureLimits::default()),
+        Err(StructureError::VerificationFailed { .. })
+    ));
 }
