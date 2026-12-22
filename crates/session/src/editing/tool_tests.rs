@@ -369,6 +369,16 @@ fn selection_tools_copy_move_overlap_array_and_protect_entities() {
     commit(&mut e);
     let pasted_f = e.live_entities[&[7, 0, 0]].decode_bedrock().unwrap();
     assert_eq!(entity::get_int(&pasted_f, "x"), Some(7));
+    // An occupied, non-entity cell must not acquire inventory when the
+    // corresponding block write is skipped by "only into air".
+    put(&mut e, [6, 0, 0], json!({"id":"minecraft:glass"}));
+    for request in [
+        json!({"mode":"paste","target":[6,0,0],"orientation":{},"empty":true}),
+        json!({"mode":"array","source":{"min":[5,0,0],"max":[5,0,0]},"step":[1,0,0],"copies":1,"include_air":false,"empty":true}),
+    ] {
+        assert!(tool(&mut e, request).is_err());
+        assert!(!e.live_entities.contains_key(&[6, 0, 0]));
+    }
     // Pasting over existing entity at [5,0,0] is rejected.
     assert!(
         tool(

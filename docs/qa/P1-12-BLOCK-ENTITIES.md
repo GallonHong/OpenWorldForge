@@ -50,7 +50,22 @@
 ## 4. 已知缺口与未验证项
 
 1. **Minecraft 游戏客户端实机未验证**：所有基岩与 Java 导出文件均通过自动化编码-解码-字段逐项回读测试，但未在游戏客户端实际打开检查渲染与交互。
-2. **Windows 桌面 E2E 复测**：本机 macOS 缺少 Playwright Chromium，新增 `tests/desktop.spec.ts` 用例交由 GitHub Actions Windows runner / Codex 最终复测。
+2. **Windows 桌面 E2E 复测**：已在合并后的 Windows 分支完成，见第 5 节。
 3. **跨版物品映射为显式首批子集**：仅包含 34 项基础建筑方块与常用普通物品；附魔、药水、书本内容、耐久损伤、潜影盒嵌套与 Java 1.20.5+ 组件均按安全策略整箱拒绝。
 4. **熔炉活跃进度与配方**：仅迁移空闲熔炉，含燃烧/烹饪进度或经验记录的熔炉拒绝迁移。
 5. **跨版 `block_entity_data` 坐标**：当前遵循 `structure_world_origin + local`（即目标世界坐标，当 `origin=[0,0,0]` 时与局部坐标重合）；待游戏客户端实机抽检确认非零原点结构导入表现。
+
+## 5. Windows 合并复测
+
+在 `377753b` 上合并方块实体 `f6d054a` 和材料清单 `fa411e6`。两个分支均追加了 `THIRD_PARTY.md`，两处声明已保留。[原分支检查](https://github.com/GallonHong/OpenWorldForge/actions/runs/51145187187) 的桌面任务通过，Windows 检查因 `asset.rs` 四处 rustfmt 差异停止。本地复现并格式化后重新检查。
+
+| 本机 Windows x64，Node 24.19.0、pnpm 11.24.0、Rust 1.100.1 MSVC | 结果 |
+| --- | --- |
+| `pnpm check` 与最后一次 `pnpm check:rust` | 格式、类型、构建、Clippy 通过，Vitest 69 项，Rust 含文档测试 129 项 |
+| `pnpm test:e2e` | Chromium 11 项通过 |
+| `pnpm build` 和 `pnpm test:desktop` | Windows Release 构建成功，WebView2 10 项通过 |
+
+- [桌面回归](../../tests/desktop.spec.ts) 使用原点为 `[-17,7,-3]` 的目标，预览后应用、移除素材、撤销、重做、保存并重开工程。导出后重新导入至新会话，核对箱名、槽位 1 的 6 颗钻石、相邻告示牌的中文、换行、引号和表情。命令方块在部分模式下被拒绝。
+- 回归用例复现并修正了非零起点的双箱粘贴配对偏移，以及仅填空位时粘贴与阵列跳过主方块却仍写实体的问题。补丁回放检查双箱相邻和双向配对，防止只写半箱。
+- 异常物品列表、重复或越界槽位不再按可迁移库存处理。危险点击事件检查覆盖 JSON 和复合标签中的两种键名。跨 Java 格式的实体迁移需两个已知且相同的 DataVersion。
+- 以上数据由合成格式样本和 OWF 回读验证。仍须将非零原点样本在 Minecraft 客户端实际放置，检查容器和告示牌的交互行为。

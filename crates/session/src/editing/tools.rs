@@ -85,6 +85,7 @@ fn visible(b: Box3i, low: i32, high: i32) -> Result<()> {
 
 pub(super) struct Snapshot {
     clip: Clipboard,
+    origin: Point,
     pub size: Point,
     entities: BTreeMap<Point, entity::EntityPayload>,
 }
@@ -135,7 +136,6 @@ fn source_with_entities(
 }
 fn rewrite_entity_for_tool(
     payload: &entity::EntityPayload,
-    src_world: Point,
     dst_world: Point,
     transform: &Transform,
     target_anchor: Point,
@@ -154,11 +154,7 @@ fn rewrite_entity_for_tool(
                 }
             }
             if let Some(partner_world) = entity::bedrock_is_double_chest(&fields) {
-                let partner_rel = [
-                    partner_world[0] - src_origin[0],
-                    partner_world[1] - src_origin[1],
-                    partner_world[2] - src_origin[2],
-                ];
+                let partner_rel = entity::relative_partner(partner_world, src_origin)?;
                 let new_partner = transform
                     .apply_to_world(target_anchor, partner_rel)
                     .map_err(explain)?;
@@ -169,7 +165,6 @@ fn rewrite_entity_for_tool(
                     transform.mirror,
                 );
             }
-            let _ = src_world;
             entity::rewrite_bedrock_entity_pos(&mut fields, dst_world);
             entity::EntityPayload::from_bedrock_fields(fields)
         }
@@ -243,6 +238,7 @@ impl Snapshot {
         }
         Ok(Self {
             clip,
+            origin: b.min(),
             size: b.size().map(|n| n as i32),
             entities,
         })
@@ -386,13 +382,15 @@ impl Editor {
                     {
                         return Err("粘贴目标位置已有方块实体或容器，拒绝静默覆盖");
                     }
+                    if empty && get(dst).is_some_and(|s| !s.is_air()) {
+                        continue;
+                    }
                     let next = rewrite_entity_for_tool(
                         payload,
-                        rel,
                         dst,
                         &options.transform,
                         target,
-                        [0, 0, 0],
+                        snap.origin,
                     )?;
                     entity_writes.push((dst, Some(next)));
                 }
@@ -445,14 +443,8 @@ impl Editor {
                     {
                         return Err("移动目标位置已有方块实体或容器，拒绝静默覆盖");
                     }
-                    let next = rewrite_entity_for_tool(
-                        payload,
-                        src,
-                        dst,
-                        &options.transform,
-                        dest,
-                        b.min(),
-                    )?;
+                    let next =
+                        rewrite_entity_for_tool(payload, dst, &options.transform, dest, b.min())?;
                     dst_written.insert(dst, Some(next));
                     src_removed.insert(src);
                 }
@@ -532,13 +524,11 @@ impl Editor {
                             {
                                 return Err("阵列目标位置已有方块实体或容器，拒绝静默覆盖");
                             }
+                            if empty && get(dst).is_some_and(|s| !s.is_air()) {
+                                continue;
+                            }
                             let next = rewrite_entity_for_tool(
                                 payload,
-                                [
-                                    b.min()[0] + rel[0],
-                                    b.min()[1] + rel[1],
-                                    b.min()[2] + rel[2],
-                                ],
                                 dst,
                                 &opt.transform,
                                 copy_origin,
@@ -725,19 +715,9 @@ impl Patch {
             .map(|b| world.register(b.state()?))
             .collect::<Result<Vec<_>>>()?;
         let mut ent_coords = BTreeSet::new();
-        for (at, payload) in &self.entity_writes {
+        for (at, _) in &self.entity_writes {
             if !ent_coords.insert(*at) {
                 return Err("工程方块实体坐标重复");
-            }
-            if let Some(p) = payload {
-                match p {
-                    entity::EntityPayload::Bedrock(_) => {
-                        p.decode_bedrock()?;
-                    }
-                    entity::EntityPayload::Java(_) => {
-                        p.decode_java()?;
-                    }
-                }
             }
         }
         let mut cells = Vec::with_capacity(self.writes.len());
@@ -785,9 +765,39 @@ impl Patch {
                 }
             }
         }
+        // All placement paths, including project replay, must keep a double
+        // chest atomic after filtering and coordinate transforms.
+        let mut partners = BTreeMap::new();
         for (at, payload) in &self.entity_writes {
             match payload {
-                Some(_) => {
+                Some(p) => {
+                    let id = world.grid.get(*at).ok_or("方块实体位置未载入")?;
+                    let shell = &world.states[*id as usize];
+                    let partner = match p {
+                        entity::EntityPayload::Bedrock(_) => {
+                            let fields = p.decode_bedrock()?;
+                            if !matches!(
+                                entity::validate_bedrock_entity(&fields),
+                                entity::EntityVerdict::Allow
+                            ) {
+                                return Err("工程包含危险或不支持的基岩方块实体");
+                            }
+                            entity::bedrock_is_double_chest(&fields)
+                        }
+                        entity::EntityPayload::Java(_) => {
+                            let root = p.decode_java()?;
+                            if !matches!(
+                                entity::validate_java_entity(shell.id(), &root),
+                                entity::EntityVerdict::Allow
+                            ) {
+                                return Err("工程包含危险或不支持的 Java 方块实体");
+                            }
+                            entity::java_double_chest_partner(shell, *at)
+                        }
+                    };
+                    if let Some(other) = partner {
+                        partners.insert(*at, (other, shell.id()));
+                    }
                     world.entity_cells.insert(*at);
                 }
                 None => {
@@ -796,6 +806,17 @@ impl Patch {
             }
             if !cells.contains(at) {
                 cells.push(*at);
+            }
+        }
+        for (&at, &(other, id)) in &partners {
+            if at[1] != other[1]
+                || at[0]
+                    .abs_diff(other[0])
+                    .saturating_add(at[2].abs_diff(other[2]))
+                    != 1
+                || partners.get(&other) != Some(&(at, id))
+            {
+                return Err("双箱两半必须同时写入相邻位置，请检查空位和配对关系");
             }
         }
         let changed = self.writes.len() + secondary_water.len() + self.entity_writes.len();

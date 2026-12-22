@@ -280,7 +280,11 @@ fn check_json_safety(text: &str) -> Option<String> {
         }
         match v {
             serde_json::Value::Object(map) => {
-                if let Some(click) = map.get("clickEvent").and_then(|c| c.as_object()) {
+                if let Some(click) = map
+                    .get("clickEvent")
+                    .or_else(|| map.get("click_event"))
+                    .and_then(|c| c.as_object())
+                {
                     let action = click.get("action").and_then(|a| a.as_str()).unwrap_or("");
                     if matches!(
                         action,
@@ -317,6 +321,16 @@ fn scan_nbt_safety(value: &NbtValue, depth: usize) -> Option<String> {
     match value {
         NbtValue::Compound(entries) => {
             for (k, v) in entries {
+                if matches!(k.as_str(), "clickEvent" | "click_event")
+                    && let NbtValue::Compound(event) = v
+                    && let Some(action) = get_str(event, "action")
+                    && matches!(
+                        action,
+                        "run_command" | "open_file" | "suggest_command" | "open_url"
+                    )
+                {
+                    return Some(format!("检测到危险交互事件 {k}.{action}，禁止复制"));
+                }
                 if matches!(k.as_str(), "LootTable" | "LootTableSeed") {
                     return Some(format!("检测到未验证战利品生成标签 {k}，禁止自动复制"));
                 }
@@ -350,6 +364,51 @@ fn scan_nbt_safety(value: &NbtValue, depth: usize) -> Option<String> {
 
 // ---------- Validation (same-platform) ----------
 
+// Missing Items denotes an empty container; malformed Items must never be
+// silently converted to one. Validate indices before either edition converts.
+fn inventory<'a>(
+    fields: &'a [(String, NbtValue)],
+    slots: i32,
+    key: &str,
+) -> Result<&'a [NbtValue], String> {
+    let Some(value) = find_field(fields, "Items") else {
+        return Ok(&[]);
+    };
+    let NbtValue::List { elem_type, items } = value else {
+        return Err("容器 Items 必须为列表".into());
+    };
+    if *elem_type != 10 && !(*elem_type == 0 && items.is_empty()) {
+        return Err("容器 Items 必须是复合标签列表".into());
+    }
+    let mut occupied = 0u32;
+    for item in items {
+        let NbtValue::Compound(fields) = item else {
+            return Err("容器物品条目格式无效".into());
+        };
+        let slot = get_int(fields, "Slot").ok_or("容器物品缺少 Slot 字段")?;
+        if !(0..slots).contains(&slot) {
+            return Err(format!("容器槽位 {slot} 超出范围"));
+        }
+        if occupied & (1 << slot) != 0 {
+            return Err(format!("容器槽位 {slot} 重复"));
+        }
+        occupied |= 1 << slot;
+        let name = get_str(fields, key).unwrap_or("");
+        let count = get_int(fields, "Count").unwrap_or(0);
+        if name.is_empty() || !(1..=127).contains(&count) {
+            return Err(format!("槽位 {slot} 物品数据异常（{name} x{count}）"));
+        }
+    }
+    Ok(items)
+}
+
+fn validate_inventory(fields: &[(String, NbtValue)], slots: i32, key: &str) -> EntityVerdict {
+    match inventory(fields, slots, key) {
+        Ok(_) => EntityVerdict::Allow,
+        Err(reason) => EntityVerdict::Unsupported(reason),
+    }
+}
+
 pub fn validate_bedrock_entity(fields: &[(String, NbtValue)]) -> EntityVerdict {
     let id = get_str(fields, "id").unwrap_or("");
     if id.is_empty() {
@@ -362,31 +421,11 @@ pub fn validate_bedrock_entity(fields: &[(String, NbtValue)]) -> EntityVerdict {
         return EntityVerdict::SafetyBlocked(msg);
     }
     match id {
-        "Chest" | "TrappedChest" | "Barrel" | "ShulkerBox" | "Hopper" | "Dispenser" | "Dropper" => {
-            if let Some(NbtValue::List { items, .. }) = find_field(fields, "Items") {
-                for item in items {
-                    let NbtValue::Compound(item_fields) = item else {
-                        return EntityVerdict::Unsupported(String::from("容器物品条目格式无效"));
-                    };
-                    let Some(slot) = get_int(item_fields, "Slot") else {
-                        return EntityVerdict::Unsupported(String::from("容器物品缺少 Slot 字段"));
-                    };
-                    let Some(name) = get_str(item_fields, "Name") else {
-                        return EntityVerdict::Unsupported(format!(
-                            "槽位 {slot} 物品缺少 Name 字段"
-                        ));
-                    };
-                    let count = get_int(item_fields, "Count").unwrap_or(0);
-                    if name.is_empty() || !(0..=127).contains(&slot) || !(1..=127).contains(&count)
-                    {
-                        return EntityVerdict::Unsupported(format!(
-                            "槽位 {slot} 物品数据异常（{name} x{count}）"
-                        ));
-                    }
-                }
-            }
-            EntityVerdict::Allow
+        "Chest" | "TrappedChest" | "Barrel" | "ShulkerBox" => {
+            validate_inventory(fields, 27, "Name")
         }
+        "Hopper" => validate_inventory(fields, 5, "Name"),
+        "Dispenser" | "Dropper" => validate_inventory(fields, 9, "Name"),
         "Furnace" | "BlastFurnace" | "Smoker" => {
             let busy = ["BurnTime", "CookTime", "BurnDuration"]
                 .iter()
@@ -434,34 +473,9 @@ pub fn validate_java_entity(shell_id: &str, root: &NbtRoot) -> EntityVerdict {
         "minecraft:chest"
         | "minecraft:trapped_chest"
         | "minecraft:barrel"
-        | "minecraft:shulker_box"
-        | "minecraft:hopper"
-        | "minecraft:dispenser"
-        | "minecraft:dropper" => {
-            if let Some(NbtValue::List { items, .. }) = find_field(data, "Items") {
-                for item in items {
-                    let NbtValue::Compound(item_fields) = item else {
-                        return EntityVerdict::Unsupported(String::from("容器物品条目格式无效"));
-                    };
-                    let Some(slot) = get_int(item_fields, "Slot") else {
-                        return EntityVerdict::Unsupported(String::from("容器物品缺少 Slot 字段"));
-                    };
-                    let Some(item_id) = get_str(item_fields, "id") else {
-                        return EntityVerdict::Unsupported(format!("槽位 {slot} 物品缺少 id 字段"));
-                    };
-                    let count = get_int(item_fields, "Count").unwrap_or(0);
-                    if item_id.is_empty()
-                        || !(0..=127).contains(&slot)
-                        || !(1..=127).contains(&count)
-                    {
-                        return EntityVerdict::Unsupported(format!(
-                            "槽位 {slot} 物品数据异常（{item_id} x{count}）"
-                        ));
-                    }
-                }
-            }
-            EntityVerdict::Allow
-        }
+        | "minecraft:shulker_box" => validate_inventory(data, 27, "id"),
+        "minecraft:hopper" => validate_inventory(data, 5, "id"),
+        "minecraft:dispenser" | "minecraft:dropper" => validate_inventory(data, 9, "id"),
         "minecraft:furnace" | "minecraft:blast_furnace" | "minecraft:smoker" => {
             let busy = ["BurnTime", "CookTime", "CookTimeTotal"]
                 .iter()
@@ -718,6 +732,19 @@ pub fn rewrite_java_entity_pos(root: &mut NbtRoot, target: [i32; 3]) {
         "Pos",
         NbtValue::IntArray(target.to_vec()),
     );
+}
+
+pub(super) fn relative_partner(
+    world: [i32; 3],
+    origin: [i32; 3],
+) -> Result<[i32; 3], &'static str> {
+    let mut local = [0; 3];
+    for i in 0..3 {
+        local[i] = world[i]
+            .checked_sub(origin[i])
+            .ok_or("双箱配对坐标超出整数范围")?;
+    }
+    Ok(local)
 }
 
 pub fn bedrock_is_double_chest(fields: &[(String, NbtValue)]) -> Option<[i32; 3]> {
@@ -1060,77 +1087,75 @@ fn convert_chest_java_to_bedrock(
     target_world: [i32; 3],
 ) -> Result<Vec<(String, NbtValue)>, String> {
     let mut out_items = Vec::new();
-    if let Some(NbtValue::List { items, .. }) = find_field(data, "Items") {
-        for item in items {
-            let NbtValue::Compound(f) = item else {
-                return Err(String::from("箱子物品条目非复合标签"));
-            };
-            let slot = get_int(f, "Slot").ok_or("箱子物品缺少 Slot")?;
-            if !(0..=26).contains(&slot) {
-                return Err(format!("箱子槽位 {slot} 超出单箱 0..=26 范围"));
-            }
-            let item_id = get_str(f, "id").ok_or("箱子物品缺少 id")?;
-            let count = get_int(f, "Count").ok_or("箱子物品缺少 Count")?;
-            if !(1..=64).contains(&count) {
-                return Err(format!("槽位 {slot} ({item_id}) 数量 {count} 超出 1..=64"));
-            }
-            let Some(b_name) = map_java_item_to_bedrock(item_id) else {
-                return Err(format!(
-                    "槽位 {slot} 的物品 {item_id} 不在首批跨版映射白名单内，整箱已拒绝"
-                ));
-            };
-            let mut b_tag = None;
-            for (k, v) in f {
-                match k.as_str() {
-                    "Slot" | "id" | "Count" => {}
-                    "tag" => {
-                        let NbtValue::Compound(tag_fields) = v else {
-                            return Err(format!("槽位 {slot} 物品 tag 格式无效"));
-                        };
-                        let mut display_name = None;
-                        for (tk, tv) in tag_fields {
-                            if tk == "display"
-                                && let NbtValue::Compound(df) = tv
-                                && df.len() == 1
-                                && let Some(name_s) = get_str(df, "Name")
-                            {
-                                let plain = check_pure_java_sign_line(name_s)
-                                    .map_err(|_| format!("槽位 {slot} 物品自定义名含不支持样式"))?;
-                                display_name = Some(plain);
-                            } else {
-                                return Err(format!(
-                                    "槽位 {slot} ({item_id}) 含附魔/耐久/嵌套或未支持标签 {tk}，整箱已拒绝"
-                                ));
-                            }
-                        }
-                        if let Some(plain) = display_name {
-                            b_tag = Some(NbtValue::Compound(vec![(
-                                String::from("display"),
-                                NbtValue::Compound(vec![(
-                                    String::from("Name"),
-                                    NbtValue::String(plain),
-                                )]),
-                            )]));
+    for item in inventory(data, 27, "id")? {
+        let NbtValue::Compound(f) = item else {
+            return Err(String::from("箱子物品条目非复合标签"));
+        };
+        let slot = get_int(f, "Slot").ok_or("箱子物品缺少 Slot")?;
+        if !(0..=26).contains(&slot) {
+            return Err(format!("箱子槽位 {slot} 超出单箱 0..=26 范围"));
+        }
+        let item_id = get_str(f, "id").ok_or("箱子物品缺少 id")?;
+        let count = get_int(f, "Count").ok_or("箱子物品缺少 Count")?;
+        if !(1..=64).contains(&count) {
+            return Err(format!("槽位 {slot} ({item_id}) 数量 {count} 超出 1..=64"));
+        }
+        let Some(b_name) = map_java_item_to_bedrock(item_id) else {
+            return Err(format!(
+                "槽位 {slot} 的物品 {item_id} 不在首批跨版映射白名单内，整箱已拒绝"
+            ));
+        };
+        let mut b_tag = None;
+        for (k, v) in f {
+            match k.as_str() {
+                "Slot" | "id" | "Count" => {}
+                "tag" => {
+                    let NbtValue::Compound(tag_fields) = v else {
+                        return Err(format!("槽位 {slot} 物品 tag 格式无效"));
+                    };
+                    let mut display_name = None;
+                    for (tk, tv) in tag_fields {
+                        if tk == "display"
+                            && let NbtValue::Compound(df) = tv
+                            && df.len() == 1
+                            && let Some(name_s) = get_str(df, "Name")
+                        {
+                            let plain = check_pure_java_sign_line(name_s)
+                                .map_err(|_| format!("槽位 {slot} 物品自定义名含不支持样式"))?;
+                            display_name = Some(plain);
+                        } else {
+                            return Err(format!(
+                                "槽位 {slot} ({item_id}) 含附魔/耐久/嵌套或未支持标签 {tk}，整箱已拒绝"
+                            ));
                         }
                     }
-                    other => {
-                        return Err(format!(
-                            "槽位 {slot} ({item_id}) 含未支持的物品字段 {other}，整箱已拒绝"
-                        ));
+                    if let Some(plain) = display_name {
+                        b_tag = Some(NbtValue::Compound(vec![(
+                            String::from("display"),
+                            NbtValue::Compound(vec![(
+                                String::from("Name"),
+                                NbtValue::String(plain),
+                            )]),
+                        )]));
                     }
                 }
+                other => {
+                    return Err(format!(
+                        "槽位 {slot} ({item_id}) 含未支持的物品字段 {other}，整箱已拒绝"
+                    ));
+                }
             }
-            let mut entry = vec![
-                (String::from("Slot"), NbtValue::Byte(slot as i8)),
-                (String::from("Name"), NbtValue::String(b_name.to_owned())),
-                (String::from("Count"), NbtValue::Byte(count as i8)),
-                (String::from("Damage"), NbtValue::Short(0)),
-            ];
-            if let Some(t) = b_tag {
-                entry.push((String::from("tag"), t));
-            }
-            out_items.push(NbtValue::Compound(entry));
         }
+        let mut entry = vec![
+            (String::from("Slot"), NbtValue::Byte(slot as i8)),
+            (String::from("Name"), NbtValue::String(b_name.to_owned())),
+            (String::from("Count"), NbtValue::Byte(count as i8)),
+            (String::from("Damage"), NbtValue::Short(0)),
+        ];
+        if let Some(t) = b_tag {
+            entry.push((String::from("tag"), t));
+        }
+        out_items.push(NbtValue::Compound(entry));
     }
     let mut result = vec![
         (String::from("id"), NbtValue::String(String::from("Chest"))),
@@ -1161,80 +1186,83 @@ fn convert_chest_bedrock_to_java(
     target_local: [i32; 3],
 ) -> Result<NbtRoot, String> {
     let mut out_items = Vec::new();
-    if let Some(NbtValue::List { items, .. }) = find_field(fields, "Items") {
-        for item in items {
-            let NbtValue::Compound(f) = item else {
-                return Err(String::from("基岩箱子物品条目非复合标签"));
-            };
-            let slot = get_int(f, "Slot").ok_or("基岩箱子物品缺少 Slot")?;
-            if !(0..=26).contains(&slot) {
-                return Err(format!("基岩箱子槽位 {slot} 超出单箱 0..=26 范围"));
+    for item in inventory(fields, 27, "Name")? {
+        let NbtValue::Compound(f) = item else {
+            return Err(String::from("基岩箱子物品条目非复合标签"));
+        };
+        let slot = get_int(f, "Slot").ok_or("基岩箱子物品缺少 Slot")?;
+        if !(0..=26).contains(&slot) {
+            return Err(format!("基岩箱子槽位 {slot} 超出单箱 0..=26 范围"));
+        }
+        let b_name = get_str(f, "Name").ok_or("基岩箱子物品缺少 Name")?;
+        let count = get_int(f, "Count").ok_or("基岩箱子物品缺少 Count")?;
+        if !(1..=64).contains(&count) {
+            return Err(format!("槽位 {slot} ({b_name}) 数量 {count} 超出 1..=64"));
+        }
+        let damage = match find_field(f, "Damage") {
+            None => 0,
+            Some(_) => {
+                get_int(f, "Damage").ok_or_else(|| format!("槽位 {slot} 的 Damage 类型无效"))?
             }
-            let b_name = get_str(f, "Name").ok_or("基岩箱子物品缺少 Name")?;
-            let count = get_int(f, "Count").ok_or("基岩箱子物品缺少 Count")?;
-            if !(1..=64).contains(&count) {
-                return Err(format!("槽位 {slot} ({b_name}) 数量 {count} 超出 1..=64"));
-            }
-            let damage = get_int(f, "Damage").unwrap_or(0);
-            if damage != 0 {
-                return Err(format!(
-                    "槽位 {slot} ({b_name}) 含非零 Damage={damage}，首批跨版整箱拒绝"
-                ));
-            }
-            let Some(j_id) = map_bedrock_item_to_java(b_name) else {
-                return Err(format!(
-                    "槽位 {slot} 的物品 {b_name} 不在首批跨版映射白名单内，整箱已拒绝"
-                ));
-            };
-            let mut j_tag = None;
-            for (k, v) in f {
-                match k.as_str() {
-                    "Slot" | "Name" | "Count" | "Damage" | "WasPickedUp" | "Block" => {}
-                    "tag" => {
-                        let NbtValue::Compound(tag_fields) = v else {
-                            return Err(format!("槽位 {slot} 物品 tag 格式无效"));
-                        };
-                        let mut display_name = None;
-                        for (tk, tv) in tag_fields {
-                            if tk == "display"
-                                && let NbtValue::Compound(df) = tv
-                                && df.len() == 1
-                                && let Some(name_s) = get_str(df, "Name")
-                            {
-                                display_name = Some(java_plain_json(name_s));
-                            } else {
-                                return Err(format!(
-                                    "槽位 {slot} ({b_name}) 含附魔/嵌套或未支持标签 {tk}，整箱已拒绝"
-                                ));
-                            }
-                        }
-                        if let Some(json_name) = display_name {
-                            j_tag = Some(NbtValue::Compound(vec![(
-                                String::from("display"),
-                                NbtValue::Compound(vec![(
-                                    String::from("Name"),
-                                    NbtValue::String(json_name),
-                                )]),
-                            )]));
+        };
+        if damage != 0 {
+            return Err(format!(
+                "槽位 {slot} ({b_name}) 含非零 Damage={damage}，首批跨版整箱拒绝"
+            ));
+        }
+        let Some(j_id) = map_bedrock_item_to_java(b_name) else {
+            return Err(format!(
+                "槽位 {slot} 的物品 {b_name} 不在首批跨版映射白名单内，整箱已拒绝"
+            ));
+        };
+        let mut j_tag = None;
+        for (k, v) in f {
+            match k.as_str() {
+                "Slot" | "Name" | "Count" | "Damage" | "WasPickedUp" | "Block" => {}
+                "tag" => {
+                    let NbtValue::Compound(tag_fields) = v else {
+                        return Err(format!("槽位 {slot} 物品 tag 格式无效"));
+                    };
+                    let mut display_name = None;
+                    for (tk, tv) in tag_fields {
+                        if tk == "display"
+                            && let NbtValue::Compound(df) = tv
+                            && df.len() == 1
+                            && let Some(name_s) = get_str(df, "Name")
+                        {
+                            display_name = Some(java_plain_json(name_s));
+                        } else {
+                            return Err(format!(
+                                "槽位 {slot} ({b_name}) 含附魔/嵌套或未支持标签 {tk}，整箱已拒绝"
+                            ));
                         }
                     }
-                    other => {
-                        return Err(format!(
-                            "槽位 {slot} ({b_name}) 含未支持字段 {other}，整箱已拒绝"
-                        ));
+                    if let Some(json_name) = display_name {
+                        j_tag = Some(NbtValue::Compound(vec![(
+                            String::from("display"),
+                            NbtValue::Compound(vec![(
+                                String::from("Name"),
+                                NbtValue::String(json_name),
+                            )]),
+                        )]));
                     }
                 }
+                other => {
+                    return Err(format!(
+                        "槽位 {slot} ({b_name}) 含未支持字段 {other}，整箱已拒绝"
+                    ));
+                }
             }
-            let mut entry = vec![
-                (String::from("Slot"), NbtValue::Byte(slot as i8)),
-                (String::from("id"), NbtValue::String(j_id.to_owned())),
-                (String::from("Count"), NbtValue::Byte(count as i8)),
-            ];
-            if let Some(t) = j_tag {
-                entry.push((String::from("tag"), t));
-            }
-            out_items.push(NbtValue::Compound(entry));
         }
+        let mut entry = vec![
+            (String::from("Slot"), NbtValue::Byte(slot as i8)),
+            (String::from("id"), NbtValue::String(j_id.to_owned())),
+            (String::from("Count"), NbtValue::Byte(count as i8)),
+        ];
+        if let Some(t) = j_tag {
+            entry.push((String::from("tag"), t));
+        }
+        out_items.push(NbtValue::Compound(entry));
     }
     let mut data = Vec::new();
     if let Some(custom) = get_str(fields, "CustomName") {
@@ -1297,5 +1325,74 @@ pub fn convert_bedrock_to_java(
         "Sign" | "HangingSign" => convert_sign_bedrock_to_java(id, fields, target_local),
         "Chest" => convert_chest_bedrock_to_java(fields, target_local),
         other => Err(format!("首批跨版暂不支持基岩实体类型 {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_inventories_never_become_empty_or_duplicate_items() {
+        for key in ["id", "Name"] {
+            let stack = NbtValue::Compound(vec![
+                ("Slot".into(), NbtValue::Byte(4)),
+                (key.into(), NbtValue::String("minecraft:diamond".into())),
+                ("Count".into(), NbtValue::Byte(6)),
+            ]);
+            for value in [
+                NbtValue::Int(1),
+                NbtValue::List {
+                    elem_type: 10,
+                    items: vec![stack.clone(), stack.clone()],
+                },
+            ] {
+                let fields = vec![("Items".into(), value)];
+                if key == "id" {
+                    assert!(convert_chest_java_to_bedrock(&fields, [0; 3]).is_err());
+                } else {
+                    assert!(convert_chest_bedrock_to_java(&fields, [0; 3]).is_err());
+                }
+                assert!(matches!(
+                    validate_inventory(&fields, 27, key),
+                    EntityVerdict::Unsupported(_)
+                ));
+            }
+            let fields = vec![(
+                "Items".into(),
+                NbtValue::List {
+                    elem_type: 10,
+                    items: vec![stack],
+                },
+            )];
+            assert_eq!(validate_inventory(&fields, 5, key), EntityVerdict::Allow);
+            assert!(matches!(
+                validate_inventory(&fields, 3, key),
+                EntityVerdict::Unsupported(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn interactive_text_is_blocked_in_json_and_nbt() {
+        for key in ["clickEvent", "click_event"] {
+            let click = NbtValue::Compound(vec![(
+                "action".into(),
+                NbtValue::String("run_command".into()),
+            )]);
+            for text in [
+                NbtValue::String(serde_json::json!({(key):{"action":"run_command"}}).to_string()),
+                NbtValue::Compound(vec![(key.into(), click)]),
+            ] {
+                let fields = vec![
+                    ("id".into(), NbtValue::String("Sign".into())),
+                    ("FrontText".into(), text),
+                ];
+                assert!(matches!(
+                    validate_bedrock_entity(&fields),
+                    EntityVerdict::SafetyBlocked(_)
+                ));
+            }
+        }
     }
 }

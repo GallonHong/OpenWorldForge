@@ -795,13 +795,13 @@ test('block entity migration preserves chest items and sign text and blocks unsa
   const end = Buffer.from([0]);
   const list = (kind: number, ...items: Buffer[]) =>
     Buffer.concat([Buffer.from([kind]), leInt(items.length), ...items]);
-  const makeBedrock = (paletteItems: Buffer[], posData: Buffer[]) =>
+  const makeBedrock = (paletteItems: Buffer[], posData: Buffer[], origin = [0, 0, 0]) =>
     tag(
       10,
       '',
       tag(3, 'format_version', leInt(1)),
       tag(9, 'size', list(3, leInt(paletteItems.length), leInt(1), leInt(1))),
-      tag(9, 'structure_world_origin', list(3, leInt(0), leInt(0), leInt(0))),
+      tag(9, 'structure_world_origin', list(3, ...origin.map(leInt))),
       tag(
         10,
         'structure',
@@ -906,7 +906,11 @@ test('block entity migration preserves chest items and sign text and blocks unsa
       ),
     ],
   );
-  const targetBytes = makeBedrock([palEntry('minecraft:air'), palEntry('minecraft:air')], []);
+  const targetBytes = makeBedrock(
+    [palEntry('minecraft:air'), palEntry('minecraft:air')],
+    [],
+    [-17, 7, -3],
+  );
   const input = (name: string, buffer: Buffer) => ({
     name,
     buffer,
@@ -920,6 +924,9 @@ test('block entity migration preserves chest items and sign text and blocks unsa
     const saved = async (label: string) => {
       await btn(label).click();
       const file = await page.locator('.saved-path').innerText();
+      expect(file).toMatch(
+        /OpenWorldForge[\\/](Projects|Exports)[\\/](world|structure)-\d+\.(owfedit|mcstructure)$/,
+      );
       await btn('关闭').click();
       return { file, data: await readFile(file) };
     };
@@ -927,7 +934,12 @@ test('block entity migration preserves chest items and sign text and blocks unsa
     await expect(btn('导出结构')).toBeEnabled();
     await asset.setInputFiles(input('ent.mcstructure', assetBytes));
     await btn('预览放置').click();
-    await expect(panel.getByLabel('方块实体迁移详情')).toContainText('实体可迁移 2');
+    const details = panel.getByLabel('方块实体迁移详情');
+    await expect(details).toContainText('实体可迁移 2');
+    await details.locator('summary').click();
+    await expect(details).toContainText('目标 -17,7,-3');
+    await expect(details).toContainText('#1 minecraft:diamond×6');
+    await expect(details).toContainText('桌面告示 / "引号" 🧱');
     await btn('应用修改').click();
     await btn('移除素材 ent.mcstructure').click();
     await btn('撤销').click();
@@ -937,8 +949,27 @@ test('block entity migration preserves chest items and sign text and blocks unsa
     await world.setInputFiles(project.file);
     await expect(page.getByText('工作副本 · r3')).toBeVisible();
     const exported = await saved('导出结构');
-    expect(exported.data.includes(Buffer.from('桌面箱'))).toBe(true);
-    expect(exported.data.includes(Buffer.from('桌面告示'))).toBe(true);
+    expect(exported.data.includes(tag(8, 'CustomName', leStr('桌面箱')))).toBe(true);
+    expect(exported.data.includes(tag(8, 'Text', leStr('桌面告示\n"引号" 🧱')))).toBe(true);
+    for (const x of [-17, -16]) expect(exported.data.includes(tag(3, 'x', leInt(x)))).toBe(true);
+    // Parse the exported file as a new asset. The saved source's strings alone
+    // cannot prove that the migrated inventory and sign stayed on the right cells.
+    await btn('返回小屋').click();
+    await world.setInputFiles(input('fresh.mcstructure', targetBytes));
+    await expect(btn('导出结构')).toBeEnabled();
+    await asset.setInputFiles(exported.file);
+    await btn('预览放置').click();
+    await details.locator('summary').click();
+    const rows = details.getByRole('listitem');
+    await expect(rows).toHaveCount(2);
+    const chest = rows.filter({ hasText: '桌面箱' });
+    await expect(chest).toContainText('目标 -17,7,-3');
+    await expect(chest).toContainText('#1 minecraft:diamond×6');
+    const sign = rows.filter({ hasText: '桌面告示' });
+    await expect(sign).toContainText('目标 -16,7,-3');
+    await expect(sign).toContainText('桌面告示 / "引号" 🧱');
+    await btn('取消预览').click();
+    await expect(btn('预览放置')).toBeEnabled();
 
     // CommandBlock is hard-blocked even when allow_partial is checked.
     await asset.setInputFiles(input('cmd.mcstructure', cmdBytes));

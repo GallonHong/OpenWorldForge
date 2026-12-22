@@ -725,9 +725,10 @@ impl Editor {
                 "java",
             ) => {
                 let same_format = record.meta.format == self.base.source;
-                let compat_ver = same_format
-                    || (*data_version == self.data_version)
-                    || (*data_version == 0 || self.data_version == 0);
+                // An absent version in either Java format is not evidence
+                // that the other format's entity schema is compatible.
+                let compat_ver =
+                    same_format || (*data_version > 0 && *data_version == self.data_version);
                 // Pre-check double-chest pairs inside the asset.
                 let mut entry_map: BTreeMap<[i32; 3], &BlockState> = BTreeMap::new();
                 for (off, st) in entries {
@@ -777,7 +778,7 @@ impl Editor {
                             record_issue(
                                 &mut stats.issues,
                                 format!(
-                                    "跨 Java 格式 DataVersion 不一致（源 {data_version} vs 目标 {}），拒绝迁移方块实体",
+                                    "跨 Java 格式 DataVersion 缺失或不一致（源 {data_version} vs 目标 {}），拒绝迁移方块实体",
                                     self.data_version
                                 ),
                                 state.id().to_owned(),
@@ -1123,7 +1124,6 @@ impl Editor {
             // Bedrock -> Bedrock (pass through exact typed record + entity migration + double chest pairing + still water)
             (AssetData::Bedrock(cells), "bedrock") => {
                 // Pre-index double chest pairs by local coordinate.
-                let mut be_local_map: BTreeMap<[i32; 3], &[BedrockAssetCell]> = BTreeMap::new();
                 let mut be_pair_map: BTreeMap<[i32; 3], [i32; 3]> = BTreeMap::new();
                 let mut be_broken_pairs: BTreeMap<[i32; 3], String> = BTreeMap::new();
                 let src_origin = record.meta.source_offset;
@@ -1132,14 +1132,9 @@ impl Editor {
                         && let Ok(fields) = payload.decode_bedrock()
                         && let Some(partner_world) = entity::bedrock_is_double_chest(&fields)
                     {
-                        let partner_local = [
-                            partner_world[0] - src_origin[0],
-                            partner_world[1] - src_origin[1],
-                            partner_world[2] - src_origin[2],
-                        ];
+                        let partner_local = entity::relative_partner(partner_world, src_origin)?;
                         be_pair_map.insert(cell.offset, partner_local);
                     }
-                    be_local_map.entry(cell.offset).or_default();
                 }
                 for (&local, &partner_local) in &be_pair_map {
                     if be_pair_map.get(&partner_local) != Some(&local) {
@@ -1434,8 +1429,8 @@ impl Editor {
                                         ],
                                     )
                                     .ok()?;
-                                    let back =
-                                        bridge::java_to_bedrock(&cand, cell.entry.version()).ok()?;
+                                    let back = bridge::java_to_bedrock(&cand, cell.entry.version())
+                                        .ok()?;
                                     (back.entry.name() == cell.entry.name()
                                         && back.waterlogged == src_wet)
                                         .then_some(cand)
@@ -2266,6 +2261,62 @@ mod tests {
     }
 
     #[test]
+    fn java_entity_exchange_requires_known_matching_versions_across_formats() {
+        for (src, dst, allowed) in [
+            (3465, 3465, true),
+            (0, 3465, false),
+            (3465, 0, false),
+            (0, 0, false),
+            (3465, 3700, false),
+        ] {
+            let target = make_java_ows_with_entities(
+                "schem",
+                dst,
+                [1; 3],
+                [0; 3],
+                json!([{"id":"minecraft:air"},{"id":"minecraft:stone"}]),
+                &[1],
+                vec![],
+            );
+            let (mut e, _) = Editor::open(target, i32::MIN, i32::MAX).unwrap();
+            let chest = NbtRoot {
+                name: String::new(),
+                entries: vec![
+                    ("Id".into(), NbtValue::String("minecraft:chest".into())),
+                    ("Pos".into(), NbtValue::IntArray(vec![0; 3])),
+                    ("Data".into(), NbtValue::Compound(vec![])),
+                ],
+            };
+            let bytes = make_java_ows_with_entities(
+                "nbt",
+                src,
+                [1; 3],
+                [0; 3],
+                json!([{"id":"minecraft:air"},{"id":"minecraft:chest","properties":{"type":"single","facing":"north"}}]),
+                &[1],
+                vec![(0, chest)],
+            );
+            let m = e.import_asset(e.token, "single.nbt".into(), bytes).unwrap();
+            let result = e.run(
+                e.token,
+                Action::Tool {
+                    tool: Tool::Place {
+                        asset_id: m.id,
+                        asset_version: m.version,
+                        target: [0; 3],
+                        anchor: [0; 3],
+                        orientation: Default::default(),
+                        empty: false,
+                        allow_partial: false,
+                    },
+                },
+            );
+            assert_eq!(result.is_ok(), allowed, "source={src}, target={dst}");
+            assert_eq!(e.pending.is_some(), allowed);
+        }
+    }
+
+    #[test]
     fn double_chest_pairing_rotations_mirrors_and_broken_pair_rejection() {
         let ver = bridge::default_bedrock_version();
         let air = BedrockPaletteEntry::new("minecraft:air", vec![], ver).unwrap();
@@ -2302,8 +2353,18 @@ mod tests {
                 (String::from("1"), make_half(1, 0, 0)),
             ],
         );
-        let target_bytes =
-            build_bedrock_with_entities([6, 1, 6], [0, 0, 0], vec![air.clone()], vec![0; 36], vec![]);
+        let mut blocks = vec![0; 36];
+        blocks[0] = 1;
+        let target_bytes = build_bedrock_with_entities(
+            [6, 1, 6],
+            [0, 0, 0],
+            vec![
+                air.clone(),
+                BedrockPaletteEntry::new("minecraft:glass", vec![], ver).unwrap(),
+            ],
+            blocks,
+            vec![],
+        );
         let (mut e, _) = Editor::open(target_bytes, i32::MIN, i32::MAX).unwrap();
         let meta = e
             .import_asset(e.token, String::from("pair.mcstructure"), pair_bytes)
@@ -2337,6 +2398,49 @@ mod tests {
         assert_eq!(entity::get_int(h1, "pairx"), Some(1));
         assert_eq!(entity::get_int(h0, "pairlead"), Some(1));
         assert_eq!(entity::get_int(h1, "pairlead"), Some(0));
+
+        // The clipboard origin is not zero. The new pair must point at itself.
+        let action = |v| serde_json::from_value::<Action>(v).unwrap();
+        e.run(
+            e.token,
+            action(json!({"action":"copy","source":{"min":[1,0,2],"max":[2,0,2]}})),
+        )
+        .unwrap();
+        let paste = |target: [i32; 3]| {
+            action(
+                json!({"action":"tool","tool":{"mode":"paste","target":target,"orientation":{},"empty":true}}),
+            )
+        };
+        e.run(e.token, paste([3, 0, 3])).unwrap();
+        e.run(e.token, Action::Commit).unwrap();
+        for (x, partner) in [(3, 4), (4, 3)] {
+            let fields = e.live_entities[&[x, 0, 3]].decode_bedrock().unwrap();
+            assert_eq!(
+                entity::bedrock_is_double_chest(&fields),
+                Some([partner, 0, 3])
+            );
+        }
+        // Glass blocks one half, so neither clipboard nor asset may write a lone half.
+        assert!(e.run(e.token, paste([0, 0, 0])).is_err());
+        assert!(
+            e.run(
+                e.token,
+                Action::Tool {
+                    tool: Tool::Place {
+                        asset_id: meta.id,
+                        asset_version: meta.version,
+                        target: [0; 3],
+                        anchor: [0; 3],
+                        orientation: Default::default(),
+                        empty: true,
+                        allow_partial: true
+                    }
+                }
+            )
+            .is_err()
+        );
+        assert!(e.pending.is_none());
+        assert!(!e.live_entities.contains_key(&[1, 0, 0]));
 
         // 4x90° rotation identity check on Java double-chest partner math.
         let mut st = BlockState::with_properties(
@@ -2481,7 +2585,8 @@ mod tests {
 
         let ver = bridge::default_bedrock_version();
         let air = BedrockPaletteEntry::new("minecraft:air", vec![], ver).unwrap();
-        let target_b = build_bedrock_with_entities([4, 1, 1], [0, 0, 0], vec![air], vec![0; 4], vec![]);
+        let target_b =
+            build_bedrock_with_entities([4, 1, 1], [0, 0, 0], vec![air], vec![0; 4], vec![]);
         let (mut e, _) = Editor::open(target_b, i32::MIN, i32::MAX).unwrap();
         let meta = e
             .import_asset(e.token, String::from("bridge.schem"), j_ows)
@@ -2543,7 +2648,10 @@ mod tests {
         let back_stats = back_prev.edit.unwrap().placement.unwrap();
         assert_eq!(back_stats.entity_migrated, 2);
         assert_eq!(back_stats.entity_previews[0].summary.sign_lines[0], "你好");
-        assert_eq!(back_stats.entity_previews[1].summary.items[0].id, "minecraft:diamond");
+        assert_eq!(
+            back_stats.entity_previews[1].summary.items[0].id,
+            "minecraft:diamond"
+        );
         assert_eq!(back_stats.entity_previews[1].summary.items[0].count, 5);
 
         // Whole-chest reject when one slot has an enchanted/unmapped item (never places empty chest!).
