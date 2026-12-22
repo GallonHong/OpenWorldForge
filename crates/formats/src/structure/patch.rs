@@ -182,8 +182,10 @@ impl BedrockStructure {
         if !plan.added_palette.is_empty()
             && let Some((_, palette_tag)) = new_structure.iter_mut().find(|(k, _)| k == "palette")
             && let Some(default_tag) = palette_tag.field_mut("default")
-            && let Some(NbtValue::List { items, .. }) = default_tag.field_mut("block_palette")
+            && let Some(NbtValue::List { elem_type, items }) =
+                default_tag.field_mut("block_palette")
         {
+            *elem_type = 10;
             for entry in plan.added_palette {
                 items.push(NbtValue::Compound(entry.raw_fields().to_vec()));
             }
@@ -259,10 +261,10 @@ impl BedrockStructure {
                     options.max_palette_len,
                 )? as i32,
                 CellTarget::ExistingPaletteIndex(pidx) => {
-                    if *pidx >= self.palette.len() + added_palette.len() {
+                    if *pidx >= self.palette.len() {
                         return Err(StructureError::InvalidPaletteIndex {
                             index: *pidx as i32,
-                            palette_len: self.palette.len() + added_palette.len(),
+                            palette_len: self.palette.len(),
                             at: Some(entry.at),
                         });
                     }
@@ -377,36 +379,43 @@ impl BedrockStructure {
         let mut entity_indices = BTreeSet::new();
         let mut unknown_reason = None;
 
-        if let Some(NbtValue::Compound(default_fields)) = self
-            .structure_field("palette")
-            .and_then(|p| p.field("default"))
-        {
-            for (k, v) in default_fields {
-                if k == "block_palette" {
+        if let Some(NbtValue::Compound(palette_entries)) = self.structure_field("palette") {
+            for (pal_key, pal_val) in palette_entries {
+                if pal_key != "default" {
+                    unknown_reason = Some(format!(
+                        "unrecognized palette '{pal_key}' in structure.palette"
+                    ));
                     continue;
                 }
-                if k == "block_position_data" {
-                    if let NbtValue::Compound(entries) = v {
-                        for (pos_key, _) in entries {
-                            match pos_key.parse::<usize>() {
-                                Ok(idx) if idx < self.view.volume => {
-                                    entity_indices.insert(idx);
-                                }
-                                _ => {
-                                    unknown_reason = Some(format!(
-                                        "non-numeric or out-of-range block_position_data key '{pos_key}'"
-                                    ));
-                                }
-                            }
+                if let NbtValue::Compound(default_fields) = pal_val {
+                    for (k, v) in default_fields {
+                        if k == "block_palette" {
+                            continue;
                         }
-                    } else {
-                        unknown_reason =
-                            Some(String::from("block_position_data is not a Compound tag"));
+                        if k == "block_position_data" {
+                            if let NbtValue::Compound(entries) = v {
+                                for (pos_key, _) in entries {
+                                    match pos_key.parse::<usize>() {
+                                        Ok(idx) if idx < self.view.volume => {
+                                            entity_indices.insert(idx);
+                                        }
+                                        _ => {
+                                            unknown_reason = Some(format!(
+                                                "non-numeric or out-of-range block_position_data key '{pos_key}'"
+                                            ));
+                                        }
+                                    }
+                                }
+                            } else {
+                                unknown_reason =
+                                    Some(String::from("block_position_data is not a Compound tag"));
+                            }
+                        } else {
+                            unknown_reason = Some(format!(
+                                "unrecognized metadata field '{k}' in palette.default"
+                            ));
+                        }
                     }
-                } else {
-                    unknown_reason = Some(format!(
-                        "unrecognized metadata field '{k}' in palette.default"
-                    ));
                 }
             }
         }
