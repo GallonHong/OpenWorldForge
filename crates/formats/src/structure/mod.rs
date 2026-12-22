@@ -5,8 +5,10 @@
 //! Java-to-Bedrock block ID mappings.
 
 pub mod error;
+pub mod nbt;
 
 pub use error::{StructureError, StructureLimits, StructureWarning, StructureWrapper};
+pub use nbt::{NbtRoot, NbtValue, read_le_root, write_le_root};
 
 /// Format version currently supported by this codec.
 pub const SUPPORTED_FORMAT_VERSION: i32 = 1;
