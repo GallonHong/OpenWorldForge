@@ -2,7 +2,7 @@ import type { SchematicDocument } from '../index';
 import type { SceneBlock } from '../scene';
 import type { BlueprintExportOptions, BlueprintExportResult } from '../exchange-common';
 import { decodeJavaStructure, encodeJavaStructure } from './java-structure';
-import { decodeLitematica } from './litematica';
+import { decodeLitematica, encodeLitematica } from './litematica';
 
 export type ExtraFormat = 'litematic' | 'nbt';
 
@@ -30,7 +30,7 @@ export async function encodeExtra(
     case 'nbt':
       return encodeJavaStructure(document, blocks, options);
     case 'litematic':
-      throw new Error(`格式 ${format} 尚未接入。`);
+      return encodeLitematica(document, blocks, options);
     default:
       throw new Error(`不支持的附加蓝图格式：${String(format)}。`);
   }

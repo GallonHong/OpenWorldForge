@@ -2,7 +2,7 @@
 // Modified by OpenWorldForge: isolated local imports under ../, reused LitematicaRegion from ../scene,
 // removed java-catalog.ts dependency, added strict TS checks and Prettier formatting.
 // See THIRD_PARTY.md and apps/desktop/public/licenses/ for provenance and notices.
-import type { CompoundTag } from 'nbtify';
+import { Int32, type CompoundTag } from 'nbtify';
 import type { LitematicaRegion, SceneBlock } from '../scene';
 import {
   AIR,
@@ -10,17 +10,28 @@ import {
   blockPosition,
   checkExchangeSize,
   checkSignedVector,
+  compoundList,
+  crossFormatWarnings,
   customNamespaceWarning,
+  exportBlockEntity,
   importBlockEntity,
+  JAVA_1201_DATA_VERSION,
   MAX_EXCHANGE_CELLS,
   nbtCompound,
   nbtInt,
   nbtList,
   nbtVector,
   paletteState,
+  paletteTag,
   readJavaNbt,
   sceneBlock,
   sizeOf,
+  sizeVector,
+  validatedBlocks,
+  vectorTag,
+  writeJavaNbt,
+  type BlueprintExportOptions,
+  type BlueprintExportResult,
   type Vector,
 } from '../exchange-common';
 import type { SchematicDocument, SchematicSize } from '../index';
@@ -91,6 +102,21 @@ function* unpackStates(words: BigInt64Array, palette: string[], volume: number) 
     if (state === undefined) throw new Error('Litematica 格子引用了不存在的调色板编号。');
     yield state;
   }
+}
+
+function packStates(entries: ReadonlyMap<number, number>, paletteSize: number, volume: number) {
+  const bits = cellBits(paletteSize);
+  const words = new BigInt64Array(Math.ceil((bits * volume) / 64));
+  for (const [index, id] of entries) {
+    const bit = index * bits;
+    const word = Math.floor(bit / 64);
+    const offset = bit % 64;
+    words[word] = (words[word] ?? 0n) | (BigInt(id) << BigInt(offset));
+    if (offset + bits > 64) {
+      words[word + 1] = (words[word + 1] ?? 0n) | (BigInt(id) >> BigInt(64 - offset));
+    }
+  }
+  return words;
 }
 
 export async function decodeLitematica(bytes: Uint8Array): Promise<SchematicDocument> {
@@ -195,5 +221,148 @@ export async function decodeLitematica(bytes: Uint8Array): Promise<SchematicDocu
     blocks: values,
     warnings,
     regions: regions.map(({ region }) => region),
+  };
+}
+
+function existingRegions(document: SchematicDocument, blocks: readonly SceneBlock[]) {
+  const source = document.regions;
+  if (!source?.length || source.length > MAX_REGIONS) return undefined;
+  const geometries = source.map(regionGeometry);
+  const bounds = boundsOf(geometries);
+  if (
+    bounds.min.some((n, axis) => n !== document.offset[axis]) ||
+    sizeVector(bounds.size).some((n, axis) => n !== sizeVector(document.size)[axis])
+  ) {
+    return undefined;
+  }
+  const ownership = new Uint16Array(bounds.volume);
+  for (const [regionIndex, geometry] of geometries.entries()) {
+    const start = normalize(geometry.min, bounds.min);
+    for (let y = start[1]; y < start[1] + geometry.size.height; y++) {
+      for (let z = start[2]; z < start[2] + geometry.size.length; z++) {
+        const first = blockIndex([start[0], y, z], bounds.size);
+        const end = first + geometry.size.width;
+        for (let i = first; i < end; i++) {
+          if (ownership[i]) return undefined;
+          ownership[i] = regionIndex + 1;
+        }
+      }
+    }
+  }
+  const groups: SceneBlock[][] = source.map(() => []);
+  for (const block of blocks) {
+    const owner = ownership[blockIndex([block.x, block.y, block.z], bounds.size)];
+    if (!owner) return undefined;
+    groups[owner - 1]!.push(block);
+  }
+  return source.map((region, index) => ({
+    region,
+    geometry: geometries[index]!,
+    blocks: groups[index]!,
+  }));
+}
+
+export async function encodeLitematica(
+  document: SchematicDocument,
+  blocks: readonly SceneBlock[],
+  options: BlueprintExportOptions = {},
+): Promise<BlueprintExportResult> {
+  const states = validatedBlocks(document, blocks);
+  const targetVersion = options.litematicaVersion ?? 6;
+  if (!Number.isInteger(targetVersion) || targetVersion < 4 || targetVersion > 7) {
+    throw new Error(`Litematica 版本 v${String(targetVersion)} 超出支持范围（v4–v7）。`);
+  }
+  if (document.dataVersion > JAVA_1201_DATA_VERSION && options.litematicaVersion === undefined) {
+    throw new Error(
+      '此 Litematica 导出面向 Java 1.20.1，源版本更新且没有降级映射。请导出 Sponge v3。',
+    );
+  }
+
+  const title = (options.title?.trim() || document.title || 'Archivox').slice(0, 80);
+  const primary: LitematicaRegion = {
+    name: title,
+    position: document.offset,
+    size: sizeVector(document.size),
+  };
+  const originalRegions = existingRegions(document, blocks);
+  const regions = originalRegions ?? [
+    { region: primary, geometry: regionGeometry(primary), blocks },
+  ];
+  const warnings = crossFormatWarnings(document);
+  // Note: OpenWorldForge intentionally omits upstream java-catalog.ts / java-1.20.1.json;
+  // unknown dataVersion states are preserved verbatim with an explicit warning.
+  if (document.dataVersion < 0) {
+    warnings.push(
+      `源 Java 数据版本未知，未做原版方块表校验，按 Java 数据版本 ${JAVA_1201_DATA_VERSION} 原样写入方块状态。`,
+    );
+  } else if (document.dataVersion < JAVA_1201_DATA_VERSION) {
+    warnings.push('Litematica 保留源 Java 数据版本，目标游戏读取时会按该版本转换。');
+  }
+  if (!originalRegions && document.regions && document.regions.length > 1) {
+    warnings.push('导出为合并区域，因为源区域重叠、包围盒已变化或新增方块位于区域外。');
+  }
+
+  const regionTags = new Map<string, CompoundTag>();
+  let totalVolume = 0;
+  let totalBlocks = 0;
+  for (const { region, geometry, blocks: regionBlocks } of regions) {
+    const palette = new Map([[AIR, 0]]);
+    const entries = new Map<number, number>();
+    const tiles: CompoundTag[] = [];
+    const min = normalize(geometry.min, document.offset);
+    for (const block of regionBlocks) {
+      const position = normalize([block.x, block.y, block.z], min);
+      const { name } = states.get(block.state)!;
+      if (name === AIR) {
+        if (block.entity !== undefined) throw new Error('空气方块不能包含方块实体。');
+        continue;
+      }
+      let id = palette.get(block.state);
+      if (id === undefined) {
+        id = palette.size;
+        palette.set(block.state, id);
+      }
+      entries.set(blockIndex(position, geometry.size), id);
+      totalBlocks++;
+      if (block.entity !== undefined) {
+        tiles.push(await exportBlockEntity(block.entity, position));
+      }
+    }
+    const label = region.name && region.name !== '__proto__' ? region.name : 'Building';
+    if (regionTags.has(label)) throw new Error('Litematica 区域名称重复。');
+    regionTags.set(label, {
+      Position: vectorTag(region.position),
+      Size: vectorTag(region.size),
+      BlockStatePalette: compoundList([...palette.keys()].map(paletteTag)),
+      BlockStates: packStates(entries, palette.size, geometry.volume),
+      TileEntities: compoundList(tiles),
+      Entities: compoundList(),
+      PendingBlockTicks: compoundList(),
+      PendingFluidTicks: compoundList(),
+    });
+    totalVolume += geometry.volume;
+  }
+  customNamespaceWarning(blocks, warnings);
+  return {
+    bytes: await writeJavaNbt({
+      Version: new Int32(targetVersion),
+      ...(targetVersion >= 6 ? { SubVersion: new Int32(1) } : {}),
+      MinecraftDataVersion: new Int32(
+        document.dataVersion > 0 ? document.dataVersion : JAVA_1201_DATA_VERSION,
+      ),
+      Metadata: {
+        Name: title,
+        Author: 'Archivox',
+        Description: '',
+        EnclosingSize: vectorTag(sizeVector(document.size)),
+        RegionCount: new Int32(regions.length),
+        TotalVolume: new Int32(totalVolume),
+        TotalBlocks: new Int32(totalBlocks),
+        TimeCreated: 0n,
+        TimeModified: BigInt(Date.now()),
+      },
+      Regions: Object.fromEntries(regionTags),
+    }),
+    warnings,
   };
 }

@@ -1,6 +1,7 @@
 import { Int16, Int32, read, TAG, TAG_TYPE, write, type CompoundTag } from 'nbtify';
 import { describe, expect, it } from 'vitest';
-import { decodeExtra } from './index';
+import { createSchematic } from '../index';
+import { decodeExtra, encodeExtra } from './index';
 
 const listOf = <T>(type: number, values: T[]) => Object.assign(values, { [TAG_TYPE]: type });
 const compounds = (...values: CompoundTag[]) => listOf(TAG.COMPOUND, values);
@@ -194,5 +195,122 @@ describe('Litematica .litematic decode (M4)', () => {
       },
     });
     await expect(decodeExtra('litematic', airTile)).rejects.toThrow(/空气格/);
+  });
+});
+
+describe('Litematica .litematic encode and round-trip (M5)', () => {
+  it('round-trips non-overlapping signed regions, negative offsets, and typed tile entities', async () => {
+    const chestEntity = await write(
+      {
+        Id: 'minecraft:chest',
+        Pos: new Int32Array([0, 1, 3]),
+        Data: {
+          Note: new Int16(42),
+          LongId: 9007199254740993n,
+          Raw: new Int8Array([1, -128]),
+        },
+      },
+      { endian: 'big', rootName: '' },
+    );
+    const doc = {
+      ...createSchematic({ width: 8, height: 3, length: 5 }),
+      title: 'MultiSigned',
+      offset: [-4, 0, -1] as const,
+      regions: [
+        { name: 'Empty', position: [2, 0, -1] as const, size: [2, 1, 1] as const },
+        { name: 'South', position: [-2, 1, 3] as const, size: [-3, 2, -2] as const },
+      ],
+    };
+    const blocks = [
+      {
+        x: 0,
+        y: 1,
+        z: 3,
+        state: 'minecraft:chest[facing=east]',
+        entity: chestEntity,
+      },
+      {
+        x: 2,
+        y: 2,
+        z: 4,
+        state: 'minecraft:oak_stairs[facing=north,half=top,shape=straight,waterlogged=true]',
+      },
+    ];
+
+    const encoded = await encodeExtra('litematic', doc, blocks);
+    const decoded = await decodeExtra('litematic', encoded.bytes);
+    expect(decoded.title).toBe('MultiSigned');
+    expect(decoded.offset).toEqual([-4, 0, -1]);
+    expect(decoded.size).toEqual({ width: 8, height: 3, length: 5 });
+    expect(decoded.regions).toEqual(doc.regions);
+    expect(decoded.blocks).toEqual(blocks);
+    const { data } = await read(decoded.blocks[0]!.entity!, { endian: 'big', rootName: true });
+    const ent = data as CompoundTag;
+    expect([...(ent.Pos as Int32Array)]).toEqual([0, 1, 3]);
+    expect(((ent.Data as CompoundTag).Note as Int16).valueOf()).toBe(42);
+    expect((ent.Data as CompoundTag).LongId).toBe(9007199254740993n);
+    expect([...((ent.Data as CompoundTag).Raw as Int8Array)]).toEqual([1, -128]);
+  });
+
+  it('warns and merges overlapping regions, rejects duplicate names and invalid versions', async () => {
+    const overlapping = {
+      ...createSchematic({ width: 4, height: 1, length: 1 }),
+      regions: [
+        { name: 'A', position: [0, 0, 0] as const, size: [3, 1, 1] as const },
+        { name: 'B', position: [2, 0, 0] as const, size: [2, 1, 1] as const },
+      ],
+    };
+    const merged = await encodeExtra('litematic', overlapping, [
+      { x: 2, y: 0, z: 0, state: 'minecraft:stone' },
+    ]);
+    expect(merged.warnings.some((w) => w.includes('合并区域'))).toBe(true);
+    const decodedMerged = await decodeExtra('litematic', merged.bytes);
+    expect(decodedMerged.regions).toHaveLength(1);
+    expect(decodedMerged.blocks.map((b) => [b.x, b.state])).toEqual([[2, 'minecraft:stone']]);
+
+    // Duplicate region names rejected.
+    const dupNames = {
+      ...createSchematic({ width: 2, height: 1, length: 1 }),
+      regions: [
+        { name: 'Same', position: [0, 0, 0] as const, size: [1, 1, 1] as const },
+        { name: 'Same', position: [1, 0, 0] as const, size: [1, 1, 1] as const },
+      ],
+    };
+    await expect(encodeExtra('litematic', dupNames, [])).rejects.toThrow(/区域名称重复/);
+
+    // Unknown dataVersion warns and exports verbatim.
+    const unknownDv = { ...createSchematic({ width: 1, height: 1, length: 1 }, -1) };
+    const unk = await encodeExtra('litematic', unknownDv, [
+      { x: 0, y: 0, z: 0, state: 'minecraft:pale_oak_planks' },
+    ]);
+    expect(unk.warnings.some((w) => w.includes('未做原版方块表校验'))).toBe(true);
+    expect((await decodeExtra('litematic', unk.bytes)).dataVersion).toBe(3465);
+
+    // Newer dataVersion rejected without explicit litematicaVersion, accepted with explicit v7.
+    const newerDv = createSchematic({ width: 1, height: 1, length: 1 }, 4189);
+    await expect(
+      encodeExtra('litematic', newerDv, [{ x: 0, y: 0, z: 0, state: 'minecraft:stone' }]),
+    ).rejects.toThrow(/Sponge v3/);
+    const explicitV7 = await encodeExtra(
+      'litematic',
+      newerDv,
+      [{ x: 0, y: 0, z: 0, state: 'minecraft:stone' }],
+      { litematicaVersion: 7 },
+    );
+    expect((await decodeExtra('litematic', explicitV7.bytes)).dataVersion).toBe(4189);
+
+    // Invalid litematicaVersion rejected.
+    await expect(
+      encodeExtra('litematic', createSchematic({ width: 1, height: 1, length: 1 }), [], {
+        litematicaVersion: 8,
+      }),
+    ).rejects.toThrow(/v4–v7/);
+
+    // Air block entity rejected.
+    await expect(
+      encodeExtra('litematic', createSchematic({ width: 1, height: 1, length: 1 }), [
+        { x: 0, y: 0, z: 0, state: 'minecraft:air', entity: new Uint8Array([1, 2, 3]) },
+      ]),
+    ).rejects.toThrow(/空气方块不能包含方块实体/);
   });
 });
