@@ -355,6 +355,8 @@ pub(super) struct Patch {
     pub(super) bedrock_palette: Option<Vec<Option<Vec<u8>>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) secondary_writes: Option<Vec<[i32; 4]>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) entity_writes: Vec<([i32; 3], Option<entity::EntityPayload>)>,
 }
 impl Patch {
     pub(super) fn from_batch(batch: IntentBatch) -> Self {
@@ -374,8 +376,10 @@ impl Patch {
             writes,
             bedrock_palette: None,
             secondary_writes: None,
+            entity_writes: Vec::new(),
         }
     }
+    #[allow(dead_code)]
     pub(super) fn from_bridge(
         primary: Vec<(
             [i32; 3],
@@ -383,6 +387,17 @@ impl Patch {
             Option<owf_formats::structure::BedrockPaletteEntry>,
         )>,
         secondary_water: Vec<([i32; 3], bool)>,
+    ) -> Result<Self> {
+        Self::from_bridge_with_entities(primary, secondary_water, Vec::new())
+    }
+    pub(super) fn from_bridge_with_entities(
+        primary: Vec<(
+            [i32; 3],
+            BlockState,
+            Option<owf_formats::structure::BedrockPaletteEntry>,
+        )>,
+        secondary_water: Vec<([i32; 3], bool)>,
+        mut entity_writes: Vec<([i32; 3], Option<entity::EntityPayload>)>,
     ) -> Result<Self> {
         let mut palette = Vec::new();
         let mut bedrock_palette = Vec::new();
@@ -424,16 +439,23 @@ impl Patch {
                     .collect(),
             )
         };
+        entity_writes.sort_by(|a, b| compare_coords(a.0, b.0));
         Ok(Self {
             palette,
             writes,
             bedrock_palette: has_bedrock.then_some(bedrock_palette),
             secondary_writes: sec,
+            entity_writes,
         })
     }
     pub(super) fn size(&self) -> Result<usize> {
         let sec_len = self.secondary_writes.as_ref().map_or(0, Vec::len);
-        let total = self.writes.len().saturating_add(sec_len);
+        let ent_len = self.entity_writes.len();
+        let total = self
+            .writes
+            .len()
+            .saturating_add(sec_len)
+            .saturating_add(ent_len);
         if self.palette.len() > 8192
             || total == 0
             || total > MAX_CELLS
@@ -450,6 +472,22 @@ impl Patch {
             .iter()
             .map(|b| world.register(b.state()?))
             .collect::<Result<Vec<_>>>()?;
+        let mut ent_coords = BTreeSet::new();
+        for (at, payload) in &self.entity_writes {
+            if !ent_coords.insert(*at) {
+                return Err("工程方块实体坐标重复");
+            }
+            if let Some(p) = payload {
+                match p {
+                    entity::EntityPayload::Bedrock(_) => {
+                        p.decode_bedrock()?;
+                    }
+                    entity::EntityPayload::Java(_) => {
+                        p.decode_java()?;
+                    }
+                }
+            }
+        }
         let mut cells = Vec::with_capacity(self.writes.len());
         let mut bedrock_records = Vec::new();
         for &[x, y, z, index] in &self.writes {
@@ -461,8 +499,12 @@ impl Patch {
             {
                 return Err("工程修改坐标重复或乱序");
             }
-            let old = known(world, at).ok_or("工程修改超出已载入范围")?;
-            if old == id {
+            let old = if ent_coords.contains(&at) {
+                world.grid.get(at).copied().unwrap_or(0)
+            } else {
+                known(world, at).ok_or("工程修改超出已载入范围")?
+            };
+            if old == id && !ent_coords.contains(&at) {
                 return Err("工程批量修改与原始数据不一致");
             }
             write_cell(world, at, id)?;
@@ -491,13 +533,27 @@ impl Patch {
                 }
             }
         }
-        let changed = self.writes.len() + secondary_water.len();
+        for (at, payload) in &self.entity_writes {
+            match payload {
+                Some(_) => {
+                    world.entity_cells.insert(*at);
+                }
+                None => {
+                    world.entity_cells.remove(at);
+                }
+            }
+            if !cells.contains(at) {
+                cells.push(*at);
+            }
+        }
+        let changed = self.writes.len() + secondary_water.len() + self.entity_writes.len();
         Ok(Effect {
             changed,
             invalidate: affected(cells.iter().copied(), PageSet::new()),
             cells,
             bedrock_records,
             secondary_water,
+            entity_writes: self.entity_writes.clone(),
         })
     }
 }

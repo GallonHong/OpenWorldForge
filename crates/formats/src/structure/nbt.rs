@@ -89,6 +89,7 @@ impl NbtRoot {
 struct Reader<'a> {
     data: &'a [u8],
     offset: usize,
+    little: bool,
     limits: StructureLimits,
     tags_read: usize,
     alloc_bytes: usize,
@@ -144,23 +145,48 @@ impl<'a> Reader<'a> {
     }
 
     fn read_i16(&mut self) -> Result<i16, StructureError> {
-        Ok(i16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+        let raw = self.take(2)?.try_into().unwrap();
+        Ok(if self.little {
+            i16::from_le_bytes(raw)
+        } else {
+            i16::from_be_bytes(raw)
+        })
     }
 
     fn read_i32(&mut self) -> Result<i32, StructureError> {
-        Ok(i32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+        let raw = self.take(4)?.try_into().unwrap();
+        Ok(if self.little {
+            i32::from_le_bytes(raw)
+        } else {
+            i32::from_be_bytes(raw)
+        })
     }
 
     fn read_i64(&mut self) -> Result<i64, StructureError> {
-        Ok(i64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+        let raw = self.take(8)?.try_into().unwrap();
+        Ok(if self.little {
+            i64::from_le_bytes(raw)
+        } else {
+            i64::from_be_bytes(raw)
+        })
     }
 
     fn read_u32(&mut self) -> Result<u32, StructureError> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+        let raw = self.take(4)?.try_into().unwrap();
+        Ok(if self.little {
+            u32::from_le_bytes(raw)
+        } else {
+            u32::from_be_bytes(raw)
+        })
     }
 
     fn read_u64(&mut self) -> Result<u64, StructureError> {
-        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+        let raw = self.take(8)?.try_into().unwrap();
+        Ok(if self.little {
+            u64::from_le_bytes(raw)
+        } else {
+            u64::from_be_bytes(raw)
+        })
     }
 
     fn read_len(&mut self, what: &str) -> Result<usize, StructureError> {
@@ -174,7 +200,12 @@ impl<'a> Reader<'a> {
 
     fn read_string(&mut self) -> Result<String, StructureError> {
         let len_off = self.offset;
-        let len = u16::from_le_bytes(self.take(2)?.try_into().unwrap()) as usize;
+        let raw = self.take(2)?.try_into().unwrap();
+        let len = (if self.little {
+            u16::from_le_bytes(raw)
+        } else {
+            u16::from_be_bytes(raw)
+        }) as usize;
         if len > self.limits.max_string_bytes {
             return Err(StructureError::NbtLimitExceeded {
                 kind: "string length",
@@ -323,7 +354,13 @@ impl<'a> Reader<'a> {
                     .as_chunks::<4>()
                     .0
                     .iter()
-                    .map(|c| i32::from_le_bytes(*c))
+                    .map(|c| {
+                        if self.little {
+                            i32::from_le_bytes(*c)
+                        } else {
+                            i32::from_be_bytes(*c)
+                        }
+                    })
                     .collect();
                 Ok(NbtValue::IntArray(arr))
             }
@@ -346,7 +383,13 @@ impl<'a> Reader<'a> {
                     .as_chunks::<8>()
                     .0
                     .iter()
-                    .map(|c| i64::from_le_bytes(*c))
+                    .map(|c| {
+                        if self.little {
+                            i64::from_le_bytes(*c)
+                        } else {
+                            i64::from_be_bytes(*c)
+                        }
+                    })
                     .collect();
                 Ok(NbtValue::LongArray(arr))
             }
@@ -358,11 +401,15 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Reads a single bounded, little-endian named root compound tag.
-pub fn read_le_root(bytes: &[u8], limits: StructureLimits) -> Result<NbtRoot, StructureError> {
+fn read_root_endian(
+    bytes: &[u8],
+    limits: StructureLimits,
+    little: bool,
+) -> Result<NbtRoot, StructureError> {
     let mut reader = Reader {
         data: bytes,
         offset: 0,
+        little,
         limits,
         tags_read: 0,
         alloc_bytes: 0,
@@ -387,43 +434,81 @@ pub fn read_le_root(bytes: &[u8], limits: StructureLimits) -> Result<NbtRoot, St
     Ok(NbtRoot { name, entries })
 }
 
-fn write_string(out: &mut Vec<u8>, s: &str) -> Result<(), StructureError> {
+/// Reads a single bounded, little-endian named root compound tag.
+pub fn read_le_root(bytes: &[u8], limits: StructureLimits) -> Result<NbtRoot, StructureError> {
+    read_root_endian(bytes, limits, true)
+}
+
+/// Reads a single bounded, big-endian named root compound tag (Java NBT).
+pub fn read_be_root(bytes: &[u8], limits: StructureLimits) -> Result<NbtRoot, StructureError> {
+    read_root_endian(bytes, limits, false)
+}
+
+fn write_string(out: &mut Vec<u8>, s: &str, little: bool) -> Result<(), StructureError> {
     let len = u16::try_from(s.len()).map_err(|_| StructureError::MalformedNbt {
         offset: out.len(),
         message: format!("string length {} exceeds u16::MAX", s.len()),
     })?;
-    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&if little {
+        len.to_le_bytes()
+    } else {
+        len.to_be_bytes()
+    });
     out.extend_from_slice(s.as_bytes());
     Ok(())
 }
 
-fn write_len(out: &mut Vec<u8>, len: usize) -> Result<(), StructureError> {
+fn write_len(out: &mut Vec<u8>, len: usize, little: bool) -> Result<(), StructureError> {
     let raw = i32::try_from(len).map_err(|_| StructureError::MalformedNbt {
         offset: out.len(),
         message: format!("array/list length {len} exceeds i32::MAX"),
     })?;
-    out.extend_from_slice(&raw.to_le_bytes());
+    out.extend_from_slice(&if little {
+        raw.to_le_bytes()
+    } else {
+        raw.to_be_bytes()
+    });
     Ok(())
 }
 
-fn write_payload(out: &mut Vec<u8>, value: &NbtValue) -> Result<(), StructureError> {
+fn write_payload(out: &mut Vec<u8>, value: &NbtValue, little: bool) -> Result<(), StructureError> {
     match value {
         NbtValue::Byte(v) => out.push(*v as u8),
-        NbtValue::Short(v) => out.extend_from_slice(&v.to_le_bytes()),
-        NbtValue::Int(v) => out.extend_from_slice(&v.to_le_bytes()),
-        NbtValue::Long(v) => out.extend_from_slice(&v.to_le_bytes()),
-        NbtValue::Float(bits) => out.extend_from_slice(&bits.to_le_bytes()),
-        NbtValue::Double(bits) => out.extend_from_slice(&bits.to_le_bytes()),
+        NbtValue::Short(v) => out.extend_from_slice(&if little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        }),
+        NbtValue::Int(v) => out.extend_from_slice(&if little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        }),
+        NbtValue::Long(v) => out.extend_from_slice(&if little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        }),
+        NbtValue::Float(bits) => out.extend_from_slice(&if little {
+            bits.to_le_bytes()
+        } else {
+            bits.to_be_bytes()
+        }),
+        NbtValue::Double(bits) => out.extend_from_slice(&if little {
+            bits.to_le_bytes()
+        } else {
+            bits.to_be_bytes()
+        }),
         NbtValue::ByteArray(arr) => {
-            write_len(out, arr.len())?;
+            write_len(out, arr.len(), little)?;
             for &b in arr {
                 out.push(b as u8);
             }
         }
-        NbtValue::String(s) => write_string(out, s)?,
+        NbtValue::String(s) => write_string(out, s, little)?,
         NbtValue::List { elem_type, items } => {
             out.push(*elem_type);
-            write_len(out, items.len())?;
+            write_len(out, items.len(), little)?;
             for item in items {
                 if item.tag_id() != *elem_type {
                     return Err(StructureError::MalformedNbt {
@@ -435,20 +520,28 @@ fn write_payload(out: &mut Vec<u8>, value: &NbtValue) -> Result<(), StructureErr
                         ),
                     });
                 }
-                write_payload(out, item)?;
+                write_payload(out, item, little)?;
             }
         }
-        NbtValue::Compound(entries) => write_compound_entries(out, entries)?,
+        NbtValue::Compound(entries) => write_compound_entries(out, entries, little)?,
         NbtValue::IntArray(arr) => {
-            write_len(out, arr.len())?;
+            write_len(out, arr.len(), little)?;
             for &v in arr {
-                out.extend_from_slice(&v.to_le_bytes());
+                out.extend_from_slice(&if little {
+                    v.to_le_bytes()
+                } else {
+                    v.to_be_bytes()
+                });
             }
         }
         NbtValue::LongArray(arr) => {
-            write_len(out, arr.len())?;
+            write_len(out, arr.len(), little)?;
             for &v in arr {
-                out.extend_from_slice(&v.to_le_bytes());
+                out.extend_from_slice(&if little {
+                    v.to_le_bytes()
+                } else {
+                    v.to_be_bytes()
+                });
             }
         }
     }
@@ -458,6 +551,7 @@ fn write_payload(out: &mut Vec<u8>, value: &NbtValue) -> Result<(), StructureErr
 fn write_compound_entries(
     out: &mut Vec<u8>,
     entries: &[(String, NbtValue)],
+    little: bool,
 ) -> Result<(), StructureError> {
     let mut seen = HashSet::with_capacity(entries.len());
     for (k, v) in entries {
@@ -468,8 +562,8 @@ fn write_compound_entries(
             });
         }
         out.push(v.tag_id());
-        write_string(out, k)?;
-        write_payload(out, v)?;
+        write_string(out, k, little)?;
+        write_payload(out, v, little)?;
     }
     out.push(0);
     Ok(())
@@ -479,7 +573,16 @@ fn write_compound_entries(
 pub fn write_le_root(root: &NbtRoot) -> Result<Vec<u8>, StructureError> {
     let mut out = Vec::new();
     out.push(10);
-    write_string(&mut out, &root.name)?;
-    write_compound_entries(&mut out, &root.entries)?;
+    write_string(&mut out, &root.name, true)?;
+    write_compound_entries(&mut out, &root.entries, true)?;
+    Ok(out)
+}
+
+/// Serializes an [`NbtRoot`] back to lossless big-endian NBT bytes (Java NBT).
+pub fn write_be_root(root: &NbtRoot) -> Result<Vec<u8>, StructureError> {
+    let mut out = Vec::new();
+    out.push(10);
+    write_string(&mut out, &root.name, false)?;
+    write_compound_entries(&mut out, &root.entries, false)?;
     Ok(out)
 }

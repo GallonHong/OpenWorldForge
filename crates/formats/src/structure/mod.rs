@@ -12,15 +12,15 @@ pub mod palette;
 pub mod patch;
 pub mod view;
 
-pub use audit::{RoundtripReport, verify_patch_roundtrip};
+pub use audit::{RoundtripReport, verify_patch_roundtrip, verify_patch_roundtrip_with_entities};
 
 pub use codec::BedrockStructure;
 pub use error::{StructureError, StructureLimits, StructureWarning, StructureWrapper};
-pub use nbt::{NbtRoot, NbtValue, read_le_root, write_le_root};
+pub use nbt::{NbtRoot, NbtValue, read_be_root, read_le_root, write_be_root, write_le_root};
 pub use palette::BedrockPaletteEntry;
 pub use patch::{
-    CellExpectation, CellTarget, PatchAudit, PatchEntry, PatchOptions, ProtectionPolicy,
-    entries_from_intent_batch,
+    CellExpectation, CellTarget, EntityPatchEntry, EntityPatchTarget, PatchAudit, PatchEntry,
+    PatchOptions, ProtectionPolicy, entries_from_intent_batch,
 };
 pub use view::{CellLayers, CellValue, LayerTarget};
 

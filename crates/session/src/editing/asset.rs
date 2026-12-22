@@ -42,6 +42,13 @@ pub struct PlacementIssue {
     pub target_world: [i32; 3],
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EntityPlacementPreview {
+    pub source_local: [i32; 3],
+    pub target_world: [i32; 3],
+    pub summary: entity::EntitySummary,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct PlacementStats {
     pub added: usize,
@@ -49,16 +56,33 @@ pub struct PlacementStats {
     pub cleared: usize,
     pub skipped: usize,
     pub conflicts: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub entity_migrated: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub entity_protected: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub entity_unsupported: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_conflict: Option<[i32; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conflict_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<PlacementIssue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entity_previews: Vec<EntityPlacementPreview>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 pub(super) enum AssetData {
-    Java(Vec<([i32; 3], BlockState)>),
+    Java {
+        entries: Vec<([i32; 3], BlockState)>,
+        entities: BTreeMap<[i32; 3], entity::EntityPayload>,
+        data_version: i32,
+        opaque_entities: BTreeSet<[i32; 3]>,
+    },
     Bedrock(Vec<BedrockAssetCell>),
 }
 
@@ -66,29 +90,15 @@ pub(super) struct BedrockAssetCell {
     pub offset: [i32; 3],
     pub entry: BedrockPaletteEntry,
     pub secondary: Option<BedrockPaletteEntry>,
+    pub entity: Option<entity::EntityPayload>,
     pub entity_reason: Option<&'static str>,
 }
 
-fn classify_bedrock_pos_data(value: &NbtValue) -> &'static str {
-    let Some(NbtValue::Compound(be_fields)) = value.field("block_entity_data") else {
-        return "非方块实体附加数据（block_position_data），已保留源数据并跳过";
-    };
-    let id = be_fields
-        .iter()
-        .find(|(k, _)| k == "id")
-        .and_then(|(_, v)| match v {
-            NbtValue::String(s) => Some(s.as_str()),
-            _ => None,
-        })
-        .unwrap_or("");
-    let has_pair = be_fields.iter().any(|(k, _)| k == "pairx" || k == "pairz");
-    match id {
-        "CommandBlock" => "命令方块含可执行指令，禁止自动复制",
-        "Chest" | "TrappedChest" if has_pair => "双箱配对需成组迁移，暂不自动复制",
-        "Chest" | "TrappedChest" => "单箱容器暂不直接写入目标 .mcstructure，已保留源数据并跳过",
-        "Sign" | "HangingSign" => "告示牌文本暂不直接写入目标 .mcstructure，已保留源数据并跳过",
-        _ => "未支持的方块实体类型，已保留源数据并跳过",
+fn classify_bedrock_pos_data(value: &NbtValue) -> Option<&'static str> {
+    if value.field("block_entity_data").is_some() {
+        return None;
     }
+    Some("非方块实体附加数据（block_position_data），已保留源数据并跳过")
 }
 
 pub(super) struct AssetRecord {
@@ -140,7 +150,7 @@ fn decode_java_asset(
     input: Vec<u8>,
 ) -> std::result::Result<AssetRecord, &'static str> {
     let raw_len = input.len();
-    let (maybe_vol, raw_source) = schematic::unpack(input)?;
+    let (maybe_vol, raw_source, data_version, world_entities) = schematic::unpack(input)?;
     let vol = maybe_vol.ok_or("Java 素材格式无效")?;
     let format = vol.source.to_owned();
     let size = [
@@ -157,6 +167,8 @@ fn decode_java_asset(
     }
 
     let mut entries = Vec::new();
+    let mut entities = BTreeMap::new();
+    let mut opaque_entities = BTreeSet::new();
     let mut block_count = 0usize;
     let mut air_count = 0usize;
     let mut entity_count = 0usize;
@@ -167,13 +179,22 @@ fn decode_java_asset(
     for ly in 0..size[1] {
         for lz in 0..size[2] {
             for lx in 0..size[0] {
+                let local = [lx, ly, lz];
                 let world_at = [vol.min[0] + lx, vol.min[1] + ly, vol.min[2] + lz];
                 if vol.entity_cells.contains(&world_at) {
                     entity_count += 1;
                     if first_entity.is_none() {
-                        first_entity = Some([lx, ly, lz]);
+                        first_entity = Some(local);
                     }
-                    continue;
+                    if let Some(payload) = world_entities.get(&world_at) {
+                        byte_cost = byte_cost.saturating_add(payload.byte_len());
+                        if byte_cost > MAX_ASSET_BYTES {
+                            return Err("素材实体数据超过 32 MiB 内存上限");
+                        }
+                        entities.insert(local, payload.clone());
+                    } else {
+                        opaque_entities.insert(local);
+                    }
                 }
                 let Some(&state_id) = vol.grid.get(world_at) else {
                     continue;
@@ -189,17 +210,20 @@ fn decode_java_asset(
                 if byte_cost > MAX_ASSET_BYTES {
                     return Err("素材状态数据超过 32 MiB 内存上限");
                 }
-                entries.push(([lx, ly, lz], state));
+                entries.push((local, state));
             }
         }
     }
 
     if let Some([x, y, z]) = first_entity {
+        let detail = if entities.is_empty() {
+            "缺少实体负载，放置时将跳过或报告"
+        } else {
+            "放置时将按安全策略与平台兼容性校验迁移"
+        };
         push_warning(
             &mut warnings,
-            format!(
-                "素材包含 {entity_count} 个方块实体（首个位于局部 {x},{y},{z}），放置时将跳过或报告"
-            ),
+            format!("素材包含 {entity_count} 个方块实体（首个位于局部 {x},{y},{z}），{detail}"),
         );
     }
 
@@ -219,7 +243,12 @@ fn decode_java_asset(
             byte_cost,
         },
         raw: raw_source,
-        data: AssetData::Java(entries),
+        data: AssetData::Java {
+            entries,
+            entities,
+            data_version,
+            opaque_entities,
+        },
     })
 }
 
@@ -238,6 +267,7 @@ fn decode_bedrock_asset(
     }
 
     let mut entity_reasons: BTreeMap<usize, &'static str> = BTreeMap::new();
+    let mut entity_payloads: BTreeMap<usize, entity::EntityPayload> = BTreeMap::new();
     if let Some(NbtValue::Compound(default_fields)) = s
         .structure_field("palette")
         .and_then(|p| p.field("default"))
@@ -248,7 +278,19 @@ fn decode_bedrock_asset(
     {
         for (k, v) in pos_data {
             if let Ok(idx) = k.parse::<usize>() {
-                entity_reasons.insert(idx, classify_bedrock_pos_data(v));
+                if let Some(reason) = classify_bedrock_pos_data(v) {
+                    entity_reasons.insert(idx, reason);
+                } else if let Some(NbtValue::Compound(be_fields)) = v.field("block_entity_data") {
+                    match entity::EntityPayload::from_bedrock_fields(be_fields.clone()) {
+                        Ok(payload) => {
+                            entity_payloads.insert(idx, payload);
+                        }
+                        Err(_) => {
+                            entity_reasons
+                                .insert(idx, "方块实体数据超限或无法解析，已保留源数据并拒绝");
+                        }
+                    }
+                }
             }
         }
     }
@@ -287,10 +329,17 @@ fn decode_bedrock_asset(
             _ => None,
         };
         let entity_reason = entity_reasons.get(&idx).copied();
-        if entity_reason.is_some() {
+        let entity_payload = entity_payloads.get(&idx).cloned();
+        if entity_reason.is_some() || entity_payload.is_some() {
             entity_count += 1;
             if first_entity.is_none() {
                 first_entity = Some(local);
+            }
+        }
+        if let Some(p) = &entity_payload {
+            byte_cost = byte_cost.saturating_add(p.byte_len());
+            if byte_cost > MAX_ASSET_BYTES {
+                return Err("素材实体数据超过 32 MiB 内存上限");
             }
         }
         if secondary.is_some() {
@@ -312,6 +361,7 @@ fn decode_bedrock_asset(
             offset: local,
             entry: entry.clone(),
             secondary,
+            entity: entity_payload,
             entity_reason,
         });
     }
@@ -320,7 +370,7 @@ fn decode_bedrock_asset(
         push_warning(
             &mut warnings,
             format!(
-                "素材包含 {entity_count} 个 block_position_data（首个位于局部 {x},{y},{z}），跨版或未支持的实体不会复制"
+                "素材包含 {entity_count} 个 block_position_data（首个位于局部 {x},{y},{z}），放置时将按安全策略与目标格式校验"
             ),
         );
     }
@@ -567,7 +617,25 @@ impl Editor {
         let mut primary_writes: Vec<([i32; 3], BlockState, Option<BedrockPaletteEntry>)> =
             Vec::new();
         let mut secondary_writes: Vec<([i32; 3], bool)> = Vec::new();
+        let mut entity_writes: Vec<([i32; 3], Option<entity::EntityPayload>)> = Vec::new();
+        let mut safety_blocked = false;
         let mut warnings = Vec::new();
+
+        // Helper closure: push a bounded plain-text read-only preview.
+        let push_preview = |previews: &mut Vec<EntityPlacementPreview>,
+                            local: [i32; 3],
+                            dst: [i32; 3],
+                            payload: &entity::EntityPayload| {
+            if previews.len() < MAX_ISSUES
+                && let Some(summary) = payload.summary()
+            {
+                previews.push(EntityPlacementPreview {
+                    source_local: local,
+                    target_world: dst,
+                    summary,
+                });
+            }
+        };
 
         // Check original secondary water layer state on Bedrock targets for secondary-only diffs.
         let orig_bedrock = if scene_platform == "bedrock" {
@@ -584,8 +652,41 @@ impl Editor {
         }
 
         match (&record.data, scene_platform) {
-            // Java -> Java (fast path)
-            (AssetData::Java(entries), "java") => {
+            // Java -> Java (same format or compatible data_version cross-format, with entity migration)
+            (
+                AssetData::Java {
+                    entries,
+                    entities,
+                    data_version,
+                    opaque_entities,
+                },
+                "java",
+            ) => {
+                let same_format = record.meta.format == self.base.source;
+                let compat_ver = same_format
+                    || (*data_version == self.data_version)
+                    || (*data_version == 0 || self.data_version == 0);
+                // Pre-check double-chest pairs inside the asset.
+                let mut entry_map: BTreeMap<[i32; 3], &BlockState> = BTreeMap::new();
+                for (off, st) in entries {
+                    entry_map.insert(*off, st);
+                }
+                let mut broken_pair_halves: BTreeMap<[i32; 3], String> = BTreeMap::new();
+                for (off, st) in entries {
+                    if let Some(partner_local) = entity::java_double_chest_partner(st, *off) {
+                        let valid_partner = entry_map.get(&partner_local).is_some_and(|p_st| {
+                            p_st.id() == st.id()
+                                && entity::java_double_chest_partner(p_st, partner_local)
+                                    == Some(*off)
+                                && entities.contains_key(&partner_local)
+                        });
+                        if !valid_partner {
+                            let msg = String::from("双箱半箱缺失、越界或配对不一致，拒绝整组迁移");
+                            broken_pair_halves.insert(*off, msg.clone());
+                            broken_pair_halves.insert(partner_local, msg);
+                        }
+                    }
+                }
                 for (offset, state) in entries {
                     let src_air = state.is_air();
                     if !include_air && src_air {
@@ -595,6 +696,137 @@ impl Editor {
                     let dst = transform
                         .apply_to_world(target, *offset)
                         .map_err(|_| "目标坐标超出整数范围")?;
+                    if opaque_entities.contains(offset) && !entities.contains_key(offset) {
+                        stats.entity_unsupported += 1;
+                        record_issue(
+                            &mut stats.issues,
+                            String::from("源方块实体缺少负载数据，拒绝放置空外壳"),
+                            state.id().to_owned(),
+                            *offset,
+                            dst,
+                        );
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    let maybe_ent = entities.get(offset);
+                    if let Some(payload) = maybe_ent {
+                        if !compat_ver {
+                            stats.entity_unsupported += 1;
+                            record_issue(
+                                &mut stats.issues,
+                                format!(
+                                    "跨 Java 格式 DataVersion 不一致（源 {data_version} vs 目标 {}），拒绝迁移方块实体",
+                                    self.data_version
+                                ),
+                                state.id().to_owned(),
+                                *offset,
+                                dst,
+                            );
+                            stats.skipped += 1;
+                            continue;
+                        }
+                        if let Some(reason) = broken_pair_halves.get(offset) {
+                            stats.entity_unsupported += 1;
+                            record_issue(
+                                &mut stats.issues,
+                                reason.clone(),
+                                state.id().to_owned(),
+                                *offset,
+                                dst,
+                            );
+                            stats.skipped += 1;
+                            continue;
+                        }
+                        let mut root = payload.decode_java()?;
+                        match entity::validate_java_entity(state.id(), &root) {
+                            entity::EntityVerdict::Allow => {
+                                if self.live_entities.contains_key(&dst)
+                                    || self.current.entity_cells.contains(&dst)
+                                {
+                                    stats.entity_protected += 1;
+                                    stats.conflicts += 1;
+                                    if stats.first_conflict.is_none() {
+                                        stats.first_conflict = Some(dst);
+                                        stats.conflict_reason = Some(String::from(
+                                            "目标位置已有方块实体或容器，拒绝静默覆盖",
+                                        ));
+                                    }
+                                    continue;
+                                }
+                                entity::rewrite_java_entity_pos(&mut root, dst);
+                                let next_payload = entity::EntityPayload::from_java_root(&root)?;
+                                let (next_state, mut w) = owf_world::tools::transform_block_state(
+                                    state, rotation, mirror, dst,
+                                );
+                                warnings.append(&mut w);
+                                if guard.is_some_and(|g| g.contains(dst)) {
+                                    stats.conflicts += 1;
+                                    if stats.first_conflict.is_none() {
+                                        stats.first_conflict = Some(dst);
+                                        stats.conflict_reason =
+                                            Some(String::from("位于锁定保护区内"));
+                                    }
+                                    continue;
+                                }
+                                let Some(old_id) = tools::known(&self.current, dst) else {
+                                    stats.conflicts += 1;
+                                    if stats.first_conflict.is_none() {
+                                        stats.first_conflict = Some(dst);
+                                        stats.conflict_reason =
+                                            Some(String::from("未载入格或受保护的方块实体"));
+                                    }
+                                    continue;
+                                };
+                                let old_state = &self.current.states[old_id as usize];
+                                if empty && !old_state.is_air() {
+                                    stats.skipped += 1;
+                                    continue;
+                                }
+                                if old_state.is_air() && !next_state.is_air() {
+                                    stats.added += 1;
+                                } else {
+                                    stats.replaced += 1;
+                                }
+                                if *old_state != next_state {
+                                    primary_writes.push((dst, next_state, None));
+                                }
+                                push_preview(
+                                    &mut stats.entity_previews,
+                                    *offset,
+                                    dst,
+                                    &next_payload,
+                                );
+                                entity_writes.push((dst, Some(next_payload)));
+                                stats.entity_migrated += 1;
+                                continue;
+                            }
+                            entity::EntityVerdict::SafetyBlocked(msg) => {
+                                safety_blocked = true;
+                                stats.entity_protected += 1;
+                                record_issue(
+                                    &mut stats.issues,
+                                    msg,
+                                    state.id().to_owned(),
+                                    *offset,
+                                    dst,
+                                );
+                                stats.skipped += 1;
+                                continue;
+                            }
+                            entity::EntityVerdict::Unsupported(msg) => {
+                                stats.entity_unsupported += 1;
+                                record_issue(
+                                    &mut stats.issues,
+                                    msg,
+                                    state.id().to_owned(),
+                                    *offset,
+                                    dst,
+                                );
+                                stats.skipped += 1;
+                                continue;
+                            }
+                        }
+                    }
                     let Some(old_id) = tools::known(&self.current, dst) else {
                         stats.conflicts += 1;
                         if stats.first_conflict.is_none() {
@@ -634,8 +866,16 @@ impl Editor {
                     primary_writes.push((dst, next_state, None));
                 }
             }
-            // Java -> Bedrock (transform in Java first, then bridge to typed Bedrock record + secondary water)
-            (AssetData::Java(entries), "bedrock") => {
+            // Java -> Bedrock (transform in Java first, then bridge to typed Bedrock record + entity + secondary water)
+            (
+                AssetData::Java {
+                    entries,
+                    entities,
+                    opaque_entities,
+                    ..
+                },
+                "bedrock",
+            ) => {
                 for (offset, state) in entries {
                     let src_air = state.is_air();
                     if !include_air && src_air {
@@ -645,8 +885,86 @@ impl Editor {
                     let dst = transform
                         .apply_to_world(target, *offset)
                         .map_err(|_| "目标坐标超出整数范围")?;
+                    if opaque_entities.contains(offset) && !entities.contains_key(offset) {
+                        stats.entity_unsupported += 1;
+                        record_issue(
+                            &mut stats.issues,
+                            String::from("源方块实体缺少负载数据，拒绝跨版放置空外壳"),
+                            state.id().to_owned(),
+                            *offset,
+                            dst,
+                        );
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    let converted_entity = if let Some(payload) = entities.get(offset) {
+                        let root = payload.decode_java()?;
+                        match entity::validate_java_entity(state.id(), &root) {
+                            entity::EntityVerdict::SafetyBlocked(msg) => {
+                                safety_blocked = true;
+                                stats.entity_protected += 1;
+                                record_issue(
+                                    &mut stats.issues,
+                                    msg,
+                                    state.id().to_owned(),
+                                    *offset,
+                                    dst,
+                                );
+                                stats.skipped += 1;
+                                continue;
+                            }
+                            entity::EntityVerdict::Unsupported(msg) => {
+                                stats.entity_unsupported += 1;
+                                record_issue(
+                                    &mut stats.issues,
+                                    msg,
+                                    state.id().to_owned(),
+                                    *offset,
+                                    dst,
+                                );
+                                stats.skipped += 1;
+                                continue;
+                            }
+                            entity::EntityVerdict::Allow => {}
+                        }
+                        if matches!(
+                            state.property("type"),
+                            Some(owf_world::block::PropertyValue::String(t)) if t != "single"
+                        ) {
+                            stats.entity_unsupported += 1;
+                            record_issue(
+                                &mut stats.issues,
+                                String::from("首批跨版暂不支持双箱转换，拒绝放置空壳"),
+                                state.id().to_owned(),
+                                *offset,
+                                dst,
+                            );
+                            stats.skipped += 1;
+                            continue;
+                        }
+                        match entity::convert_java_to_bedrock(&root, dst) {
+                            Ok(fields) => Some(entity::EntityPayload::from_bedrock_fields(fields)?),
+                            Err(msg) => {
+                                stats.entity_unsupported += 1;
+                                record_issue(
+                                    &mut stats.issues,
+                                    msg,
+                                    state.id().to_owned(),
+                                    *offset,
+                                    dst,
+                                );
+                                stats.skipped += 1;
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     let Some(old_id) = tools::known(&self.current, dst) else {
                         stats.conflicts += 1;
+                        if converted_entity.is_some() {
+                            stats.entity_protected += 1;
+                        }
                         if stats.first_conflict.is_none() {
                             stats.first_conflict = Some(dst);
                             stats.conflict_reason =
@@ -665,6 +983,9 @@ impl Editor {
                     let mapped = match bridge::java_to_bedrock(&transformed_java, target_ver) {
                         Ok(m) => m,
                         Err(issue) => {
+                            if converted_entity.is_some() {
+                                stats.entity_unsupported += 1;
+                            }
                             record_issue(
                                 &mut stats.issues,
                                 issue.reason().to_owned(),
@@ -703,7 +1024,7 @@ impl Editor {
                     });
                     let primary_diff = *old_state != display_state;
                     let wet_diff = mapped.waterlogged != old_wet;
-                    if !primary_diff && !wet_diff {
+                    if !primary_diff && !wet_diff && converted_entity.is_none() {
                         stats.skipped += 1;
                         continue;
                     }
@@ -730,10 +1051,41 @@ impl Editor {
                     if wet_diff {
                         secondary_writes.push((dst, mapped.waterlogged));
                     }
+                    if let Some(be_payload) = converted_entity {
+                        push_preview(&mut stats.entity_previews, *offset, dst, &be_payload);
+                        entity_writes.push((dst, Some(be_payload)));
+                        stats.entity_migrated += 1;
+                    }
                 }
             }
-            // Bedrock -> Bedrock (pass through exact typed record + still water secondary layer)
+            // Bedrock -> Bedrock (pass through exact typed record + entity migration + double chest pairing + still water)
             (AssetData::Bedrock(cells), "bedrock") => {
+                // Pre-index double chest pairs by local coordinate.
+                let mut be_local_map: BTreeMap<[i32; 3], &[BedrockAssetCell]> = BTreeMap::new();
+                let mut be_pair_map: BTreeMap<[i32; 3], [i32; 3]> = BTreeMap::new();
+                let mut be_broken_pairs: BTreeMap<[i32; 3], String> = BTreeMap::new();
+                let src_origin = record.meta.source_offset;
+                for cell in cells {
+                    if let Some(payload) = &cell.entity
+                        && let Ok(fields) = payload.decode_bedrock()
+                        && let Some(partner_world) = entity::bedrock_is_double_chest(&fields)
+                    {
+                        let partner_local = [
+                            partner_world[0] - src_origin[0],
+                            partner_world[1] - src_origin[1],
+                            partner_world[2] - src_origin[2],
+                        ];
+                        be_pair_map.insert(cell.offset, partner_local);
+                    }
+                    be_local_map.entry(cell.offset).or_default();
+                }
+                for (&local, &partner_local) in &be_pair_map {
+                    if be_pair_map.get(&partner_local) != Some(&local) {
+                        let msg = String::from("基岩双箱半箱缺失、越界或配对不一致，拒绝整组迁移");
+                        be_broken_pairs.insert(local, msg.clone());
+                        be_broken_pairs.insert(partner_local, msg);
+                    }
+                }
                 for cell in cells {
                     let src_air = cell.entry.is_plain_air() && cell.secondary.is_none();
                     if !include_air && src_air {
@@ -744,6 +1096,7 @@ impl Editor {
                         .apply_to_world(target, cell.offset)
                         .map_err(|_| "目标坐标超出整数范围")?;
                     if let Some(reason) = cell.entity_reason {
+                        stats.entity_unsupported += 1;
                         record_issue(
                             &mut stats.issues,
                             reason.to_owned(),
@@ -769,9 +1122,71 @@ impl Editor {
                         stats.skipped += 1;
                         continue;
                     }
+                    let migrated_entity = if let Some(payload) = &cell.entity {
+                        if let Some(msg) = be_broken_pairs.get(&cell.offset) {
+                            stats.entity_unsupported += 1;
+                            record_issue(
+                                &mut stats.issues,
+                                msg.clone(),
+                                cell.entry.name().to_owned(),
+                                cell.offset,
+                                dst,
+                            );
+                            stats.skipped += 1;
+                            continue;
+                        }
+                        let mut fields = payload.decode_bedrock()?;
+                        match entity::validate_bedrock_entity(&fields) {
+                            entity::EntityVerdict::Allow => {
+                                entity::rewrite_bedrock_entity_pos(&mut fields, dst);
+                                if let Some(&partner_local) = be_pair_map.get(&cell.offset) {
+                                    let new_partner = transform
+                                        .apply_to_world(target, partner_local)
+                                        .map_err(|_| "双箱配对目标坐标超出整数范围")?;
+                                    entity::transform_bedrock_pair(
+                                        &mut fields,
+                                        new_partner,
+                                        rotation,
+                                        mirror,
+                                    );
+                                }
+                                Some(entity::EntityPayload::from_bedrock_fields(fields)?)
+                            }
+                            entity::EntityVerdict::SafetyBlocked(msg) => {
+                                safety_blocked = true;
+                                stats.entity_protected += 1;
+                                record_issue(
+                                    &mut stats.issues,
+                                    msg,
+                                    cell.entry.name().to_owned(),
+                                    cell.offset,
+                                    dst,
+                                );
+                                stats.skipped += 1;
+                                continue;
+                            }
+                            entity::EntityVerdict::Unsupported(msg) => {
+                                stats.entity_unsupported += 1;
+                                record_issue(
+                                    &mut stats.issues,
+                                    msg,
+                                    cell.entry.name().to_owned(),
+                                    cell.offset,
+                                    dst,
+                                );
+                                stats.skipped += 1;
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     let src_wet = cell.secondary.as_ref().is_some_and(bridge::is_still_water);
                     let Some(old_id) = tools::known(&self.current, dst) else {
                         stats.conflicts += 1;
+                        if migrated_entity.is_some() {
+                            stats.entity_protected += 1;
+                        }
                         if stats.first_conflict.is_none() {
                             stats.first_conflict = Some(dst);
                             stats.conflict_reason =
@@ -805,7 +1220,7 @@ impl Editor {
                     let old_wet = current_water_map.get(&dst).copied().unwrap_or(false);
                     let primary_diff = *old_state != display_state;
                     let wet_diff = src_wet != old_wet;
-                    if !primary_diff && !wet_diff {
+                    if !primary_diff && !wet_diff && migrated_entity.is_none() {
                         stats.skipped += 1;
                         continue;
                     }
@@ -839,9 +1254,14 @@ impl Editor {
                     if wet_diff {
                         secondary_writes.push((dst, src_wet));
                     }
+                    if let Some(be_payload) = migrated_entity {
+                        push_preview(&mut stats.entity_previews, cell.offset, dst, &be_payload);
+                        entity_writes.push((dst, Some(be_payload)));
+                        stats.entity_migrated += 1;
+                    }
                 }
             }
-            // Bedrock -> Java (verify reverse uniqueness + waterlogged + transform in Java)
+            // Bedrock -> Java (verify reverse uniqueness + first-batch entities + waterlogged + transform in Java)
             (AssetData::Bedrock(cells), "java") => {
                 for cell in cells {
                     let src_air = cell.entry.is_plain_air() && cell.secondary.is_none();
@@ -853,6 +1273,7 @@ impl Editor {
                         .apply_to_world(target, cell.offset)
                         .map_err(|_| "目标坐标超出整数范围")?;
                     if let Some(reason) = cell.entity_reason {
+                        stats.entity_unsupported += 1;
                         record_issue(
                             &mut stats.issues,
                             reason.to_owned(),
@@ -863,6 +1284,54 @@ impl Editor {
                         stats.skipped += 1;
                         continue;
                     }
+                    let converted_entity = if let Some(payload) = &cell.entity {
+                        let fields = payload.decode_bedrock()?;
+                        match entity::validate_bedrock_entity(&fields) {
+                            entity::EntityVerdict::SafetyBlocked(msg) => {
+                                safety_blocked = true;
+                                stats.entity_protected += 1;
+                                record_issue(
+                                    &mut stats.issues,
+                                    msg,
+                                    cell.entry.name().to_owned(),
+                                    cell.offset,
+                                    dst,
+                                );
+                                stats.skipped += 1;
+                                continue;
+                            }
+                            entity::EntityVerdict::Unsupported(msg) => {
+                                stats.entity_unsupported += 1;
+                                record_issue(
+                                    &mut stats.issues,
+                                    msg,
+                                    cell.entry.name().to_owned(),
+                                    cell.offset,
+                                    dst,
+                                );
+                                stats.skipped += 1;
+                                continue;
+                            }
+                            entity::EntityVerdict::Allow => {}
+                        }
+                        match entity::convert_bedrock_to_java(&fields, dst) {
+                            Ok(root) => Some(entity::EntityPayload::from_java_root(&root)?),
+                            Err(msg) => {
+                                stats.entity_unsupported += 1;
+                                record_issue(
+                                    &mut stats.issues,
+                                    msg,
+                                    cell.entry.name().to_owned(),
+                                    cell.offset,
+                                    dst,
+                                );
+                                stats.skipped += 1;
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     let src_wet = cell.secondary.as_ref().is_some_and(bridge::is_still_water);
                     let non_water = cell
                         .secondary
@@ -872,6 +1341,9 @@ impl Editor {
                     {
                         Ok(st) => st,
                         Err(issue) => {
+                            if converted_entity.is_some() {
+                                stats.entity_unsupported += 1;
+                            }
                             record_issue(
                                 &mut stats.issues,
                                 issue.reason().to_owned(),
@@ -885,6 +1357,9 @@ impl Editor {
                     };
                     let Some(old_id) = tools::known(&self.current, dst) else {
                         stats.conflicts += 1;
+                        if converted_entity.is_some() {
+                            stats.entity_protected += 1;
+                        }
                         if stats.first_conflict.is_none() {
                             stats.first_conflict = Some(dst);
                             stats.conflict_reason =
@@ -900,7 +1375,7 @@ impl Editor {
                     let (next_state, mut w) =
                         owf_world::tools::transform_block_state(&java_state, rotation, mirror, dst);
                     warnings.append(&mut w);
-                    if *old_state == next_state {
+                    if *old_state == next_state && converted_entity.is_none() {
                         stats.skipped += 1;
                         continue;
                     }
@@ -919,7 +1394,14 @@ impl Editor {
                     } else {
                         stats.replaced += 1;
                     }
-                    primary_writes.push((dst, next_state, None));
+                    if *old_state != next_state {
+                        primary_writes.push((dst, next_state, None));
+                    }
+                    if let Some(j_payload) = converted_entity {
+                        push_preview(&mut stats.entity_previews, cell.offset, dst, &j_payload);
+                        entity_writes.push((dst, Some(j_payload)));
+                        stats.entity_migrated += 1;
+                    }
                 }
             }
             _ => return Err("不支持的素材或目标平台组合"),
@@ -928,15 +1410,24 @@ impl Editor {
         if stats.conflicts > 0 {
             return Err("放置冲突：包含保护区、方块实体或未载入格，整笔已拒绝");
         }
-        if !allow_partial && !stats.issues.is_empty() {
+        if safety_blocked {
             return Err(
-                "严格模式拒绝：素材包含无法无损转换或有歧义的方块，可勾选“仅放置可靠部分”后重试",
+                "安全拒绝：素材包含命令方块、结构方块、战利品或危险交互事件，严禁复制或通过部分模式跳过",
             );
         }
-        if primary_writes.is_empty() && secondary_writes.is_empty() {
+        if !allow_partial && !stats.issues.is_empty() {
+            return Err(
+                "严格模式拒绝：素材包含无法无损转换或有歧义的方块/实体，可勾选“仅放置可靠部分”后重试",
+            );
+        }
+        if primary_writes.is_empty() && secondary_writes.is_empty() && entity_writes.is_empty() {
             return Err("没有匹配的放置变化，请检查目标坐标、空气选项或覆盖设置");
         }
-        let patch = tools::Patch::from_bridge(primary_writes, secondary_writes)?;
+        let patch = tools::Patch::from_bridge_with_entities(
+            primary_writes,
+            secondary_writes,
+            entity_writes,
+        )?;
         Ok((patch, dest, warnings, stats, (asset_id, asset_version)))
     }
 }
@@ -1276,33 +1767,355 @@ mod tests {
     #[test]
     fn classifies_bedrock_block_position_data_safely() {
         let make = |fields: Vec<(&str, NbtValue)>| {
-            NbtValue::Compound(vec![(
-                String::from("block_entity_data"),
-                NbtValue::Compound(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()),
-            )])
+            fields
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect::<Vec<_>>()
         };
-        assert!(
-            classify_bedrock_pos_data(&make(vec![(
+        assert!(matches!(
+            entity::validate_bedrock_entity(&make(vec![(
                 "id",
                 NbtValue::String(String::from("CommandBlock"))
-            )]))
-            .contains("命令方块")
-        );
-        assert!(
-            classify_bedrock_pos_data(&make(vec![
+            )])),
+            entity::EntityVerdict::SafetyBlocked(msg) if msg.contains("CommandBlock")
+        ));
+        assert!(matches!(
+            entity::validate_bedrock_entity(&make(vec![
                 ("id", NbtValue::String(String::from("Chest"))),
-                ("pairx", NbtValue::Int(1)),
-            ]))
-            .contains("双箱")
+                (
+                    "LootTable",
+                    NbtValue::String(String::from("loot_tables/chests/simple_dungeon.json"))
+                ),
+            ])),
+            entity::EntityVerdict::SafetyBlocked(msg) if msg.contains("LootTable")
+        ));
+        assert_eq!(
+            entity::validate_bedrock_entity(&make(vec![(
+                "id",
+                NbtValue::String(String::from("Chest"))
+            )])),
+            entity::EntityVerdict::Allow
         );
+        assert_eq!(
+            entity::validate_bedrock_entity(&make(vec![(
+                "id",
+                NbtValue::String(String::from("Sign"))
+            )])),
+            entity::EntityVerdict::Allow
+        );
+        assert!(matches!(
+            entity::validate_bedrock_entity(&make(vec![
+                ("id", NbtValue::String(String::from("Furnace"))),
+                ("BurnTime", NbtValue::Short(10)),
+            ])),
+            entity::EntityVerdict::Unsupported(_)
+        ));
         assert!(
-            classify_bedrock_pos_data(&make(vec![("id", NbtValue::String(String::from("Chest")))]))
-                .contains("单箱")
+            classify_bedrock_pos_data(&NbtValue::Compound(Vec::new()))
+                .is_some_and(|s| s.contains("非方块实体"))
         );
-        assert!(
-            classify_bedrock_pos_data(&make(vec![("id", NbtValue::String(String::from("Sign")))]))
-                .contains("告示牌")
+    }
+
+    fn build_bedrock_with_entities(
+        size: [i32; 3],
+        origin: [i32; 3],
+        palette: Vec<BedrockPaletteEntry>,
+        primary: Vec<i32>,
+        pos_data: Vec<(String, NbtValue)>,
+    ) -> Vec<u8> {
+        let vol = (size[0] * size[1] * size[2]) as usize;
+        let palette_items = palette
+            .into_iter()
+            .map(|e| NbtValue::Compound(e.raw_fields().to_vec()))
+            .collect();
+        let mut default_fields = vec![(
+            String::from("block_palette"),
+            NbtValue::List {
+                elem_type: 10,
+                items: palette_items,
+            },
+        )];
+        if !pos_data.is_empty() {
+            default_fields.push((
+                String::from("block_position_data"),
+                NbtValue::Compound(pos_data),
+            ));
+        }
+        write_le_root(&NbtRoot {
+            name: String::new(),
+            entries: vec![
+                (String::from("format_version"), NbtValue::Int(1)),
+                (
+                    String::from("size"),
+                    NbtValue::List {
+                        elem_type: 3,
+                        items: size.into_iter().map(NbtValue::Int).collect(),
+                    },
+                ),
+                (
+                    String::from("structure_world_origin"),
+                    NbtValue::List {
+                        elem_type: 3,
+                        items: origin.into_iter().map(NbtValue::Int).collect(),
+                    },
+                ),
+                (
+                    String::from("structure"),
+                    NbtValue::Compound(vec![
+                        (
+                            String::from("block_indices"),
+                            NbtValue::List {
+                                elem_type: 9,
+                                items: vec![
+                                    NbtValue::List {
+                                        elem_type: 3,
+                                        items: primary.into_iter().map(NbtValue::Int).collect(),
+                                    },
+                                    NbtValue::List {
+                                        elem_type: 3,
+                                        items: vec![NbtValue::Int(-1); vol],
+                                    },
+                                ],
+                            },
+                        ),
+                        (
+                            String::from("palette"),
+                            NbtValue::Compound(vec![(
+                                String::from("default"),
+                                NbtValue::Compound(default_fields),
+                            )]),
+                        ),
+                    ]),
+                ),
+            ],
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn bedrock_same_platform_entity_round_trip_and_safety_blocks() {
+        let ver = bridge::default_bedrock_version();
+        let air = BedrockPaletteEntry::new("minecraft:air", vec![], ver).unwrap();
+        let chest_b = BedrockPaletteEntry::new(
+            "minecraft:chest",
+            vec![(String::from("facing_direction"), NbtValue::Int(2))],
+            ver,
+        )
+        .unwrap();
+        let barrel_b = BedrockPaletteEntry::new(
+            "minecraft:barrel",
+            vec![
+                (String::from("facing_direction"), NbtValue::Int(1)),
+                (String::from("open_bit"), NbtValue::Byte(0)),
+            ],
+            ver,
+        )
+        .unwrap();
+        let sign_b = BedrockPaletteEntry::new(
+            "minecraft:standing_sign",
+            vec![(String::from("ground_sign_direction"), NbtValue::Int(0))],
+            ver,
+        )
+        .unwrap();
+
+        // Source asset: 3x1x1 with chest (with item), barrel, sign (Chinese + quotes + emoji).
+        let sign_text = "第一行\n\"引号\" 🧱\n\n末行";
+        let chest_be = NbtValue::Compound(vec![
+            (String::from("id"), NbtValue::String(String::from("Chest"))),
+            (String::from("x"), NbtValue::Int(0)),
+            (String::from("y"), NbtValue::Int(0)),
+            (String::from("z"), NbtValue::Int(0)),
+            (
+                String::from("CustomName"),
+                NbtValue::String(String::from("工具箱")),
+            ),
+            (
+                String::from("Items"),
+                NbtValue::List {
+                    elem_type: 10,
+                    items: vec![NbtValue::Compound(vec![
+                        (String::from("Slot"), NbtValue::Byte(4)),
+                        (
+                            String::from("Name"),
+                            NbtValue::String(String::from("minecraft:diamond")),
+                        ),
+                        (String::from("Count"), NbtValue::Byte(12)),
+                        (String::from("Damage"), NbtValue::Short(0)),
+                    ])],
+                },
+            ),
+        ]);
+        let barrel_be = NbtValue::Compound(vec![
+            (String::from("id"), NbtValue::String(String::from("Barrel"))),
+            (String::from("x"), NbtValue::Int(1)),
+            (String::from("y"), NbtValue::Int(0)),
+            (String::from("z"), NbtValue::Int(0)),
+        ]);
+        let sign_be = NbtValue::Compound(vec![
+            (String::from("id"), NbtValue::String(String::from("Sign"))),
+            (String::from("x"), NbtValue::Int(2)),
+            (String::from("y"), NbtValue::Int(0)),
+            (String::from("z"), NbtValue::Int(0)),
+            (String::from("IsWaxed"), NbtValue::Byte(1)),
+            (
+                String::from("FrontText"),
+                NbtValue::Compound(vec![
+                    (String::from("Text"), NbtValue::String(sign_text.to_owned())),
+                    (String::from("IgnoreLighting"), NbtValue::Byte(1)),
+                    (String::from("SignTextColor"), NbtValue::Int(-16_777_216)),
+                ]),
+            ),
+        ]);
+        let src_bytes = build_bedrock_with_entities(
+            [3, 1, 1],
+            [0, 0, 0],
+            vec![air.clone(), chest_b, barrel_b, sign_b],
+            vec![1, 2, 3],
+            vec![
+                (
+                    String::from("0"),
+                    NbtValue::Compound(vec![(String::from("block_entity_data"), chest_be)]),
+                ),
+                (
+                    String::from("1"),
+                    NbtValue::Compound(vec![(String::from("block_entity_data"), barrel_be)]),
+                ),
+                (
+                    String::from("2"),
+                    NbtValue::Compound(vec![(String::from("block_entity_data"), sign_be)]),
+                ),
+            ],
         );
-        assert!(classify_bedrock_pos_data(&NbtValue::Compound(Vec::new())).contains("非方块实体"));
+
+        // Target structure: 4x1x1 with negative origin [-17, 5, -1], index 3 has sibling data.
+        let target_bytes = build_bedrock_with_entities(
+            [4, 1, 1],
+            [-17, 5, -1],
+            vec![air],
+            vec![0, 0, 0, 0],
+            vec![(
+                String::from("0"),
+                NbtValue::Compound(vec![(String::from("keep_sibling"), NbtValue::Long(99))]),
+            )],
+        );
+        let (mut e, _) = Editor::open(target_bytes, i32::MIN, i32::MAX).unwrap();
+        let meta = e
+            .import_asset(e.token, String::from("ent.mcstructure"), src_bytes)
+            .unwrap();
+        assert_eq!(meta.entity_count, 3);
+        let prev = e
+            .run(
+                e.token,
+                Action::Tool {
+                    tool: Tool::Place {
+                        asset_id: meta.id,
+                        asset_version: meta.version,
+                        target: [-17, 5, -1],
+                        anchor: [0, 0, 0],
+                        orientation: Default::default(),
+                        empty: false,
+                        allow_partial: false,
+                    },
+                },
+            )
+            .unwrap();
+        let stats = prev.edit.unwrap().placement.unwrap();
+        assert_eq!(stats.entity_migrated, 3);
+        assert_eq!(stats.entity_previews.len(), 3);
+        assert_eq!(
+            stats.entity_previews[2].summary.sign_lines[1],
+            "\"引号\" 🧱"
+        );
+
+        // Commit, remove asset, save OWE1, reopen, undo/redo, export & independently verify.
+        e.run(e.token, Action::Commit).unwrap();
+        e.remove_asset(e.token, meta.id).unwrap();
+        let saved = e.export(e.token).unwrap();
+        let (mut reopened, _) = Editor::open(saved, i32::MIN, i32::MAX).unwrap();
+        let (exported, net) = reopened.export_structure(reopened.token).unwrap();
+        assert!(net >= 3);
+        let out = BedrockStructure::from_bytes(&exported, StructureLimits::default()).unwrap();
+        let out_chest = out.block_entity_data([-17, 5, -1]).unwrap().unwrap();
+        assert_eq!(entity::get_int(out_chest, "x"), Some(-17));
+        assert_eq!(entity::get_str(out_chest, "CustomName"), Some("工具箱"));
+        let out_sign = out.block_entity_data([-15, 5, -1]).unwrap().unwrap();
+        assert_eq!(entity::get_int(out_sign, "IsWaxed"), Some(1));
+        assert_eq!(
+            entity::find_field(out_sign, "FrontText").and_then(|v| v.field("Text")),
+            Some(&NbtValue::String(sign_text.to_owned()))
+        );
+        // Sibling field at index 0 must survive untouched.
+        let pd = out
+            .structure_field("palette")
+            .and_then(|p| p.field("default"))
+            .and_then(|d| d.field("block_position_data"))
+            .unwrap();
+        assert_eq!(
+            pd.field("0").unwrap().field("keep_sibling"),
+            Some(&NbtValue::Long(99))
+        );
+
+        // Undo removes entities cleanly; ordinary brush cannot overwrite committed chest.
+        reopened.run(reopened.token, Action::Undo).unwrap();
+        let (undone, n_undone) = reopened.export_structure(reopened.token).unwrap();
+        assert_eq!(n_undone, 0);
+        let undone_s = BedrockStructure::from_bytes(&undone, StructureLimits::default()).unwrap();
+        assert!(undone_s.block_entity_data([-17, 5, -1]).unwrap().is_none());
+        reopened.run(reopened.token, Action::Redo).unwrap();
+        let brush_over_chest: Action = serde_json::from_value(json!({
+            "action": "preview",
+            "stroke": {
+                "min": [-17, 5, -1],
+                "max": [-17, 5, -1],
+                "brush": { "id": "minecraft:glass" }
+            }
+        }))
+        .unwrap();
+        assert!(reopened.run(reopened.token, brush_over_chest).is_err());
+
+        // Security check: CommandBlock is hard-blocked even when allow_partial = true!
+        let cmd_bytes = build_bedrock_with_entities(
+            [1, 1, 1],
+            [0, 0, 0],
+            vec![BedrockPaletteEntry::new("minecraft:command_block", vec![], ver).unwrap()],
+            vec![0],
+            vec![(
+                String::from("0"),
+                NbtValue::Compound(vec![(
+                    String::from("block_entity_data"),
+                    NbtValue::Compound(vec![
+                        (
+                            String::from("id"),
+                            NbtValue::String(String::from("CommandBlock")),
+                        ),
+                        (
+                            String::from("Command"),
+                            NbtValue::String(String::from("say hi")),
+                        ),
+                    ]),
+                )]),
+            )],
+        );
+        let cmd_meta = e
+            .import_asset(e.token, String::from("cmd.mcstructure"), cmd_bytes)
+            .unwrap();
+        let err = e
+            .run(
+                e.token,
+                Action::Tool {
+                    tool: Tool::Place {
+                        asset_id: cmd_meta.id,
+                        asset_version: cmd_meta.version,
+                        target: [-14, 5, -1],
+                        anchor: [0, 0, 0],
+                        orientation: Default::default(),
+                        empty: false,
+                        allow_partial: true,
+                    },
+                },
+            )
+            .err()
+            .unwrap();
+        assert!(err.contains("安全拒绝"), "unexpected: {err}");
     }
 }
