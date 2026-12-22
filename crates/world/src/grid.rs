@@ -1,9 +1,11 @@
-//! 3D world coordinate paging conversion.
+//! 3D world coordinate paging conversion and generic sparse paged storage.
 //!
 //! Each page covers a `16 x 16 x 16` block cube (`PAGE_VOLUME == 4096`).
 //! World coordinates use signed 32-bit integers `[x, y, z]` and split into
 //! floor-divided page coordinates plus a local slot index ordered as
 //! `x + 16 * z + 256 * y`.
+
+use std::collections::HashMap;
 
 use crate::{PAGE_EDGE, page_offset};
 
@@ -64,4 +66,228 @@ pub fn join(page: [i32; 3], index: u16) -> Option<[i32; 3]> {
     let z = page[2].checked_mul(PAGE_EDGE)?.checked_add(lz)?;
 
     Some([x, y, z])
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Page<T> {
+    slots: Box<[Option<T>]>,
+    occupied: usize,
+}
+
+impl<T> Page<T> {
+    fn new() -> Self {
+        let mut slots = Vec::with_capacity(PAGE_VOLUME);
+        slots.resize_with(PAGE_VOLUME, || None);
+        Self {
+            slots: slots.into_boxed_slice(),
+            occupied: 0,
+        }
+    }
+}
+
+/// Generic sparse 3D container organized into `16 x 16 x 16` pages.
+///
+/// Pages are allocated on demand upon [`insert`](Self::insert) and
+/// automatically reclaimed when their last entry is removed. Missing cells
+/// return `None`, keeping unknown/unpopulated positions distinct from any
+/// caller-defined explicit value such as air (`Some(&0u8)`).
+///
+/// # Examples
+///
+/// ```
+/// use owf_world::grid::SparseGrid;
+///
+/// let mut grid = SparseGrid::new();
+/// assert_eq!(grid.get([0, 0, 0]), None);
+///
+/// // Explicit air is stored as a normal value and differs from a missing cell.
+/// assert_eq!(grid.insert([0, 0, 0], 0u8), None);
+/// assert_eq!(grid.get([0, 0, 0]), Some(&0u8));
+///
+/// // Replacing returns the previous value.
+/// assert_eq!(grid.insert([0, 0, 0], 4u8), Some(0u8));
+/// assert_eq!(grid.get([0, 0, 0]), Some(&4u8));
+///
+/// // Removing returns the previous value and reclaims the page once empty.
+/// assert_eq!(grid.remove([0, 0, 0]), Some(4u8));
+/// assert_eq!(grid.get([0, 0, 0]), None);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SparseGrid<T> {
+    pages: HashMap<[i32; 3], Page<T>>,
+}
+
+impl<T> Default for SparseGrid<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> SparseGrid<T> {
+    /// Creates an empty sparse grid with no allocated pages.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use owf_world::grid::SparseGrid;
+    ///
+    /// let grid: SparseGrid<u32> = SparseGrid::new();
+    /// assert_eq!(grid.get([0, 0, 0]), None);
+    /// ```
+    pub fn new() -> Self {
+        Self {
+            pages: HashMap::new(),
+        }
+    }
+
+    /// Returns a shared reference to the value at `at`, or `None` if unset.
+    ///
+    /// Reading from an unallocated page does not allocate memory.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use owf_world::grid::SparseGrid;
+    ///
+    /// let mut grid = SparseGrid::new();
+    /// assert_eq!(grid.get([-1, 16, -17]), None);
+    /// grid.insert([-1, 16, -17], "stone");
+    /// assert_eq!(grid.get([-1, 16, -17]), Some(&"stone"));
+    /// ```
+    pub fn get(&self, at: [i32; 3]) -> Option<&T> {
+        let (page_coord, index) = split(at);
+        let page = self.pages.get(&page_coord)?;
+        page.slots[usize::from(index)].as_ref()
+    }
+
+    /// Inserts `value` at `at`, allocating the page on demand.
+    ///
+    /// Returns the previous value if the cell was already occupied, or `None`
+    /// otherwise.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use owf_world::grid::SparseGrid;
+    ///
+    /// let mut grid = SparseGrid::new();
+    /// assert_eq!(grid.insert([1, 2, 3], 10), None);
+    /// assert_eq!(grid.insert([1, 2, 3], 20), Some(10));
+    /// assert_eq!(grid.get([1, 2, 3]), Some(&20));
+    /// ```
+    pub fn insert(&mut self, at: [i32; 3], value: T) -> Option<T> {
+        let (page_coord, index) = split(at);
+        let page = self.pages.entry(page_coord).or_insert_with(Page::new);
+        let slot = &mut page.slots[usize::from(index)];
+        let previous = slot.replace(value);
+        if previous.is_none() {
+            page.occupied += 1;
+        }
+        previous
+    }
+
+    /// Removes and returns the value at `at`, or `None` if unset.
+    ///
+    /// Removing from an unallocated page does not allocate memory. When the
+    /// last value in a page is removed, the empty page is immediately
+    /// reclaimed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use owf_world::grid::SparseGrid;
+    ///
+    /// let mut grid = SparseGrid::new();
+    /// grid.insert([0, 0, 0], 7);
+    /// assert_eq!(grid.remove([0, 0, 0]), Some(7));
+    /// assert_eq!(grid.remove([0, 0, 0]), None);
+    /// ```
+    pub fn remove(&mut self, at: [i32; 3]) -> Option<T> {
+        let (page_coord, index) = split(at);
+        let page = self.pages.get_mut(&page_coord)?;
+        let previous = page.slots[usize::from(index)].take()?;
+        page.occupied -= 1;
+        if page.occupied == 0 {
+            self.pages.remove(&page_coord);
+        }
+        Some(previous)
+    }
+
+    #[cfg(test)]
+    fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SparseGrid;
+
+    #[test]
+    fn get_and_remove_on_missing_page_do_not_allocate() {
+        let mut grid: SparseGrid<u8> = SparseGrid::new();
+        assert_eq!(grid.page_count(), 0);
+
+        assert_eq!(grid.get([0, 0, 0]), None);
+        assert_eq!(grid.get([-1, 16, -17]), None);
+        assert_eq!(grid.page_count(), 0);
+
+        assert_eq!(grid.remove([0, 0, 0]), None);
+        assert_eq!(grid.remove([-100, 50, -200]), None);
+        assert_eq!(grid.page_count(), 0);
+    }
+
+    #[test]
+    fn insert_allocates_one_page_per_distinct_page_coord() {
+        let mut grid = SparseGrid::new();
+        assert_eq!(grid.page_count(), 0);
+
+        grid.insert([0, 0, 0], 1u8);
+        grid.insert([15, 15, 15], 2u8);
+        assert_eq!(grid.page_count(), 1);
+
+        grid.insert([16, 0, 0], 3u8);
+        assert_eq!(grid.page_count(), 2);
+
+        grid.insert([-1, 0, 0], 4u8);
+        assert_eq!(grid.page_count(), 3);
+    }
+
+    #[test]
+    fn replace_does_not_inflate_occupied_count_or_leak_page() {
+        let mut grid = SparseGrid::new();
+        assert_eq!(grid.insert([3, 4, 5], 1u8), None);
+        assert_eq!(grid.insert([3, 4, 5], 2u8), Some(1u8));
+        assert_eq!(grid.insert([3, 4, 5], 3u8), Some(2u8));
+        assert_eq!(grid.page_count(), 1);
+
+        assert_eq!(grid.remove([3, 4, 5]), Some(3u8));
+        assert_eq!(grid.page_count(), 0);
+    }
+
+    #[test]
+    fn remove_last_entry_reclaims_empty_page() {
+        let mut grid = SparseGrid::new();
+        grid.insert([-1, 16, -17], 1u8);
+        grid.insert([-2, 16, -17], 2u8);
+        grid.insert([0, 0, 0], 3u8);
+        assert_eq!(grid.page_count(), 2);
+
+        // Removing a non-existent slot leaves occupied count and pages untouched.
+        assert_eq!(grid.remove([-3, 16, -17]), None);
+        assert_eq!(grid.page_count(), 2);
+
+        // Removing one of two entries keeps the page alive.
+        assert_eq!(grid.remove([-1, 16, -17]), Some(1u8));
+        assert_eq!(grid.page_count(), 2);
+
+        // Removing the last entry reclaims that page without affecting others.
+        assert_eq!(grid.remove([-2, 16, -17]), Some(2u8));
+        assert_eq!(grid.page_count(), 1);
+        assert_eq!(grid.get([0, 0, 0]), Some(&3u8));
+
+        // Removing the final entry across the grid leaves zero allocated pages.
+        assert_eq!(grid.remove([0, 0, 0]), Some(3u8));
+        assert_eq!(grid.page_count(), 0);
+    }
 }
