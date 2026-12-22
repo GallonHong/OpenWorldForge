@@ -4,29 +4,33 @@
 
 ## 起点与范围
 
-从包含本任务书的最新 `origin/main` 建 `feature/world-palette`。阅读 [协作约定](../../AGENTS.md)、[架构](../ARCHITECTURE.md)、[编辑契约与 A01](../CONTRACTS.md)、[现有网格](../../crates/world/src/grid.rs)和对应测试。沿用 Rust stable 和标准库。
+从 `origin/task/p1-world-02` 建 `feature/world-palette`。当前起点已合入主线 `530f763` 与已有方块分支 `e127333`。以下为增量要求，先核对基线，保留已实现的功能和测试。阅读 [协作约定](../../AGENTS.md)、[架构](../ARCHITECTURE.md)、[编辑契约与 A01](../CONTRACTS.md)、[现有网格](../../crates/world/src/grid.rs)和对应测试。沿用 Rust stable 和标准库。
 
-- 新增 `crates/world/src/block.rs`、`crates/world/src/palette.rs`、`crates/world/tests/palette.rs`、`crates/world/examples/palette_roundtrip.rs`、`docs/qa/P1-WORLD-02.md`。可在 `crates/world/src/palette/` 拆分子模块。在 `crates/world/src/lib.rs` 仅增加模块导出。
+- 扩展 `crates/world/src/block.rs`、`crates/world/src/palette.rs`，可补充 `crates/world/tests/block_palette.rs`，新增 `crates/world/tests/palette.rs`、`crates/world/examples/palette_roundtrip.rs`、`docs/qa/P1-WORLD-02.md`。可在 `crates/world/src/palette/` 拆分子模块。已有模块已导出，无须重建。
 - 复用 `grid::{split, join, PAGE_VOLUME, SparseGrid}`。保持已有接口、依赖、锁文件、CI、会话、编辑器和同学的 A01 文档不变。
 - 范围为普通整块、显式空气、未知格和内存快照。流体、方块实体、文件格式暂不接入。保护区、版本、预览、撤销和事务留给 Codex。
 
 ## 1 · 有类型的方块状态
 
-在 `block` 模块提供 `BlockState`、`PropertyValue` 和明确的构造错误。支持带命名空间的 ID、无属性方块、显式 `minecraft:air`，属性至少覆盖 Bool、Int(i32)、String。拒绝缺失或空命名空间、空路径、含空白的 ID、空属性名与重复属性名。输入必须能表达重复项。保留合法自定义命名空间和属性。
+沿用 `block` 中的 `BlockState`、`PropertyValue`，新增从键值对序列严格构造的入口与重复属性错误。保留 `set_property` 主动替换已有属性的语义，重复项拒绝只用于严格构造。支持带命名空间的 ID、无属性方块、显式 `minecraft:air`，属性至少覆盖 Bool、Int(i32)、String。拒绝缺失或空命名空间、空路径、含空白的 ID、空属性名与重复属性名。输入必须能表达重复项。保留合法自定义命名空间和属性。
 
 属性顺序不影响相等性和哈希。整数 1、布尔 true 与字符串 "1" 必须是不同状态。提供只读访问器和空气构造方式。状态不含坐标或调色板编号。
 
 ## 2 · 单页调色板
 
-实现 `palette::PalettePage`。新页含 4096 个未知位置，按上一轮索引顺序定位。支持新建、查询、覆盖、移除、已知格数和有效状态数。用 Result 区分越界错误和有效未知格，用 Option 区分未知与空气。写入或移除返回旧值。读取不分配条目，重复写入同值不改变计数。
+直接扩展 `palette::PalettedPage<T>` 与 `Palette<T>`，不要另造 `PalettePage`。保留原有 `get`、`remove` 的 Option 行为，为越界检测提供 `try_get` 和 `try_remove`。新页含 4096 个未知位置，按上一轮索引顺序定位。支持新建、查询、覆盖、移除、已知格数和有效状态数。用 Result 区分越界错误和有效未知格，用 Option 区分未知与空气。写入或移除返回旧值。读取不分配条目，重复写入同值不改变计数。
 
-格子只保存局部索引。同页相同状态共享一条记录。覆盖和移除更新引用数，最后一个引用消失后释放或复用槽位。填满 4096 种状态后仍能替换一格。避免单格写入时复制整页或扫描全部位置。不同页的编号不能用于跨页相等判断。
+格子只保存局部索引。同页相同状态共享一条记录。覆盖和移除更新引用数，区分仍在使用的状态数和包括废弃项的表长，继续兼容已有 compact 前保留废弃项的测试。最后一个引用消失时不再计入活跃值，整理或达到容量时回收。填满 4096 种状态后仍能替换一格。避免单格写入时复制整页或扫描全部位置。不同页的编号不能用于跨页相等判断。
 
 ## 3 · 批处理、整理与内存快照
 
 - 批量接口以页内索引和可选目标状态为输入。空批次无变化，同索引同值去重，不同值或任一越界整批拒绝。错误时逐格内容和统计量均不变。返回真正变化的格数。规则只用于本模块。
 - 整理时清除废弃槽位。导出独立快照，包括状态表和 4096 个位置的索引。按局部序号从小到大首次遇到的顺序生成规范状态表。未知标记不能挤占 4096 种有效状态容量。等价内容即使写入顺序不同，快照也要相同。
 - 从快照恢复时拒绝错误长度、悬空引用、重复状态、过多条目等畸形输入。提供可测试的错误类型。损坏输入不得触发 panic 或留下部分写入。仅供内存往返，不制定磁盘格式。
+
+### 补充目标 · 位压缩索引往返
+
+在原有 `bit_width()` 上实现内存中的紧凑索引表示。建议独立 4096 位已知标记，已知单一状态允许零位索引，全未知时状态表为空。明确位序和跨 u64 边界的布局。测试 0、1、2、3、5、8、11、12 位、长度错误和超过表长的编号。与普通快照比较，整页往返逐格相等。不要用局部 ID 作为跨页状态标识。只做纯 Rust 内存转换，先不接压缩库、二进制文件或网络。
 
 ## 4 · 验收、示例与成本
 
