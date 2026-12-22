@@ -12,6 +12,8 @@
 node_modules/
 .pnpm-store/
 target/
+apps/desktop/src-tauri/gen/
+.vite/
 dist/
 coverage/
 playwright-report/

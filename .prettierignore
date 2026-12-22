@@ -1,0 +1,8 @@
+**/dist
+**/target
+**/gen
+**/test-results
+**/playwright-report
+pnpm-lock.yaml
+*.md
+**/*.md

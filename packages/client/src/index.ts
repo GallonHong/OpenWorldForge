@@ -1,0 +1,38 @@
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import fixture from '../../../contracts/bootstrap.example.json';
+
+export interface Bootstrap {
+  protocolVersion: 1;
+  engineVersion: string;
+  pageEdge: 16;
+}
+export type Connection = { source: 'desktop' | 'fixture'; info: Bootstrap };
+
+// Keep runtime checks compatible with the desktop CSP (no dynamic code generation).
+export function parseBootstrap(value: unknown): Bootstrap {
+  if (
+    value &&
+    typeof value === 'object' &&
+    Object.keys(value).length === 3 &&
+    'protocolVersion' in value &&
+    value.protocolVersion === 1 &&
+    'engineVersion' in value &&
+    typeof value.engineVersion === 'string' &&
+    /^\d+\.\d+\.\d+$/.test(value.engineVersion) &&
+    'pageEdge' in value &&
+    value.pageEdge === 16
+  ) {
+    return {
+      protocolVersion: value.protocolVersion,
+      engineVersion: value.engineVersion,
+      pageEdge: value.pageEdge,
+    };
+  }
+  throw new Error('启动响应与协议 v1 不匹配');
+}
+
+export async function connect(): Promise<Connection> {
+  if (!isTauri()) return { source: 'fixture', info: parseBootstrap(fixture) };
+  // A desktop IPC error must remain visible. Never substitute sample data on failure.
+  return { source: 'desktop', info: parseBootstrap(await invoke('bootstrap')) };
+}

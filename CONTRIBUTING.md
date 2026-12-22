@@ -1,13 +1,13 @@
 # 参与 OpenWorldForge
 
-项目处于架构评审阶段。第一轮欢迎用例、界面草图和技术方案。请先阅读[架构](docs/ARCHITECTURE.md)、[编辑契约](docs/CONTRACTS.md)和[首轮任务](docs/ROADMAP.md)。
+当前已进入 P1 工程搭建阶段。请先阅读[架构](docs/ARCHITECTURE.md)、[编辑契约](docs/CONTRACTS.md)和[开发指南](docs/DEVELOPMENT.md)。
 
 ## 提交步骤
 
 1. 在 Issue 或 PR 中说明要解决的问题、允许修改的模块、输入样本和可以观察到的结果。优先选能单独复核的小任务。
 2. 从最新的 `main` 开短分支，例如 `docs/a01-viewport`。没有写入权限时可通过 Fork 发起 PR。
 3. 协议变化要附输入、输出、失败示例与兼容性说明。涉及锁定或写入时至少提供一个拒绝样例。
-4. 提交前用 `git diff --check` 和 `git diff --cached --check` 检查变更。只暂存本次需要的文件。当前还没有程序构建与测试命令。
+4. 提交前用 `git diff --check` 和 `git diff --cached --check` 检查变更。只暂存本次需要的文件。运行 `pnpm check` 以及相关的界面或桌面测试。仅有前端环境时运行 `pnpm check:web`，并说明未运行的检查。
 5. 在 PR 中列出实际验证、尚未验证和复现方法。由另一位贡献者按同一份样本独立复核后再合并。
 
 ## 数据与来源

@@ -1,0 +1,13 @@
+{
+  "name": "@owf/client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@tauri-apps/api": "^2.10.0"
+  },
+  "devDependencies": {
+    "ajv": "^8.18.0"
+  }
+}

@@ -1,12 +1,23 @@
 # OpenWorldForge
 
-**面向 Minecraft 的离线优先世界编辑器设计。** 从一栋可编辑的建筑开始，把手工雕刻、程序化生成与可选的 MCP 建筑工作台放进同一个工程。
+**面向 Minecraft 的离线优先世界编辑器。** 目标是在同一个工程中支持建筑编辑、地形雕刻、程序化生成和可选的 MCP 建筑工作台。
 
-OpenWorldForge is a planned open-source desktop editor for Minecraft worlds. The first milestone is a small, reversible building edit with a protected ground floor.
+OpenWorldForge is an early-stage desktop editor for Minecraft worlds. The current bootstrap displays a read-only 3D scene and verifies the Rust connection.
 
-> **项目状态 · 架构已确定，尚无可运行程序。** 仓库目前提供技术决策、首版编辑契约和协作任务。没有安装包、游戏素材或内置模型服务。
+> **P1-01 · 工程骨架。** 目前可运行只读的“松林小屋”视口。可旋转、平移、缩放，切换视角、网格和线框。方块编辑、存档交换和 MCP 工作台尚未实现。
 
-## 第一个可演示场景
+## 启动
+
+先按[开发指南](docs/DEVELOPMENT.md)准备 Node.js 24、pnpm 11 和 Rust stable MSVC。Windows 桌面还需要 WebView2、C++ 构建工具和 Windows SDK。
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+单独开发前端可用 `pnpm dev:web`，浏览器会明确标注模拟数据。两种模式共用端口，任选一种启动。使用 `pnpm check` 检查项目，`pnpm build` 构建 Windows 可执行文件。
+
+## P1 后续目标
 
 打开一栋两层商铺，锁住首层和东侧桥头，把二层的一块石砖换成圆石。预览只显示这一个变化。提交后可以撤销、重做和重开工程。若在预览期间另一位作者修改了窗户，旧预览必须停止提交，保留新窗户。
 

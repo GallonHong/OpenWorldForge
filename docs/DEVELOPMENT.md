@@ -1,0 +1,52 @@
+# P1-01 开发与验证
+
+目标是让第二位贡献者能独立打开同一份三维示例，核对前端和 Rust 的通信。当前没有世界编辑、工程保存、MCP 服务、导入或导出。示例中的几何在本地创建，不读取任何游戏资源。
+
+## Windows 准备
+
+- 安装 Git 和 Node.js 24。在 PowerShell 中运行 `npm install --global pnpm@11.24.0`，已有匹配版本可跳过。
+- 完整桌面开发需要 [Tauri Windows 前置条件](https://v2.tauri.app/start/prerequisites/)，包括 Visual Studio 的“使用 C++ 的桌面开发”工作负载、Windows SDK 和 WebView2 Runtime。
+- 通过 [rustup](https://rustup.rs/) 安装 stable MSVC 工具链，重新打开终端，执行 `rustup component add rustfmt clippy`。使用 `rustc -Vv` 确认 host 为 `x86_64-pc-windows-msvc`。本轮在 Windows x64 验证。
+- 只开发面板、检查浏览器预览时，使用 Git、Node 与 pnpm 即可。桌面版和浏览器预览共用 1420 端口，同一时间启动一个。
+
+### 首次打开
+
+在仓库根目录运行。首次安装要下载依赖，Rust 首次编译需要几分钟。
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+看到松林小屋和底部的“Rust 引擎已连接”后，使用鼠标左键拖动旋转，右键平移，滚轮缩放。右上角可以切换轴测、正视、俯视、网格和线框并复位。退出窗口会结束桌面开发会话。
+
+### 浏览器单独开发
+
+```powershell
+pnpm dev:web
+```
+
+打开 [本机预览](http://127.0.0.1:1420/)。状态栏应为“浏览器模拟数据”。浏览器使用[同一份样本](../contracts/bootstrap.example.json)，不具备桌面写入能力。桌面连接失败会显示错误，不能用模拟结果冒充成功。
+
+### 构建与验证
+
+| 命令 | 用途 |
+| --- | --- |
+| `pnpm format` | 用 Prettier 和 rustfmt 格式化源码 |
+| `pnpm check:web` | 格式、TypeScript、Vitest 和 Vite 构建 |
+| `pnpm check:rust` | rustfmt、Clippy 和 Rust 单元测试 |
+| `pnpm check` | 顺序运行两端检查 |
+| `pnpm exec playwright install --only-shell chromium` | 首次安装浏览器测试运行时 |
+| `pnpm test:e2e` | 自动启动独立 Vite 实例，测试浏览器渲染和视口工具。先退出已有开发服务 |
+| `pnpm build` | 构建嵌入前端的 Windows EXE，不生成安装包 |
+| `pnpm test:desktop` | 构建后启动 Release 程序，核对真实 IPC 和画布重绘。只在测试子进程中使用独立 WebView2 测试目录和随机本机调试端口 |
+
+双击 `target\release\openworldforge.exe` 可独立打开已构建的示例，运行需要 WebView2。直接执行 `cargo build --release` 不包含 Tauri 的完整前端打包步骤，请使用 `pnpm build`。测试截图位于 `test-results` 下，下一轮 Playwright 运行会清理该目录。
+
+## 故障定位
+
+- 找不到 Cargo 时，重新打开终端和 IDE，检查 `Get-Command cargo` 及用户 PATH 中的 `.cargo\bin`。
+- 缺少 linker 或系统库时，检查 MSVC 和 Windows SDK，避免混用 GNU 工具链。
+- 端口冲突时，先核对本项目是否已经运行。不要终止其他项目的进程。
+- 窗口显示初始化错误时，核对 WebGL 2、WebView2 和 `contracts/bootstrap.schema.json`。只通过 Web 测试不能证明桌面 IPC 成功。
+- 首次构建如长时间停在依赖下载阶段，先检查 npm 和 crates.io 的网络访问，保留两份锁文件。
