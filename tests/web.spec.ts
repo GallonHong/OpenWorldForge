@@ -173,6 +173,37 @@ test('resource layers change the pixels while preserving the selected block', as
   expect(errors).toEqual([]);
 });
 
+test('material ledger filters current counts and copies just the matching rows', async ({
+  page,
+  context,
+}, info) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  await page.getByRole('button', { name: '体素示例', exact: true }).click();
+  const panel = page.getByRole('region', { name: '材料清单', exact: true });
+  const rows = panel.locator('tbody tr');
+  await expect(rows).toHaveCount(5);
+  await expect(rows.first().locator('td')).toHaveText(['dirt', '117', '117']);
+  await panel.screenshot({ path: info.outputPath('ledger.png') });
+  const search = panel.getByLabel('按方块 ID 筛选');
+  await search.fill('OAK');
+  await expect(rows).toHaveCount(1);
+  await panel.getByRole('button', { name: '复制筛选结果为 CSV' }).click();
+  await expect(panel.getByRole('status')).toHaveText('已复制 1 种材料');
+  expect((await page.evaluate(() => navigator.clipboard.readText())).split(/\r?\n/)).toEqual([
+    '"方块 ID","格数","预估用量"',
+    '"minecraft:oak_log","8","8"',
+  ]);
+  await search.fill('missing');
+  await expect(panel).toContainText('没有匹配的方块');
+  await search.press('Escape');
+  await expect(rows).toHaveCount(5);
+  await page.setViewportSize({ width: 780, height: 520 });
+  await expect(search).toBeVisible();
+  expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
 test('voxel preview picks an individual block and returns to the original scene', async ({
   page,
 }) => {
