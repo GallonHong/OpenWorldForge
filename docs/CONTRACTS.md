@@ -26,6 +26,12 @@
 
 桌面命令 `export_structure({token})` 只接受当前已提交的基岩结构会话，返回 [新文件路径, 净修改格数]。导出从原始字节生成独立副本，不使用客户端网格或剖切图像。失败不新建最终文件，不变更工作副本、游标、令牌或工程保存状态。限制见[编辑指南](EDITING.md)与[编解码验收](qa/P1-STRUCT-01.md)。
 
+## Sponge 蓝图传输
+
+`source=schem` 对应 Java Sponge 蓝图。打开蓝图或带此源文件的 OWE1 时，客户端重新解析原始 Gzip 内容。只在 voxel_preview 的 9 字节请求头后加入临时 OWS1 帧，依次为 ASCII 标志、4 字节小端 JSON 长度、UTF-8 JSON（size、offset、palette、entities）、小端 u16 方块索引、原始 Gzip 或完整 OWE1。头部 JSON 最大 4 MiB，网格最多一百万格。零号为空气。entities 是带实体格子的线性序号。局部序为 x + width × (z + length × y)，世界坐标只加一次 offset。OWS1 不写入工程文件。
+
+导出时 `schematic_delta({token})` 仅返回已提交的净修改，结构与[样本](../contracts/schematic-delta.example.json)一致，writes 是 [世界 x, y, z, 本次调色板索引]。客户端用原始蓝图应用差异并重新解码核对，`save_schematic` 接收 8 字节小端令牌和压缩内容，Rust 再检查会话与预览状态，仅在预设目录独占创建新文件。语义回读由客户端完成，Rust 不维护第二套 Sponge 编解码器。
+
 ## 空间和状态
 
 - 坐标使用整数三元组 `[x, y, z]`，单位为方块。X 向东，Y 向上，Z 向南。包围盒的 min 和 max 都计入选区。范围倒置时拒绝请求。

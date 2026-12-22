@@ -47,3 +47,6 @@ export function guardDesktopClose(canClose: () => boolean) {
     if (!canClose()) event.preventDefault();
   });
 }
+export async function exportSchematic(token: number, info: import('./blueprints').BlueprintInfo) {
+  return (await import('./blueprints')).exportSchematic(token, info);
+}

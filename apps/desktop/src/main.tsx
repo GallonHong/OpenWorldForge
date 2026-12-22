@@ -40,6 +40,7 @@ import {
   editWorld,
   saveCopy,
   exportStructure,
+  exportSchematic,
   type EditAction,
   type Selection,
   loadPreview,
@@ -117,7 +118,9 @@ function App() {
   const [saved, setSaved] = useState('');
   const edit = world?.data.edit;
   const blank =
-    world?.data.source === 'bedrock' && !world.data.pages.length
+    world &&
+    (world.data.source === 'bedrock' || world.data.source === 'schem') &&
+    !world.data.pages.length
       ? { min: world.data.min, max: world.data.min }
       : null;
   const boxTarget = targetBox(block, range ?? blank);
@@ -251,12 +254,21 @@ function App() {
     }
   }
   async function saveStructure() {
-    if (!edit || !world || world.data.source !== 'bedrock' || busy || pending) return;
+    if (
+      !edit ||
+      !world ||
+      (world.data.source !== 'bedrock' && !world.input.blueprint) ||
+      busy ||
+      pending
+    )
+      return;
     setBusy(true);
     setExporting(true);
     setLoadError('');
     try {
-      const [path, count] = await exportStructure(edit.token);
+      const [path, count] = world.input.blueprint
+        ? await exportSchematic(edit.token, world.input.blueprint)
+        : await exportStructure(edit.token);
       setExported(count);
       setSaved(path);
     } catch (reason) {
@@ -583,7 +595,7 @@ function App() {
           ref={files}
           hidden
           disabled={busy || !desktop}
-          accept=".mca,.mcstructure,.owfedit"
+          accept=".mca,.mcstructure,.schem,.owfedit"
           aria-label="选择世界文件"
           onChange={(e) => {
             const file = e.currentTarget.files?.[0];
@@ -596,7 +608,7 @@ function App() {
           label={desktop ? '打开世界' : '体素示例'}
           title={
             desktop
-              ? '打开 Java 区域 (.mca)、基岩版结构 (.mcstructure) 或工程副本 (.owfedit)'
+              ? '打开 Java 区域 (.mca)、蓝图 (.schem)、基岩版结构 (.mcstructure) 或工程副本 (.owfedit)'
               : '查看石门遗址 · 本地文件请用桌面版'
           }
           onClick={desktop ? () => files.current?.click() : demo}
@@ -670,6 +682,15 @@ function App() {
               disabled={busy || !!pending}
               onClick={() => void save()}
             />
+            {world?.input.blueprint && (
+              <ToolButton
+                icon={FileOutput}
+                label="导出蓝图"
+                title="导出 Sponge 蓝图副本 (.schem)"
+                disabled={busy || !!pending}
+                onClick={() => void saveStructure()}
+              />
+            )}
             {world?.data.source === 'bedrock' && (
               <ToolButton
                 icon={FileOutput}
@@ -976,7 +997,13 @@ function App() {
       </footer>
       {saved && (
         <Dialog
-          title={exported === undefined ? '工程副本已保存' : '基岩版结构已导出'}
+          title={
+            exported === undefined
+              ? '工程副本已保存'
+              : world?.input.blueprint
+                ? 'Java 蓝图已导出'
+                : '基岩版结构已导出'
+          }
           onClose={() => setSaved('')}
         >
           {exported === undefined ? (
@@ -1013,7 +1040,21 @@ function App() {
             ) : (
               <>
                 <strong>OpenWorldForge · 视口预览</strong>
-                <p>当前场景只用于查看，显隐和选择仅影响本次预览。</p>
+                <p>
+                  {edit
+                    ? '正在编辑本地工作副本，源文件保持不变。'
+                    : '当前场景只用于查看，显隐和选择仅影响本次预览。'}
+                </p>
+                <p>蓝图读写采用 Archivox 2.0.2 · © 2026 ariamather · Apache-2.0</p>
+                <p>
+                  <a href="/licenses/Archivox-LICENSE.txt" target="_blank" rel="noreferrer">
+                    许可
+                  </a>{' '}
+                  ·{' '}
+                  <a href="/licenses/Archivox-NOTICE.txt" target="_blank" rel="noreferrer">
+                    来源声明
+                  </a>
+                </p>
                 {connection && (
                   <p>
                     {connection.source === 'desktop' ? 'Tauri · Rust' : '浏览器 · 模拟数据'} v

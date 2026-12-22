@@ -5,6 +5,7 @@ import { createServer } from 'node:net';
 import { resolve } from 'node:path';
 import { readFile, unlink } from 'node:fs/promises';
 import { structureFixture, regionFixture } from './voxel-inputs';
+import { createSchematic, decodeSchematic, encodeSchematic } from '../packages/client/src/archivox';
 import { textureArchive } from './material-inputs';
 
 // Select a fresh loopback port per launch. WebView2 does not consistently
@@ -536,5 +537,89 @@ test('export a separate verified mcstructure from a saved tool edit', async ({},
     });
     await btn('返回小屋').click();
     await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+  });
+});
+test('use Archivox to open, edit, save, reopen and export a Sponge blueprint', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  const wood = 'minecraft:oak_log[axis=y]';
+  const source = await encodeSchematic(
+    { ...createSchematic({ width: 3, height: 1, length: 1 }, 3700), offset: [-17, 70, -3] },
+    [0, 1, 2].map((x) => ({ x, y: 0, z: 0, state: wood })),
+  );
+  await withDesktop(info.outputPath('sponge'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const picker = page.locator('input[aria-label="选择世界文件"]');
+    const canvas = page.locator('canvas');
+    const dialogPath = async () => {
+      const path = await page.locator('.saved-path').innerText();
+      expect(path).toMatch(
+        /OpenWorldForge[\\/](Projects|Exports)[\\/](world|blueprint)-\d+\.(owfedit|schem)$/,
+      );
+      await b('关闭').click();
+      return path;
+    };
+    await picker.setInputFiles({
+      name: 'arch.schem',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from(source),
+    });
+    await expect(page.getByText('Java · Sponge 蓝图')).toBeVisible();
+    await expect(page.getByText('Sponge v3 · Java 3700')).toBeVisible();
+    await expect(b('导出结构')).toHaveCount(0);
+    await page.getByLabel('切换视角').selectOption('top');
+    await canvas.click();
+    await expect(page.locator('.state-title')).toContainText('minecraft:oak_log');
+    await expect(page.getByText('-16, 70, -3', { exact: true })).toBeVisible();
+    await page.getByLabel('编辑材质').selectOption({ label: '橡木楼梯 · 东' });
+    await b('预览').click();
+    await expect(b('应用修改')).toBeVisible();
+    await expect(b('导出蓝图')).toBeDisabled();
+    await b('应用修改').click();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    await b('另存工程').click();
+    const project = await dialogPath();
+    const archive = await readFile(project);
+    expect(archive.readUInt32LE(4)).toBe(source.length);
+    expect(archive.subarray(8, 8 + source.length).equals(source)).toBe(true);
+    await b('返回小屋').click();
+    await picker.setInputFiles(project);
+    await expect(page.getByText('工作副本 · r1')).toBeVisible();
+    if ((await readFile(project)).equals(archive)) await unlink(project);
+    await b('撤销').click();
+    await expect(page.getByText('未保存 · r2')).toBeVisible();
+    await b('重做').click();
+    await expect(page.getByText('未保存 · r3')).toBeVisible();
+    await b('导出蓝图').click();
+    await expect(page.getByText('Java 蓝图已导出')).toBeVisible();
+    const file = await dialogPath();
+    const output = await readFile(file);
+    const result = await decodeSchematic(new Uint8Array(output));
+    expect(result.offset).toEqual([-17, 70, -3]);
+    expect(result.dataVersion).toBe(3700);
+    expect(result.blocks.map((b) => b.state)).toEqual([
+      wood,
+      'minecraft:oak_stairs[facing=east,half=bottom,shape=straight]',
+      wood,
+    ]);
+    await expect(page.getByText('未保存 · r3')).toBeVisible();
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await b('返回小屋').click();
+    await picker.setInputFiles(file);
+    await expect(page.getByText('工作副本 · r0')).toBeVisible();
+    await canvas.click();
+    await expect(page.locator('.state-title')).toContainText('minecraft:oak_stairs');
+    await expect(page.locator('.block-swatch').first()).toBeVisible();
+    await page.screenshot({ path: info.outputPath('sponge.png') });
+    if ((await readFile(file)).equals(output)) await unlink(file);
+    await picker.setInputFiles({
+      name: 'broken.schem',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from(source.subarray(0, 18)),
+    });
+    await expect(page.getByRole('alert')).toBeVisible();
+    await expect(page.locator('.state-title')).toContainText('minecraft:oak_stairs');
   });
 });

@@ -6,7 +6,12 @@ import { blockColor, type BlockHit, type TextureReport } from '@owf/viewport';
 import './world.css';
 
 export type LoadedWorld = { input: VoxelInput; data: VoxelPreview; slice?: Slice };
-export const sourceNames = { java: 'Java · 区域', bedrock: '基岩版 · 结构', demo: '体素示例' };
+export const sourceNames = {
+  schem: 'Java · Sponge 蓝图',
+  java: 'Java · 区域',
+  bedrock: '基岩版 · 结构',
+  demo: '体素示例',
+};
 const faces = ['−X 西', '+X 东', '−Y 下', '+Y 上', '−Z 北', '+Z 南'];
 function swatch(id: string, thumbnail?: string) {
   if (thumbnail) return <img className="block-swatch" alt="" src={thumbnail} />;
@@ -59,6 +64,24 @@ export function WorldPanel({
           {sourceNames[data.source]}
           {data.chunks > 0 && ' · ' + data.chunks + ' 区块'}
         </Property>
+        {input.blueprint && (
+          <>
+            <Property label="蓝图版本">
+              Sponge v{input.blueprint.version} · Java {input.blueprint.dataVersion}
+            </Property>
+            {input.blueprint.entities > 0 && (
+              <p className="world-note">已保护 {input.blueprint.entities} 个方块实体</p>
+            )}
+            {input.blueprint.version !== 3 && (
+              <p className="world-note">修改后将导出 Sponge v3 副本</p>
+            )}
+            {input.blueprint.warnings.map((warning, i) => (
+              <p key={i} className="world-note">
+                {warning}
+              </p>
+            ))}
+          </>
+        )}
         {region && (
           <label className="world-region">
             中心区块

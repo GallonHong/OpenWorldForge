@@ -59,18 +59,7 @@ impl Editor {
                     .or_insert(Some(i));
             }
         }
-        // Base palette indices are stable in this session but unrelated to raw NBT indices.
-        let mut coordinates = BTreeSet::new();
-        for effect in &self.effects[..self.history.cursor] {
-            for &at in &effect.cells {
-                if self.current.grid.get(at) != self.base.grid.get(at) {
-                    coordinates.insert(at);
-                    if coordinates.len() > options.max_ops {
-                        return Err("单次结构导出最多包含 65,536 格净修改，请先另存工程".into());
-                    }
-                }
-            }
-        }
+        let coordinates = self.net_changes(options.max_ops)?;
         let mut entries = Vec::with_capacity(coordinates.len());
         for at in coordinates {
             let id = tools::known(&self.current, at).ok_or("目标超出结构范围")?;

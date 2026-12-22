@@ -1,4 +1,6 @@
 //! Single-user working copy. Each mutation is validated and meshed before it replaces the live state.
+mod schematic;
+pub use schematic::SchematicDelta;
 mod structure;
 #[cfg(test)]
 mod tool_tests;
@@ -156,7 +158,7 @@ impl Stroke {
         let batch = apply_operation(&selection, &op, budget, |at| {
             tools::known(world, at).map(|id| world.states[id as usize].clone())
         })
-        .map_err(|_| "选区包含未载入的格子，整笔修改已拒绝")?;
+        .map_err(|_| "选区包含未载入的格子或受保护的方块实体，整笔修改已拒绝")?;
         if self.empty_only
             && selection
                 .iter()
@@ -265,6 +267,7 @@ pub struct Editor {
 }
 impl Editor {
     pub fn open(input: Vec<u8>, low: i32, high: i32) -> Result<(Self, Preview)> {
+        let (blueprint, input) = schematic::unpack(input)?;
         let (source, history) = if input.starts_with(MAGIC) {
             let header = input.get(4..8).ok_or("工程头不完整")?;
             let size = u32::from_le_bytes(header.try_into().unwrap()) as usize;
@@ -280,7 +283,12 @@ impl Editor {
         } else {
             (input, History::default())
         };
-        let base = if source == [0] {
+        let base = if let Some(view) = blueprint {
+            if !source.starts_with(&[0x1f, 0x8b, 8]) || source.len() > owf_formats::LIMIT {
+                return Err("无效的 Sponge 蓝图源文件");
+            }
+            view
+        } else if source == [0] {
             voxels::demo()?
         } else {
             owf_formats::decode(&source)?
@@ -433,7 +441,7 @@ impl Editor {
             if rebuild_all { &[] } else { &self.cache },
             &effect.invalidate,
             !rebuild_all
-                || (world.source == "bedrock"
+                || (matches!(world.source, "bedrock" | "schem")
                     && world.pages.is_empty()
                     && world.max[1] >= low
                     && world.min[1] <= high),
@@ -470,6 +478,21 @@ impl Editor {
         self.low = low;
         self.high = high;
         Ok(result)
+    }
+    // Source palette IDs remain stable as the edit session only appends new states.
+    fn net_changes(&self, limit: usize) -> Result<BTreeSet<[i32; 3]>> {
+        let mut changed = BTreeSet::new();
+        for effect in &self.effects[..self.history.cursor] {
+            for &at in &effect.cells {
+                if self.current.grid.get(at) != self.base.grid.get(at) {
+                    changed.insert(at);
+                    if changed.len() > limit {
+                        return Err("单次结构导出最多包含 65,536 格净修改，请先另存工程");
+                    }
+                }
+            }
+        }
+        Ok(changed)
     }
     pub fn export(&self, token: u64) -> Result<Vec<u8>> {
         if token != self.token || self.pending.is_some() {

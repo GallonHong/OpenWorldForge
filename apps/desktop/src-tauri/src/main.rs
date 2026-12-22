@@ -21,7 +21,12 @@ async fn voxel_preview(
     if data.len() < 10 || data[0] != 1 {
         return Err("无法识别体素预览请求".into());
     }
-    if data.len() > 18 * 1024 * 1024 + 17 {
+    let extra = if data[9..].starts_with(b"OWS1") {
+        6 * 1024 * 1024 + 8
+    } else {
+        0
+    };
+    if data.len() > 18 * 1024 * 1024 + 17 + extra {
         return Err("预览数据过大".into());
     }
     let low = i32::from_le_bytes(data[1..5].try_into().unwrap());
@@ -125,6 +130,53 @@ async fn export_structure(
     .map_err(|_| "导出任务中断")?
 }
 
+#[tauri::command]
+async fn schematic_delta(
+    workspace: tauri::State<'_, Workspace>,
+    token: u64,
+) -> Result<owf_session::editing::SchematicDelta, String> {
+    let handle = workspace.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .lock()
+            .map_err(|_| "工作区不可用")?
+            .as_ref()
+            .ok_or("没有蓝图")?
+            .schematic_delta(token)
+    })
+    .await
+    .map_err(|_| "获取蓝图差异失败")?
+    .map_err(str::to_owned)
+}
+
+#[tauri::command]
+async fn save_schematic(
+    app: tauri::AppHandle,
+    workspace: tauri::State<'_, Workspace>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("需要蓝图字节".into());
+    };
+    if data.len() < 26
+        || data.len() > 16 * 1024 * 1024 + 8
+        || !data[8..].starts_with(&[0x1f, 0x8b, 8])
+    {
+        return Err("蓝图数据无效或超过 16 MiB".into());
+    }
+    let token = u64::from_le_bytes(data[..8].try_into().unwrap());
+    let bytes = data[8..].to_vec();
+    let handle = workspace.inner().clone();
+    let dir = output_dir(&app, "Exports")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = handle.lock().map_err(|_| "工作区不可用")?;
+        guard.as_ref().ok_or("没有蓝图")?.check_schematic(token)?;
+        write_new(&dir, "blueprint", "schem", &bytes)
+    })
+    .await
+    .map_err(|_| "蓝图写入中断")?
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(Workspace::default())
@@ -134,6 +186,8 @@ fn main() {
             voxel_edit,
             save_copy,
             export_structure,
+            schematic_delta,
+            save_schematic,
             resources::installed_versions,
             resources::read_vanilla
         ])

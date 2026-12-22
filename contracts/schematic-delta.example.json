@@ -1,0 +1,7 @@
+{
+  "palette": [{ "id": "minecraft:glass" }, { "id": "minecraft:air" }],
+  "writes": [
+    [-17, 5, 9, 1],
+    [-15, 6, 10, 0]
+  ]
+}

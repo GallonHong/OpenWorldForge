@@ -21,7 +21,7 @@
       "const": 1
     },
     "source": {
-      "enum": ["demo", "bedrock", "java"]
+      "enum": ["demo", "bedrock", "java", "schem"]
     },
     "min": {
       "$ref": "#/$defs/xyz"

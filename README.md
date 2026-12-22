@@ -4,7 +4,7 @@
 
 OpenWorldForge is an early-stage desktop editor for Minecraft worlds. The desktop build edits local working copies and exports verified copies of imported Bedrock structures.
 
-> **P1-08 · 选区工具与基岩结构导出。** 打开 Java 区域 `.mca`、基岩结构 `.mcstructure`、工程 `.owfedit` 或石门示例。按 B 框选，Ctrl + C 复制，点选目标后 Ctrl + V 预览。支持移动、旋转镜像、线性阵列和洪水填充。Ctrl + S 保存工程，基岩结构可单独导出经回读校验的副本。原文件保持只读。查看[操作与限制](docs/EDITING.md)、[资源包管理](docs/RESOURCE_PACKS.md)及[输入范围](docs/VOXEL_PREVIEW.md)。
+> **P1-09 · Java 蓝图交换。** 打开 Java 区域 `.mca`、Sponge 蓝图 `.schem`、基岩结构 `.mcstructure`、工程 `.owfedit` 或石门示例。按 B 框选，Ctrl + C 复制，点选目标后 Ctrl + V 预览。支持移动、旋转镜像、线性阵列和洪水填充。Ctrl + S 保存工程，基岩结构和 Sponge 蓝图均可导出经回读校验的同格式副本。原文件保持只读。查看[操作与限制](docs/EDITING.md)、[资源包管理](docs/RESOURCE_PACKS.md)及[输入范围](docs/VOXEL_PREVIEW.md)。
 
 **参与开发或交给 AI 前**，请读 [AGENTS.md](AGENTS.md) 和[复用决策表](docs/REUSE.md)。已有模块、并行开发边界、上游版本和验证样本均可从仓库内找到。
 
@@ -45,6 +45,8 @@ pnpm dev
 5. [界面设计规范](docs/UI_GUIDELINES.md) · 查看设计变量、基础组件、键盘交互与面板示例。
 
 ## 许可与素材
+
+Java 蓝图导入与导出复用 Archivox 2.0.2 的 Sponge 编解码器。见[第三方来源与声明](THIRD_PARTY.md)和[接入验证](docs/qa/P1-BLUEPRINTS-SPONGE.md)。
 
 本仓库原创内容采用 [MIT License](LICENSE)。开发或测试请使用自己制作或已获授权的资源，不要提交游戏安装包、资源包、私人存档或访问凭据。
 

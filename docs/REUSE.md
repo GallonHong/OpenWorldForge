@@ -2,6 +2,8 @@
 
 这份约束适用于 OpenWorldForge 仓库内的所有实现、评审和任务分派。目标是维护一套可验证的世界数据和写入规则，最大限度利用已有代码。专题里的候选算法、产品设想和历史数字不构成新增开发任务。
 
+**P1-09 接入更新**。Sponge 读写已直接复用 Archivox 2.0.2。先查 [已移植的编解码与验证函数](../packages/client/src/archivox/index.ts)、[共用格式函数](../packages/client/src/archivox/exchange-common.ts)、[蓝图适配](../packages/client/src/blueprints.ts)、[Rust 会话](../crates/session/src/editing/schematic.rs)、[许可与修改](../THIRD_PARTY.md)。不要把下面 P1-08 的历史核查当成当前状态。其他格式仍须单独验证。
+
 ## 先找到正确的工作树
 
 - 正式仓库是 [GallonHong/OpenWorldForge](https://github.com/GallonHong/OpenWorldForge)。先核对根目录、远端和 HEAD。若只有 `Archivox/`、`TerrainForged/`、`Tectonic/` 和 `research/`，当前在研究资料目录。不要把其中任何一个上游仓库当成产品仓库。

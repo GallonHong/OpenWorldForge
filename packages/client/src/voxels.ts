@@ -1,3 +1,4 @@
+import type { BlueprintInfo } from './blueprints';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import fixture from '../../../contracts/voxel.example.json';
 
@@ -66,7 +67,7 @@ export const saveCopy = (token: number) => invoke<string>('save_copy', { token }
 export type VoxelPreview = {
   edit?: EditStatus;
   version: 1;
-  source: 'demo' | 'java' | 'bedrock';
+  source: 'demo' | 'java' | 'bedrock' | 'schem';
   min: XYZ;
   max: XYZ;
   chunks: number;
@@ -79,7 +80,13 @@ export type VoxelPreview = {
   pages: { at: XYZ; quads: Quad[]; parts?: [number, number, number, number][] }[];
 };
 export type Region = { file: File; slots: number[]; loc: DataView; base: [number, number] };
-export type VoxelInput = { name: string; bytes: Uint8Array; region?: Region; slot?: number };
+export type VoxelInput = {
+  blueprint?: BlueprintInfo;
+  name: string;
+  bytes: Uint8Array;
+  region?: Region;
+  slot?: number;
+};
 export type Slice = [number, number];
 const limit = 16 * 1024 * 1024;
 
@@ -114,11 +121,18 @@ export async function regionInput(region: Region, slot: number): Promise<VoxelIn
 }
 
 export async function fileInput(file: File): Promise<VoxelInput> {
+  if (/\.schem$/i.test(file.name)) {
+    if (!file.size || file.size > limit) throw new Error('蓝图须在 16 MiB 以内');
+    const { schematicInput } = await import('./blueprints');
+    return schematicInput(file.name, new Uint8Array(await file.arrayBuffer()));
+  }
   if (/\.owfedit$/i.test(file.name)) {
     if (file.size > 18 * 1024 * 1024 + 8 || file.size < 10) throw new Error('工程副本大小无效');
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (new TextDecoder().decode(bytes.subarray(0, 4)) !== 'OWE1')
       throw new Error('无法识别工程副本');
+    if (bytes[8] === 31 && bytes[9] === 139)
+      return (await import('./blueprints')).schematicInput(file.name, bytes);
     return { name: file.name, bytes };
   }
   if (/\.mcstructure$/i.test(file.name)) {
@@ -128,7 +142,7 @@ export async function fileInput(file: File): Promise<VoxelInput> {
     return { name: file.name, bytes };
   }
   if (!/\.mca$/i.test(file.name) || file.size < 8192)
-    throw new Error('请选择 Java 区域 .mca 或基岩结构 .mcstructure');
+    throw new Error('请选择 .mca、.mcstructure、.schem 或 .owfedit 文件');
   const loc = new DataView(await file.slice(0, 4096).arrayBuffer());
   const slots = Array.from({ length: 1024 }, (_, i) => i).filter((i) => loc.getUint32(i * 4) !== 0);
   if (!slots.length) throw new Error('该区域没有区块');
@@ -184,7 +198,7 @@ export function parsePreview(raw: unknown): VoxelPreview {
   if (
     !v ||
     v.version !== 1 ||
-    !['demo', 'java', 'bedrock'].includes(v.source) ||
+    !['demo', 'java', 'bedrock', 'schem'].includes(v.source) ||
     !xyz(v.min) ||
     !xyz(v.max) ||
     v.min.some((n, i) => v.max[i]! < n || v.max[i]! - n >= 512) ||

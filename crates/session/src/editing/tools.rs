@@ -11,7 +11,9 @@ const BYTES: usize = 16 * 1024 * 1024;
 
 fn explain(error: ToolError) -> &'static str {
     match error {
-        ToolError::UnknownBlock { .. } => "选区或目标包含未载入的格子，整笔修改已拒绝",
+        ToolError::UnknownBlock { .. } => {
+            "选区或目标包含未载入的格子或受保护的方块实体，整笔修改已拒绝"
+        }
         ToolError::CoordinateOverflow { .. } => "目标坐标超出整数范围",
         ToolError::ConflictingIntent { .. } => "阵列发生写入冲突，请增大步距",
         ToolError::OutOfBounds { .. } => "填充已触及选区边界，请扩大选区或关闭边界检查",
@@ -23,6 +25,9 @@ fn explain(error: ToolError) -> &'static str {
 }
 
 pub(super) fn known(world: &Volume, at: Point) -> Option<u16> {
+    if world.entity_cells.contains(&at) {
+        return None;
+    }
     let existing = world.grid.get(at).copied();
     let [x, y, z] = at;
     let loaded = match world.source {
@@ -35,7 +40,7 @@ pub(super) fn known(world: &Volume, at: Point) -> Option<u16> {
 fn read(world: &Volume, at: Point) -> Option<BlockState> {
     known(world, at).map(|id| world.states[id as usize].clone())
 }
-fn brush(state: &BlockState) -> Brush {
+pub(super) fn brush(state: &BlockState) -> Brush {
     Brush {
         id: state.id().into(),
         properties: state
@@ -90,7 +95,7 @@ fn source(world: &Volume, b: Box3i, repeats: usize) -> Result<Selection> {
     let mut costs = BTreeMap::new();
     let mut bytes = 0usize;
     for at in sel.iter() {
-        let id = known(world, at).ok_or("选区包含未载入的格子")?;
+        let id = known(world, at).ok_or("选区包含未载入的格子或受保护的方块实体")?;
         if let std::collections::btree_map::Entry::Vacant(entry) = costs.entry(id) {
             entry.insert(cost(&brush(&world.states[id as usize]))?);
         }

@@ -20,6 +20,8 @@ pub struct Volume {
     pub grid: SparseGrid<u16>,
     pub states: Vec<BlockState>,
     pub pages: BTreeSet<[i32; 3]>,
+    /// Opaque block entities in imported blueprints cannot be changed or copied as bare blocks.
+    pub entity_cells: BTreeSet<[i32; 3]>,
     pub known_pages: BTreeSet<[i32; 3]>,
     pub min: [i32; 3],
     pub max: [i32; 3],
@@ -39,6 +41,7 @@ impl Volume {
             ids: HashMap::new(),
             pages: BTreeSet::new(),
             known_pages: BTreeSet::new(),
+            entity_cells: BTreeSet::new(),
             min: [i32::MAX; 3],
             max: [i32::MIN; 3],
             secondary: 0,
