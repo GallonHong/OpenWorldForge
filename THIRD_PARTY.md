@@ -24,4 +24,14 @@
 | `packages/client/src/archivox/extra/litematica.ts` | 移植自 [Archivox `litematica.ts`](https://github.com/ariamather/Archivox/blob/d3df54cf229ef47166b48de3a71d542ad08c44e6/packages/schematic/src/litematica.ts)（`d3df54cf229ef47166b48de3a71d542ad08c44e6`，Copyright 2026 ariamather，Apache-2.0）。复用 `../scene` 的 `LitematicaRegion` 与 `../exchange-common`；移除 `java-catalog.ts` 依赖，在 `dataVersion < 0` 时发出显式警告并按 `3465` 原样写出；校验 `options.litematicaVersion` 范围（v4–v7）；补齐来源与改动标记、严格 TS 约束和 Prettier 排版。 |
 | `packages/client/src/archivox/extra/index.ts` | OpenWorldForge 自研薄适配入口（MIT），导出固定接口 `ExtraFormat`、`decodeExtra`、`encodeExtra`。 |
 
+## 跨版方块映射（Java 1.20.1 ↔ Bedrock 1.20.0）
+
+| 本仓库路径 | 上游来源、版本与许可 |
+| --- | --- |
+| `tools/platform-bridge/generate-mapping.mjs` | OpenWorldForge 离线生成脚本（MIT），显式接收 `--upstream` 参数读取固定提交 `d3df54cf` 的映射源并产出 `bridge_data.json` 与 SHA-256 哈希。 |
+| `crates/session/src/editing/bridge_data.json` | 由上述脚本自 [Archivox `d3df54cf`](https://github.com/ariamather/Archivox/tree/d3df54cf229ef47166b48de3a71d542ad08c44e6/packages/schematic/src/data) 的 `java-1.20.1.json` 与 `bedrock-1.20.0.json`（Apache-2.0，基础跨版映射源自 GeyserMC，MIT）提取生成。 |
+| `apps/desktop/public/licenses/Geyser-MIT.txt` | GeyserMC 跨版映射数据 MIT 许可原文，随分发包附带。 |
+
+未打包任何原版游戏贴图、模型、JAR 或其他受限游戏资源。
+
 集成时在 index.ts 的文档类型及 extra/java-structure.ts、extra/litematica.ts 中增加原始容器、覆盖范围与导出限制信息。桌面同格式保存通过 [blueprint-patch.ts](packages/client/src/blueprint-patch.ts) 保留原始元数据。

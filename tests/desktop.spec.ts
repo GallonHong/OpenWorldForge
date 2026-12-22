@@ -167,7 +167,7 @@ test('Tauri IPC and dock restore', async ({}, testInfo) => {
       await page.mouse.move(10, 65);
       await page.screenshot({ path: testInfo.outputPath('workspace.png') });
     }
-    const picker = page.locator('input[type=file]');
+    const picker = page.getByLabel('选择世界文件');
     const canvas = page.locator('canvas');
     const details = page.getByRole('region', { name: '方块细节' });
     const send = (name: string, buffer: Buffer) =>
