@@ -1,6 +1,6 @@
 use owf_formats::structure::{
     BedrockPaletteEntry, BedrockStructure, CellExpectation, CellTarget, CellValue, LayerTarget,
-    NbtRoot, NbtValue, PatchEntry, PatchOptions, StructureError, StructureLimits,
+    NbtRoot, NbtValue, PatchEntry, PatchOptions, ProtectionPolicy, StructureError, StructureLimits,
     entries_from_intent_batch, write_le_root,
 };
 use owf_world::block::{BlockState, PropertyValue};
@@ -304,4 +304,237 @@ fn atomic_patch_handles_keep_air_unspecified_intent_batch_conflicts_and_cancel()
         .unwrap();
     assert_eq!(noop_audit.changed, 0);
     assert_eq!(noop_bytes, raw);
+}
+
+#[test]
+fn protection_policy_guards_block_entities_secondary_layer_and_unknown_metadata() {
+    let build_complex = |extra_default: Vec<(&str, NbtValue)>, pos_data_key: &str| {
+        let mut default_fields = vec![(
+            String::from("block_palette"),
+            NbtValue::List {
+                elem_type: 10,
+                items: vec![
+                    entry_nbt("minecraft:air", vec![], 18090528, None),
+                    entry_nbt("minecraft:chest", vec![], 18090528, None),
+                    entry_nbt("minecraft:water", vec![], 18090528, None),
+                    entry_nbt("minecraft:stone_bricks", vec![], 18090528, None),
+                ],
+            },
+        )];
+        default_fields.push((
+            String::from("block_position_data"),
+            NbtValue::Compound(vec![(
+                pos_data_key.to_owned(),
+                NbtValue::Compound(vec![(
+                    String::from("block_entity_data"),
+                    NbtValue::Compound(vec![(
+                        String::from("id"),
+                        NbtValue::String(String::from("Chest")),
+                    )]),
+                )]),
+            )]),
+        ));
+        for (k, v) in extra_default {
+            default_fields.push((k.to_owned(), v));
+        }
+
+        write_le_root(&NbtRoot {
+            name: String::new(),
+            entries: vec![
+                (String::from("format_version"), NbtValue::Int(1)),
+                (
+                    String::from("size"),
+                    NbtValue::List {
+                        elem_type: 3,
+                        items: vec![NbtValue::Int(3), NbtValue::Int(1), NbtValue::Int(1)],
+                    },
+                ),
+                (
+                    String::from("structure"),
+                    NbtValue::Compound(vec![
+                        (
+                            String::from("block_indices"),
+                            NbtValue::List {
+                                elem_type: 9,
+                                items: vec![
+                                    NbtValue::List {
+                                        elem_type: 3,
+                                        items: vec![
+                                            NbtValue::Int(1), // [0,0,0] chest (entity)
+                                            NbtValue::Int(3), // [1,0,0] stone + waterlogged secondary
+                                            NbtValue::Int(3), // [2,0,0] safe plain stone
+                                        ],
+                                    },
+                                    NbtValue::List {
+                                        elem_type: 3,
+                                        items: vec![
+                                            NbtValue::Int(-1),
+                                            NbtValue::Int(2), // water on secondary
+                                            NbtValue::Int(-1),
+                                        ],
+                                    },
+                                ],
+                            },
+                        ),
+                        (
+                            String::from("entities"),
+                            NbtValue::List {
+                                elem_type: 10,
+                                items: vec![NbtValue::Compound(vec![(
+                                    String::from("identifier"),
+                                    NbtValue::String(String::from("minecraft:armor_stand")),
+                                )])],
+                            },
+                        ),
+                        (
+                            String::from("palette"),
+                            NbtValue::Compound(vec![(
+                                String::from("default"),
+                                NbtValue::Compound(default_fields),
+                            )]),
+                        ),
+                    ]),
+                ),
+            ],
+        })
+        .unwrap()
+    };
+
+    let raw = build_complex(vec![], "0");
+    let s = BedrockStructure::from_bytes(&raw, StructureLimits::default()).unwrap();
+    let default_opts = PatchOptions::default();
+
+    // Editing chest block entity rejected by default.
+    assert!(matches!(
+        s.apply_patch(
+            &[PatchEntry {
+                at: [0, 0, 0],
+                layer: LayerTarget::Primary,
+                target: CellTarget::ExplicitAir,
+                expected_old: None,
+            }],
+            default_opts,
+            || false
+        ),
+        Err(StructureError::ProtectedCell {
+            reason: "block_entity",
+            ..
+        })
+    ));
+
+    // Editing primary block with secondary waterlogged layer rejected by default.
+    assert!(matches!(
+        s.apply_patch(
+            &[PatchEntry {
+                at: [1, 0, 0],
+                layer: LayerTarget::Primary,
+                target: CellTarget::ExplicitAir,
+                expected_old: None,
+            }],
+            default_opts,
+            || false
+        ),
+        Err(StructureError::ProtectedCell {
+            reason: "secondary_layer",
+            ..
+        })
+    ));
+
+    // Safe cell [2,0,0] edits cleanly and preserves block_position_data, entities, and secondary layer.
+    let (patched, audit) = s
+        .apply_patch(
+            &[PatchEntry {
+                at: [2, 0, 0],
+                layer: LayerTarget::Primary,
+                target: CellTarget::ExplicitAir,
+                expected_old: None,
+            }],
+            default_opts,
+            || false,
+        )
+        .unwrap();
+    assert_eq!(audit.changed, 1);
+    let reopened = BedrockStructure::from_bytes(&patched, StructureLimits::default()).unwrap();
+    assert_eq!(
+        reopened.structure_field("entities"),
+        s.structure_field("entities")
+    );
+    assert_eq!(
+        reopened
+            .structure_field("palette")
+            .and_then(|p| p.field("default"))
+            .and_then(|d| d.field("block_position_data")),
+        s.structure_field("palette")
+            .and_then(|p| p.field("default"))
+            .and_then(|d| d.field("block_position_data"))
+    );
+    assert_eq!(
+        reopened
+            .get_layer([1, 0, 0], LayerTarget::Secondary)
+            .unwrap(),
+        CellValue::Palette(2)
+    );
+
+    // Unknown metadata key in palette.default conservatively rejects edit.
+    let raw_unknown = build_complex(vec![("vendor_ext", NbtValue::Byte(1))], "0");
+    let s_unknown = BedrockStructure::from_bytes(&raw_unknown, StructureLimits::default()).unwrap();
+    assert!(matches!(
+        s_unknown.apply_patch(
+            &[PatchEntry {
+                at: [2, 0, 0],
+                layer: LayerTarget::Primary,
+                target: CellTarget::ExplicitAir,
+                expected_old: None,
+            }],
+            default_opts,
+            || false
+        ),
+        Err(StructureError::ProtectedCell {
+            reason: "unknown_metadata",
+            ..
+        })
+    ));
+
+    // Non-numeric key in block_position_data also triggers conservative rejection.
+    let raw_bad_key = build_complex(vec![], "not_an_index");
+    let s_bad_key = BedrockStructure::from_bytes(&raw_bad_key, StructureLimits::default()).unwrap();
+    assert!(matches!(
+        s_bad_key.apply_patch(
+            &[PatchEntry {
+                at: [2, 0, 0],
+                layer: LayerTarget::Primary,
+                target: CellTarget::ExplicitAir,
+                expected_old: None,
+            }],
+            default_opts,
+            || false
+        ),
+        Err(StructureError::ProtectedCell {
+            reason: "unknown_metadata",
+            ..
+        })
+    ));
+
+    // Opting out explicitly allows editing the secondary layer.
+    let open_opts = PatchOptions {
+        policy: ProtectionPolicy {
+            protect_block_entities: false,
+            protect_secondary_layer: false,
+            protect_unknown_metadata: false,
+        },
+        ..default_opts
+    };
+    let (_, open_audit) = s
+        .apply_patch(
+            &[PatchEntry {
+                at: [1, 0, 0],
+                layer: LayerTarget::Secondary,
+                target: CellTarget::Unspecified,
+                expected_old: None,
+            }],
+            open_opts,
+            || false,
+        )
+        .unwrap();
+    assert_eq!(open_audit.secondary_changes, 1);
 }

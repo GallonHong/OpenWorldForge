@@ -209,6 +209,7 @@ impl BedrockStructure {
             });
         }
 
+        let (block_entity_indices, unknown_meta_reason) = self.inspect_protection_metadata();
         let mut dedup: BTreeMap<(usize, u8), &PatchEntry> = BTreeMap::new();
         let mut added_palette: Vec<BedrockPaletteEntry> = Vec::new();
         let mut writes: Vec<(usize, LayerTarget, i32)> = Vec::new();
@@ -283,6 +284,53 @@ impl BedrockStructure {
                 continue;
             }
 
+            if options.policy.protect_unknown_metadata
+                && let Some(reason) = &unknown_meta_reason
+            {
+                return Err(StructureError::ProtectedCell {
+                    at: Some(entry.at),
+                    reason: "unknown_metadata",
+                    message: reason.clone(),
+                });
+            }
+            if options.policy.protect_block_entities && block_entity_indices.contains(&idx) {
+                return Err(StructureError::ProtectedCell {
+                    at: Some(entry.at),
+                    reason: "block_entity",
+                    message: format!(
+                        "coordinate {:?} (index {idx}) has block_position_data",
+                        entry.at
+                    ),
+                });
+            }
+            if options.policy.protect_secondary_layer {
+                match entry.layer {
+                    LayerTarget::Secondary => {
+                        return Err(StructureError::ProtectedCell {
+                            at: Some(entry.at),
+                            reason: "secondary_layer",
+                            message: String::from(
+                                "modifying secondary/waterlogged layer requires disabling protect_secondary_layer",
+                            ),
+                        });
+                    }
+                    LayerTarget::Primary => {
+                        if let Some(sec_layer) = self.view.layers.get(1)
+                            && sec_layer[idx] != -1
+                        {
+                            return Err(StructureError::ProtectedCell {
+                                at: Some(entry.at),
+                                reason: "secondary_layer",
+                                message: format!(
+                                    "primary cell {:?} has non-empty secondary layer (palette {})",
+                                    entry.at, sec_layer[idx]
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
+
             writes.push((idx, entry.layer, new_raw));
             changed_coord_set.insert(entry.at);
             match entry.layer {
@@ -292,7 +340,6 @@ impl BedrockStructure {
         }
 
         if !writes.is_empty() {
-            let _ = &options.policy;
             warnings.push(StructureWarning::new(
                 None,
                 "patch generated against independent copy; source bytes remain unchanged",
@@ -324,6 +371,47 @@ impl BedrockStructure {
                 warnings,
             },
         })
+    }
+
+    fn inspect_protection_metadata(&self) -> (BTreeSet<usize>, Option<String>) {
+        let mut entity_indices = BTreeSet::new();
+        let mut unknown_reason = None;
+
+        if let Some(NbtValue::Compound(default_fields)) = self
+            .structure_field("palette")
+            .and_then(|p| p.field("default"))
+        {
+            for (k, v) in default_fields {
+                if k == "block_palette" {
+                    continue;
+                }
+                if k == "block_position_data" {
+                    if let NbtValue::Compound(entries) = v {
+                        for (pos_key, _) in entries {
+                            match pos_key.parse::<usize>() {
+                                Ok(idx) if idx < self.view.volume => {
+                                    entity_indices.insert(idx);
+                                }
+                                _ => {
+                                    unknown_reason = Some(format!(
+                                        "non-numeric or out-of-range block_position_data key '{pos_key}'"
+                                    ));
+                                }
+                            }
+                        }
+                    } else {
+                        unknown_reason =
+                            Some(String::from("block_position_data is not a Compound tag"));
+                    }
+                } else {
+                    unknown_reason = Some(format!(
+                        "unrecognized metadata field '{k}' in palette.default"
+                    ));
+                }
+            }
+        }
+
+        (entity_indices, unknown_reason)
     }
 
     fn check_expectation(
