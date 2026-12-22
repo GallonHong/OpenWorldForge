@@ -1,5 +1,7 @@
 # P1-MAC-01 · 在 macOS 上跑通松林小屋
 
+> **已暂缓。** 当前优先执行 [P1-WORLD-01 · Rust 方块世界与修改预览](https://github.com/GallonHong/OpenWorldForge/blob/task/p1-world-01/docs/tasks/P1-WORLD-01.md)。如已开始本任务，请在原目录保留进度，使用新目录和新分支开发内核。以下步骤留待恢复平台验证时执行。
+
 从 P1-02 的 `94034b1` 开始，给下一位 Mac 开发者留下可重复的检查脚本和实机记录。只验证手头这台 Mac 的系统与架构。Windows 端并行开发 P1-03 工作区布局。
 
 ## 开始
