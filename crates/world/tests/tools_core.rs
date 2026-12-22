@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
-use owf_world::tools::{Box3i, ToolError, compare_coords};
+use owf_world::tools::{Box3i, Budget, Selection, ToolError, compare_coords};
 
 const BOUNDARY_AXES: [i32; 8] = [i32::MIN, -17, -16, -1, 0, 15, 16, i32::MAX];
 
@@ -114,4 +114,77 @@ fn box3i_canonical_iteration_matches_page_boundaries_without_duplicates_or_gaps(
     assert_eq!(slice_pages.len(), slices.len());
     let slice_volume: u128 = slices.iter().map(|s| s.bounds.volume()).sum();
     assert_eq!(slice_volume, bounds.volume());
+}
+
+#[test]
+fn selection_boolean_ops_dedup_and_page_reclaim() {
+    let budget = Budget::new(10_000, 10_000);
+    let a = Selection::from_box(Box3i::new([-2, 0, -2], [1, 1, 1]).unwrap(), budget).unwrap();
+    let b = Selection::from_box(Box3i::new([0, 0, 0], [3, 1, 3]).unwrap(), budget).unwrap();
+
+    let u = a.union(&b, 10_000).unwrap();
+    let i = a.intersection(&b);
+    let d = a.difference(&b);
+    let sym = a.symmetric_difference(&b, 10_000).unwrap();
+
+    assert_eq!(i.len(), 8); // [0..=1, 0..=1, 0..=1]
+    assert_eq!(u.len(), a.len() + b.len() - i.len());
+    assert_eq!(d.len(), a.len() - i.len());
+    assert_eq!(sym.len(), u.len() - i.len());
+    assert_eq!(sym, u.difference(&i));
+
+    // Duplicate coordinates deduplicate and removing last cell reclaims page.
+    let mut s =
+        Selection::from_coords([[-17, 0, -1], [-17, 0, -1], [100, 50, -100]], budget).unwrap();
+    assert_eq!(s.len(), 2);
+    assert_eq!(s.page_count(), 2);
+    assert!(s.remove([-17, 0, -1]));
+    assert_eq!(s.page_count(), 1);
+    assert!(s.remove([100, 50, -100]));
+    assert_eq!(s.page_count(), 0);
+    assert!(s.is_empty());
+    assert_eq!(s.bounds(), None);
+
+    // Output budget enforced.
+    assert!(matches!(
+        a.union(&b, 10),
+        Err(ToolError::OutputBudgetExceeded { limit: 10, .. })
+    ));
+}
+
+#[test]
+fn selection_shells_walls_and_outline_handle_edge_cases() {
+    let budget = Budget::new(100_000, 100_000);
+    let cube = Box3i::new([-2, 0, -2], [2, 4, 2]).unwrap(); // 5x5x5 = 125
+
+    assert!(Selection::box_shell(cube, 0, budget).unwrap().is_empty());
+    let shell1 = Selection::box_shell(cube, 1, budget).unwrap();
+    assert_eq!(shell1.len(), 125 - 27);
+    assert!(!shell1.contains([0, 2, 0]));
+    assert!(shell1.contains([-2, 0, -2]));
+
+    // Thickness > half-width fills the entire box.
+    assert_eq!(
+        Selection::box_shell(cube, 3, budget).unwrap().len(),
+        cube.volume() as usize
+    );
+
+    // Walls leave top and bottom centers open.
+    let walls = Selection::box_walls(cube, 1, budget).unwrap();
+    assert_eq!(walls.len(), 125 - 3 * 3 * 5);
+    assert!(!walls.contains([0, 0, 0]));
+    assert!(!walls.contains([0, 4, 0]));
+    assert!(walls.contains([2, 2, 0]));
+
+    // Outline keeps only the 12 wireframe edges: 125 - (3*3*3 + 6*3*3*1) = 44.
+    let outline = Selection::box_outline(cube, 1, budget).unwrap();
+    assert_eq!(outline.len(), 44);
+    assert!(outline.contains([-2, 0, -2]));
+    assert!(!outline.contains([0, 0, 0]));
+
+    // Size 1 box returns single voxel for thickness >= 1.
+    let single = Box3i::single([-1, 16, -17]);
+    assert_eq!(Selection::box_shell(single, 1, budget).unwrap().len(), 1);
+    assert_eq!(Selection::box_walls(single, 1, budget).unwrap().len(), 1);
+    assert_eq!(Selection::box_outline(single, 1, budget).unwrap().len(), 1);
 }

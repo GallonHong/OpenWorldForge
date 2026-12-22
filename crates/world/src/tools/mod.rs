@@ -7,6 +7,7 @@
 //! local slot index `x + 16 * z + 256 * y`.
 
 pub mod box3;
+pub mod selection;
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -17,6 +18,7 @@ use crate::block::BlockState;
 use crate::grid::split;
 
 pub use box3::{Box3i, BoxCoordsIter, BoxPagesIter, PageSlice};
+pub use selection::{Selection, SelectionIter};
 
 /// Scan and output limits supplied by the caller to bound memory and CPU time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
