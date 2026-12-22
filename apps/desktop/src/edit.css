@@ -128,3 +128,54 @@
     margin-inline: 2px;
   }
 }
+.edit-panel .tool-summary {
+  flex: 1;
+  color: var(--ui-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.edit-panel label {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.edit-panel input[type='checkbox'] {
+  accent-color: var(--ui-accent);
+  margin: 0;
+}
+.edit-panel .flags {
+  gap: 16px;
+  padding: 3px 0;
+}
+.copies input {
+  background: var(--ui-field);
+  border: 1px solid var(--ui-rule);
+  padding: 4px 5px;
+  font: inherit;
+  color: var(--ui-text);
+  width: 62px;
+}
+.copies span {
+  color: var(--ui-muted);
+}
+.transform-warning {
+  white-space: normal;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  padding: 8px;
+  background: var(--ui-panel);
+  color: #ffc77e;
+  font-size: 12px;
+  border: 1px solid #a17741;
+  overflow-wrap: anywhere;
+}
+.transform-warning svg {
+  flex: none;
+  width: 15px;
+}

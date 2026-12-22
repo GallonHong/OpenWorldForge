@@ -4,6 +4,9 @@ import fixture from '../../../contracts/voxel.example.json';
 export type XYZ = [number, number, number];
 export type Quad = [number, number, number, number, number, number, number];
 export type EditStatus = {
+  clipboard?: XYZ;
+  destination?: [XYZ, XYZ];
+  warning?: string;
   protected: [XYZ, XYZ] | null;
   token: number;
   revision: number;
@@ -14,7 +17,33 @@ export type EditStatus = {
 };
 export type Brush = { id: string; properties?: Record<string, string | number | boolean> };
 export type Selection = { min: XYZ; max: XYZ };
+export type Orientation = {
+  rotation: 0 | 90 | 180 | 270;
+  mirror: 'none' | 'x' | 'z';
+  include_air: boolean;
+};
+export type SelectionTool =
+  | { mode: 'paste'; target: XYZ; orientation: Orientation; empty: boolean }
+  | { mode: 'move'; source: Selection; delta: XYZ; orientation: Orientation }
+  | {
+      mode: 'array';
+      source: Selection;
+      step: XYZ;
+      copies: number;
+      include_air: boolean;
+      empty: boolean;
+    }
+  | {
+      mode: 'flood';
+      source: Selection;
+      seed: XYZ;
+      brush: Brush;
+      diagonal: boolean;
+      strict: boolean;
+    };
 export type EditAction =
+  | { action: 'copy'; source: Selection }
+  | { action: 'tool'; tool: SelectionTool }
   | ({ action: 'protect' } & Selection)
   | { action: 'unlock' }
   | {
@@ -123,6 +152,17 @@ export function parsePreview(raw: unknown): VoxelPreview {
   if (
     status !== undefined &&
     (!status ||
+      (status.clipboard !== undefined &&
+        (!xyz(status.clipboard) ||
+          status.clipboard.some((n) => n < 1) ||
+          status.clipboard.reduce((n, v) => n * v, 1) > 65536)) ||
+      (status.destination !== undefined &&
+        (!status.pending ||
+          !Array.isArray(status.destination) ||
+          status.destination.length !== 2 ||
+          !status.destination.every(xyz) ||
+          status.destination[0].some((n, i) => n > status.destination![1][i]!))) ||
+      (status.warning !== undefined && (!status.pending || typeof status.warning !== 'string')) ||
       !Number.isSafeInteger(status.token) ||
       status.token < 1 ||
       !Number.isInteger(status.revision) ||

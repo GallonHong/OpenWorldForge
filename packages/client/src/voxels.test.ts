@@ -62,3 +62,38 @@ it('checks editable empty views and partial cell responses', () => {
     expect(() => parsePreview(bad)).toThrow();
   }
 });
+it('validates clipboard dimensions and pending tool destinations', () => {
+  const validate = new Ajv2020().compile(schema);
+  const edit = {
+    token: 18,
+    revision: 1,
+    dirty: true,
+    undo: true,
+    redo: false,
+    pending: 4,
+    protected: null,
+    clipboard: [2, 1, 2],
+    destination: [
+      [-1, 70, 0],
+      [0, 70, 1],
+    ],
+    warning: '方向属性保留原值',
+  };
+  const view = { ...demo, edit };
+  expect(validate(view)).toBe(true);
+  expect(parsePreview(view).edit?.clipboard).toEqual([2, 1, 2]);
+  for (const change of [
+    { clipboard: [2, 0, 2] },
+    { clipboard: [256, 256, 2] },
+    {
+      destination: [
+        [5, 1, 1],
+        [2, 1, 1],
+      ],
+    },
+    { pending: 0 },
+    { warning: 1 },
+  ]) {
+    expect(() => parsePreview({ ...demo, edit: { ...edit, ...change } })).toThrow();
+  }
+});

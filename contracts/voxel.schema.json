@@ -227,6 +227,27 @@
               }
             }
           ]
+        },
+        "clipboard": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65536
+          }
+        },
+        "destination": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/xyz"
+          }
+        },
+        "warning": {
+          "type": "string"
         }
       }
     }

@@ -64,7 +64,7 @@ import { Compass, type CompassHandle } from './Compass';
 import { Outliner, Inspector } from './ScenePanels';
 import { BlockPanel, WorldPanel, type LoadedWorld } from './WorldPanels';
 import { Workspace, useWorkspace } from './Workspace';
-import { EditPanel, ConfirmEdit, targetBox } from './EditPanel';
+import { EditPanel, ConfirmEdit, targetBox, type EditCommands } from './EditPanel';
 import { Resources, useResources } from './Resources';
 import './style.css';
 
@@ -79,6 +79,7 @@ const speedLabels = Object.fromEntries(speeds.map((v, i) => [String(i), v + ' �
 const slots = [1, 2, 3];
 const shortcuts = [
   ['框选方块 / 追加角点', 'B 拖动 / Shift 单击'],
+  ['复制选区 / 预览粘贴', 'Ctrl + C / V'],
   ['应用 / 取消预览', 'Enter / Esc'],
   ['撤销 / 重做', 'Ctrl + Z / Y'],
   ['另存工程副本', 'Ctrl + S'],
@@ -106,6 +107,8 @@ function App() {
   const [world, setWorld] = useState<LoadedWorld>();
   const [block, setBlock] = useState<BlockHit | null>(null);
   const [range, setRange] = useState<Selection | null>(null);
+  const editCommands = useRef<EditCommands>(null);
+  const restoreSelection = useRef<{ box: Selection | null; hit: BlockHit | null } | null>(null);
   const [boxing, setBoxing] = useState(false);
   const [saved, setSaved] = useState('');
   const edit = world?.data.edit;
@@ -196,6 +199,12 @@ function App() {
     try {
       const data = await editWorld(edit.token, action);
       const slice = action.action === 'slice';
+      if (action.action === 'copy') {
+        setWorld({ ...world, data: { ...world.data, edit: data.edit! } });
+        setNotice('已复制 ' + data.edit!.clipboard!.join(' × ') + ' 格 · 点选目标后按 Ctrl + V');
+        tool('select');
+        return;
+      }
       viewer.current?.loadWorld(data, !slice);
       setWorld({
         ...world,
@@ -207,6 +216,16 @@ function App() {
           : world.slice,
       });
       setBlock(null);
+      if (action.action === 'tool' && data.edit?.destination) {
+        restoreSelection.current = { box: boxTarget, hit: block };
+        const [min, max] = data.edit.destination;
+        setCorners({ min, max });
+      }
+      if (action.action === 'cancel' && restoreSelection.current) {
+        setCorners(restoreSelection.current.box);
+        setBlock(restoreSelection.current.hit);
+      }
+      if (!data.edit?.pending) restoreSelection.current = null;
       if (action.action === 'protect') setCorners({ min: action.min, max: action.max });
       if (action.action === 'preview')
         setCorners({ min: action.stroke.min, max: action.stroke.max });
@@ -245,6 +264,7 @@ function App() {
     if (mayLeave()) switchWorld();
   }
   function switchWorld(next?: LoadedWorld) {
+    restoreSelection.current = null;
     viewer.current?.loadWorld(next?.data ?? null);
     setWorld(next);
     setBlock(null);
@@ -355,6 +375,24 @@ function App() {
         return;
       if (e.ctrlKey || e.metaKey) {
         if (!edit || busy || pending) return;
+        if (e.code === 'KeyC' || e.code === 'KeyV') {
+          e.preventDefault();
+          if (!boxTarget) setNotice(e.code === 'KeyC' ? '请先选择要复制的方块' : '请点选粘贴目标');
+          else if (e.code === 'KeyC') void run({ action: 'copy', source: boxTarget });
+          else if (!edit.clipboard) setNotice('请先复制选区');
+          else if (editCommands.current) editCommands.current.paste();
+          else
+            void run({
+              action: 'tool',
+              tool: {
+                mode: 'paste',
+                target: boxTarget.min,
+                orientation: { mirror: 'none', rotation: 0, include_air: false },
+                empty: false,
+              },
+            });
+          return;
+        }
         if (e.code === 'KeyS') {
           e.preventDefault();
           void save();
@@ -697,6 +735,8 @@ function App() {
               editor={
                 edit && (
                   <EditPanel
+                    commands={editCommands}
+                    key={world.input.name + ':' + world.input.slot}
                     hit={block}
                     box={range}
                     data={world.data}
@@ -741,7 +781,9 @@ function App() {
             </div>
           )}
           <Compass ref={compass} />
-          {pending > 0 && <ConfirmEdit count={pending} busy={busy} run={run} />}
+          {pending > 0 && (
+            <ConfirmEdit count={pending} busy={busy} run={run} warning={edit?.warning} />
+          )}
           {error ? (
             <div className="notice" role="alert">
               <TriangleAlert />

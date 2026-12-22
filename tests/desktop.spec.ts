@@ -362,3 +362,114 @@ test('edit imported Bedrock and negative Y Java cells, enforce protection and kn
     await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
   });
 });
+test('selection tools preserve the clipboard, transform, array and flood as undoable edits', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(130000);
+  await withDesktop(info.outputPath('tools'), async (page) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const field = (name: string) => page.getByLabel(name, { exact: true });
+    const set = async (name: string, n: number) => {
+      await field(name).fill(String(n));
+      await field(name).blur();
+    };
+    const preview = async (n: number) => {
+      await button('预览').click();
+      await expect(page.getByText('预览 · ' + n + ' 格')).toBeVisible();
+    };
+    const apply = async (revision: number) => {
+      await button('应用修改').click();
+      await expect(page.getByText('未保存 · r' + revision, { exact: true })).toBeVisible();
+    };
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await button('场景').click();
+    await page.getByRole('menuitem', { name: '体素示例 · 石门遗址' }).click();
+    await expect(button('框选')).toBeVisible();
+    await field('切换视角').selectOption('top');
+    const canvas = page.locator('canvas');
+    await canvas.click();
+    await set('起点X', -2);
+    await set('终点X', 2);
+    await canvas.focus();
+    await page.keyboard.press('Control+c');
+    await expect(page.getByText('已复制 5 × 1 × 1', { exact: true })).toBeVisible();
+    await expect(button('撤销')).toBeDisabled();
+    await canvas.click();
+    await page.keyboard.press('Control+v');
+    await expect(page.getByText('预览 · 2 格')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(field('目标X')).toHaveValue('0');
+    await set('目标X', -1);
+    await set('目标Y', 72);
+    await set('目标Z', -2);
+    await button('镜像 X').click();
+    await field('旋转角度').selectOption('90');
+    await page.getByLabel('仅填空位').check();
+    await preview(5);
+    await apply(1);
+    const mode = field('编辑方式');
+    await mode.selectOption('move');
+    await expect(field('起点Z')).toHaveValue('-2');
+    await expect(field('终点Z')).toHaveValue('2');
+    await set('位移X', 0);
+    await set('位移Z', 1);
+    await preview(2);
+    await button('取消预览').click();
+    await expect(field('起点Z')).toHaveValue('-2');
+    await preview(2);
+    await apply(2);
+    await mode.selectOption('transform');
+    await button('镜像 Z').click();
+    await preview(8);
+    await apply(3);
+    await mode.selectOption('array');
+    await set('步距X', 0);
+    await set('步距Z', 2);
+    await expect(field('新增副本数')).toHaveValue('2');
+    await field('切换视角').selectOption('perspective');
+    await preview(10);
+    await page.screenshot({ path: info.outputPath('array.png') });
+    await apply(4);
+    await mode.selectOption('flood');
+    await field('编辑材质').selectOption({ label: '淡蓝玻璃' });
+    await field('填充连通性').selectOption('26');
+    await page.getByLabel('触边拒绝').check();
+    await button('预览').click();
+    await expect(page.getByRole('alert')).toContainText('触及选区边界');
+    await button('关闭').click();
+    await page.getByLabel('触边拒绝').uncheck();
+    await preview(5);
+    await apply(5);
+    await page.screenshot({ path: info.outputPath('flood.png') });
+    await button('另存工程').click();
+    const path = await page.locator('.saved-path').innerText();
+    expect(path).toMatch(/OpenWorldForge[\\/]Projects[\\/]world-\d+\.owfedit$/);
+    const data = await readFile(path);
+    expect(data.subarray(0, 4).toString()).toBe('OWE1');
+    expect(
+      JSON.parse(data.subarray(9).toString()).steps.map(
+        (s: { writes: unknown[] }) => s.writes.length,
+      ),
+    ).toEqual([5, 2, 8, 10, 5]);
+    await button('关闭').click();
+    await button('返回小屋').click();
+    await page.locator('input[aria-label="选择世界文件"]').setInputFiles(path);
+    await expect(page.getByText('工作副本 · r5')).toBeVisible();
+    if ((await readFile(path)).equals(data)) await unlink(path);
+    await button('撤销').click();
+    await expect(page.getByText('未保存 · r6')).toBeVisible();
+    await expect(
+      page.locator('.material-row').filter({ hasText: 'light_blue_stained_glass' }),
+    ).toHaveCount(0);
+    await button('重做').click();
+    await expect(
+      page.locator('.material-row').filter({ hasText: 'light_blue_stained_glass' }),
+    ).toContainText('5');
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await button('返回小屋').click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+});

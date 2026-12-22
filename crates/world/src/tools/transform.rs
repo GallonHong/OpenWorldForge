@@ -145,7 +145,13 @@ pub fn transform_block_state(
                         .expect("valid key");
                 }
             },
-            "rotation" | "facing_direction" | "cardinal_direction" => {
+            "rotation"
+            | "facing_direction"
+            | "cardinal_direction"
+            | "weirdo_direction"
+            | "direction"
+            | "minecraft:cardinal_direction"
+            | "minecraft:facing_direction" => {
                 warnings.push(ToolWarning::new(
                     Some(at),
                     Some(key.clone()),

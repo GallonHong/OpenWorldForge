@@ -1,6 +1,19 @@
-import { useState } from 'react';
-import { BoxSelect, Pipette, Eraser, Box, Check, X } from 'lucide-react';
-import type { Brush, EditAction, Selection, VoxelPreview, XYZ } from '@owf/client';
+import { useState, useImperativeHandle, type Ref } from 'react';
+import {
+  BoxSelect,
+  Pipette,
+  Eraser,
+  Box,
+  Check,
+  X,
+  Copy,
+  ClipboardPaste,
+  RotateCw,
+  FlipHorizontal2,
+  FlipVertical2,
+  TriangleAlert,
+} from 'lucide-react';
+import type { Brush, EditAction, Selection, VoxelPreview, XYZ, Orientation } from '@owf/client';
 import type { BlockHit } from '@owf/viewport';
 import { ToolButton } from '@owf/ui';
 import './edit.css';
@@ -34,7 +47,50 @@ export function sizeOf(box: Selection) {
 export function targetBox(hit: BlockHit | null, box: Selection | null): Selection | null {
   return box ?? (hit ? { min: hit.at, max: hit.at } : null);
 }
+export type EditCommands = { paste: () => void };
+function VectorRow({
+  label,
+  value,
+  update,
+}: {
+  label: string;
+  value: XYZ;
+  update: (point: XYZ) => void;
+}) {
+  return (
+    <div className="corner">
+      <span>{label}</span>
+      {value.map((v, i) => (
+        <label key={i}>
+          {'XYZ'[i]}
+          <input
+            key={v}
+            aria-label={label + 'XYZ'[i]}
+            defaultValue={v}
+            type="number"
+            min={-2147483648}
+            max={2147483647}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.currentTarget.blur();
+            }}
+            onBlur={(e) => {
+              const n = e.currentTarget.valueAsNumber;
+              if (!e.currentTarget.validity.valid || !Number.isInteger(n)) {
+                e.currentTarget.value = String(v);
+                return;
+              }
+              const next: XYZ = [...value];
+              next[i] = n;
+              update(next);
+            }}
+          />
+        </label>
+      ))}
+    </div>
+  );
+}
 export function EditPanel({
+  commands,
   hit,
   box,
   data,
@@ -42,6 +98,7 @@ export function EditPanel({
   run,
   busy,
 }: {
+  commands: Ref<EditCommands>;
   hit: BlockHit | null;
   box: Selection | null;
   data: VoxelPreview;
@@ -57,10 +114,83 @@ export function EditPanel({
   const brush = idx < 0 ? sample : brushes[idx]?.[1];
   const size = target ? sizeOf(target) : [];
   const valid = target && size.every((n) => n > 0) && size.reduce((a, b) => a * b, 1) <= 65536;
+  const [delta, setDelta] = useState<XYZ>([1, 0, 0]);
+  const [step, setStep] = useState<XYZ>();
+  const [copies, setCopies] = useState(2);
+  const [seed, setSeed] = useState<{ box: string; at: XYZ }>();
+  const key = JSON.stringify([target, hit?.at]);
+  const [rotation, rotate] = useState<Orientation['rotation']>(0);
+  const [mirror, flip] = useState<Orientation['mirror']>('none');
+  const [air, includeAir] = useState(false);
+  const [empty, onlyEmpty] = useState(false);
+  const [diagonal, connect] = useState(false);
+  const [strict, strictBounds] = useState(false);
+  const clip = data.edit?.clipboard;
+  const orientation = { rotation, mirror, include_air: air };
+  const moving = op === 'move' || op === 'transform';
+  const paste = op === 'paste',
+    array = op === 'array',
+    flood = op === 'flood';
+  const basic = !moving && !paste && !array && !flood;
+  const start = seed?.box === key ? seed.at : (hit?.at ?? target?.min);
+  const stride: XYZ = step ?? [size[0] ?? 1, 0, 0];
+  function pasteAtSelection() {
+    if (!target || !clip || busy) return;
+    const configured = op === 'paste';
+    select('paste');
+    if (!configured) {
+      rotate(0);
+      flip('none');
+      includeAir(false);
+      onlyEmpty(false);
+    }
+    run({
+      action: 'tool',
+      tool: {
+        mode: 'paste',
+        target: target.min,
+        orientation: configured ? orientation : { rotation: 0, mirror: 'none', include_air: false },
+        empty: configured && empty,
+      },
+    });
+  }
+  useImperativeHandle(commands, () => ({ paste: pasteAtSelection }));
+  function chooseMode(next: string) {
+    select(next);
+    rotate(next === 'transform' ? 90 : 0);
+    flip('none');
+    includeAir(false);
+    onlyEmpty(false);
+    if (next === 'array') setStep(undefined);
+    if (next === 'flood') setSeed(undefined);
+  }
   if (data.edit?.pending) return <div className="edit-note">正在预览 · 请在视口确认或取消</div>;
   if (!target) return null;
   function preview(erase: boolean) {
     if (!target || !brush || !valid) return;
+    if (!erase) {
+      if (paste) return pasteAtSelection();
+      if (moving)
+        return run({
+          action: 'tool',
+          tool: {
+            mode: 'move',
+            source: target,
+            delta: op === 'move' ? delta : [0, 0, 0],
+            orientation,
+          },
+        });
+      if (array)
+        return run({
+          action: 'tool',
+          tool: { mode: 'array', source: target, step: stride, copies, include_air: air, empty },
+        });
+      if (flood && start)
+        return run({
+          action: 'tool',
+          tool: { mode: 'flood', source: target, seed: start, brush, diagonal, strict },
+        });
+    }
     let region = target;
     if (!erase && op === 'place' && hit) {
       const at: XYZ = [...hit.at];
@@ -93,104 +223,236 @@ export function EditPanel({
         <BoxSelect />
         选区 <b>{valid ? size.join(' × ') + ' 格' : '范围无效或超过 65,536 格'}</b>
       </div>
-      {(['min', 'max'] as const).map((end, i) => (
-        <div className="corner" key={end}>
-          <span>{i ? '终点' : '起点'}</span>
-          {target[end].map((v, a) => (
-            <label key={a}>
-              {'XYZ'[a]}
-              <input
-                key={v}
-                aria-label={(i ? '终点' : '起点') + 'XYZ'[a]}
-                defaultValue={v}
-                type="number"
-                min={-2147483648}
-                max={2147483647}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') e.currentTarget.blur();
-                }}
-                onBlur={(e) => {
-                  if (
-                    !e.currentTarget.validity.valid ||
-                    !Number.isInteger(e.currentTarget.valueAsNumber)
-                  ) {
-                    e.currentTarget.value = String(v);
-                    return;
-                  }
-                  const updated: XYZ = [...target[end]];
-                  updated[a] = e.currentTarget.valueAsNumber;
-                  change({ ...target, [end]: updated });
-                }}
-              />
-            </label>
-          ))}
-        </div>
-      ))}
-      <div className="edit-row">
-        <select
-          aria-label="编辑材质"
-          value={idx}
-          onChange={(e) => setIndex(Number(e.target.value))}
-        >
-          {sample && <option value={-1}>取样 · {sample.id}</option>}
-          {brushes.map(([name], i) => (
-            <option value={i} key={name}>
-              {name}
-            </option>
-          ))}
-        </select>
+      <div className="edit-row tool-picker">
         <ToolButton
           compact
-          icon={Pipette}
-          label="吸取方块"
-          disabled={!selected}
-          onClick={() => {
-            if (selected) {
-              pick({ id: selected.id, properties: selected.properties });
-              setIndex(-1);
-            }
-          }}
+          label="复制选区"
+          shortcut="Ctrl+C"
+          icon={Copy}
+          disabled={!valid || busy}
+          onClick={() => run({ action: 'copy', source: target })}
         />
-      </div>
-      <div className="edit-row">
-        <select aria-label="编辑方式" value={op} onChange={(e) => select(e.target.value)}>
-          <option value="fill">填充选区</option>
-          <option value="shell">空心外壳</option>
-          <option value="walls">四面墙</option>
-          <option value="outline">立体边框</option>
-          <option value="line">对角连线</option>
-          <option value="match">替换同状态</option>
-          <option value="place">贴面放置</option>
+        <ToolButton
+          compact
+          label="粘贴设置"
+          shortcut="Ctrl+V 预览"
+          icon={ClipboardPaste}
+          active={paste}
+          disabled={!clip || busy}
+          onClick={() => chooseMode('paste')}
+        />
+        <select aria-label="编辑方式" value={op} onChange={(e) => chooseMode(e.target.value)}>
+          <optgroup label="方块">
+            <option value="fill">填充选区</option>
+            <option value="shell">空心外壳</option>
+            <option value="walls">四面墙</option>
+            <option value="outline">立体边框</option>
+            <option value="line">对角连线</option>
+            <option value="match">替换同状态</option>
+            <option value="place">贴面放置</option>
+          </optgroup>
+          <optgroup label="选区工具">
+            <option value="paste" disabled={!clip}>
+              粘贴副本
+            </option>
+            <option value="move">移动选区</option>
+            <option value="transform">旋转与镜像</option>
+            <option value="array">线性阵列</option>
+            <option value="flood">洪水填充</option>
+          </optgroup>
         </select>
+      </div>
+      {paste ? (
+        <VectorRow label="目标" value={target.min} update={(min) => change({ min, max: min })} />
+      ) : (
+        (['min', 'max'] as const).map((end, i) => (
+          <VectorRow
+            key={end}
+            label={i ? '终点' : '起点'}
+            value={target[end]}
+            update={(p) => change({ ...target, [end]: p })}
+          />
+        ))
+      )}
+      {op === 'move' && <VectorRow label="位移" value={delta} update={setDelta} />}
+      {(paste || moving) && (
+        <div className="edit-row">
+          <ToolButton
+            compact
+            label="顺时针旋转"
+            icon={RotateCw}
+            onClick={() => rotate(((rotation + 90) % 360) as Orientation['rotation'])}
+          />
+          <select
+            aria-label="旋转角度"
+            value={rotation}
+            onChange={(e) => rotate(Number(e.target.value) as Orientation['rotation'])}
+          >
+            {[0, 90, 180, 270].map((n) => (
+              <option key={n} value={n}>
+                Y 轴 {n}°
+              </option>
+            ))}
+          </select>
+          <ToolButton
+            icon={FlipHorizontal2}
+            label="镜像 X"
+            active={mirror === 'x'}
+            onClick={() => flip(mirror === 'x' ? 'none' : 'x')}
+          />
+          <ToolButton
+            icon={FlipVertical2}
+            label="镜像 Z"
+            active={mirror === 'z'}
+            onClick={() => flip(mirror === 'z' ? 'none' : 'z')}
+          />
+        </div>
+      )}
+      {array && (
+        <>
+          <VectorRow label="步距" value={stride} update={setStep} />
+          <label className="edit-row copies">
+            新增副本
+            <input
+              type="number"
+              aria-label="新增副本数"
+              min={1}
+              max={256}
+              value={Number.isNaN(copies) ? '' : copies}
+              onChange={(e) => setCopies(e.currentTarget.valueAsNumber)}
+            />
+            <span>份 · 不含原件</span>
+          </label>
+        </>
+      )}
+      {flood && start && (
+        <>
+          <VectorRow label="种子" value={start} update={(at) => setSeed({ box: key, at })} />
+          <div className="edit-row">
+            <select
+              aria-label="填充连通性"
+              value={diagonal ? '26' : '6'}
+              onChange={(e) => connect(e.target.value === '26')}
+            >
+              <option value="6">6 邻域 · 共面</option>
+              <option value="26">26 邻域 · 含对角</option>
+            </select>
+            <label>
+              <input
+                type="checkbox"
+                checked={strict}
+                onChange={(e) => strictBounds(e.target.checked)}
+              />
+              触边拒绝
+            </label>
+          </div>
+        </>
+      )}
+      {(paste || moving || array) && (
+        <div className="edit-row flags">
+          <label>
+            <input type="checkbox" checked={air} onChange={(e) => includeAir(e.target.checked)} />
+            包含空气
+          </label>
+          {!moving && (
+            <label>
+              <input
+                type="checkbox"
+                checked={empty}
+                onChange={(e) => onlyEmpty(e.target.checked)}
+              />
+              仅填空位
+            </label>
+          )}
+        </div>
+      )}
+      {(basic || flood) && (
+        <div className="edit-row">
+          <select
+            aria-label="编辑材质"
+            value={idx}
+            onChange={(e) => setIndex(Number(e.target.value))}
+          >
+            {sample && <option value={-1}>取样 · {sample.id}</option>}
+            {brushes.map(([name], i) => (
+              <option value={i} key={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+          <ToolButton
+            compact
+            icon={Pipette}
+            label="吸取方块"
+            disabled={!selected}
+            onClick={() => {
+              if (selected) {
+                pick({ id: selected.id, properties: selected.properties });
+                setIndex(-1);
+              }
+            }}
+          />
+        </div>
+      )}
+      <div className="edit-row">
+        <small className="tool-summary">
+          {paste
+            ? '剪贴板 ' + (clip?.join(' × ') ?? '为空')
+            : moving
+              ? '先镜像，再绕 Y 轴旋转'
+              : array
+                ? '副本沿步距依次排列'
+                : flood
+                  ? '仅填充连通的同状态方块'
+                  : clip
+                    ? '已复制 ' + clip.join(' × ')
+                    : 'Ctrl + C 复制'}
+        </small>
         <ToolButton
           label="预览"
           icon={Box}
-          disabled={busy || !valid || needsHit}
+          disabled={
+            busy ||
+            !valid ||
+            needsHit ||
+            (paste && !clip) ||
+            (array && (!Number.isInteger(copies) || copies < 1 || copies > 256))
+          }
           onClick={() => preview(false)}
         />
-        <ToolButton
-          compact
-          label="预览删除"
-          icon={Eraser}
-          disabled={!valid || busy}
-          onClick={() => preview(true)}
-        />
+        {basic && (
+          <ToolButton
+            compact
+            label="预览删除"
+            icon={Eraser}
+            disabled={!valid || busy}
+            onClick={() => preview(true)}
+          />
+        )}
       </div>
       {needsHit && <small>请重新点选源方块</small>}
     </div>
   );
 }
 export function ConfirmEdit({
+  warning,
   count,
   busy,
   run,
 }: {
+  warning: string | undefined;
   count: number;
   busy: boolean;
   run: (a: EditAction) => void;
 }) {
   return (
     <div className="confirm-edit">
+      {warning && (
+        <span className="transform-warning">
+          <TriangleAlert />
+          {warning}
+        </span>
+      )}
       <b>预览 · {count.toLocaleString()} 格</b>
       <ToolButton
         label="应用修改"

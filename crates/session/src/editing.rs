@@ -1,10 +1,13 @@
 //! Single-user working copy. Each mutation is validated and meshed before it replaces the live state.
+#[cfg(test)]
+mod tool_tests;
+mod tools;
 use crate::voxels::{self, Preview};
 use owf_formats::Volume;
-use owf_world::tools::{
-    BatchOp, BlockFilter, Box3i, Budget, IntentBatch, Selection, apply_operation,
-};
+use owf_world::tools::{BatchOp, BlockFilter, Box3i, Budget, Selection, apply_operation};
 use std::collections::BTreeSet;
+use tools::{Patch, Snapshot, Step};
+pub use tools::{Region, Tool};
 type PageSet = BTreeSet<[i32; 3]>;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -24,12 +27,12 @@ struct Effect {
     invalidate: PageSet,
     cells: Vec<[i32; 3]>,
 }
-fn affected(batch: &IntentBatch) -> PageSet {
-    let mut pages: PageSet = batch.touched_pages.iter().copied().collect();
-    for intent in &batch.intents {
-        let (page, _) = split(intent.at);
+fn affected(cells: impl Iterator<Item = [i32; 3]>, mut pages: PageSet) -> PageSet {
+    for at in cells {
+        let (page, _) = split(at);
+        pages.insert(page);
         for axis in 0..3 {
-            let delta = match intent.at[axis].rem_euclid(16) {
+            let delta = match at[axis].rem_euclid(16) {
                 0 => -1,
                 15 => 1,
                 _ => continue,
@@ -150,14 +153,7 @@ impl Stroke {
             BatchOp::Set(state)
         };
         let batch = apply_operation(&selection, &op, budget, |at| {
-            let existing = world.grid.get(at).copied();
-            let [x, y, z] = at;
-            let known = match world.source {
-                "demo" => (-64..64).contains(&x) && (-64..64).contains(&z) && (0..128).contains(&y),
-                "java" => world.known_pages.contains(&split(at).0),
-                _ => existing.is_some(),
-            };
-            known.then(|| world.states[existing.unwrap_or(0) as usize].clone())
+            tools::known(world, at).map(|id| world.states[id as usize].clone())
         })
         .map_err(|_| "选区包含未载入的格子，整笔修改已拒绝")?;
         if self.empty_only
@@ -169,29 +165,36 @@ impl Stroke {
         }
         let effect = Effect {
             changed: batch.stats.emitted,
-            invalidate: affected(&batch),
+            invalidate: affected(
+                batch.intents.iter().map(|i| i.at),
+                batch.touched_pages.iter().copied().collect(),
+            ),
             cells: batch.intents.iter().map(|i| i.at).collect(),
         };
         for intent in batch.intents {
             let at = intent.at;
             let target = world.register(intent.state)?;
-            if target == 0 {
-                if let Some(old) = world.grid.insert(at, 0).filter(|&v| v != 0) {
-                    world.counts[old as usize] -= 1;
-                }
-            } else {
-                world.put(at, target)?;
-            }
+            write_cell(world, at, target)?;
         }
         Ok(effect)
     }
+}
+fn write_cell(world: &mut Volume, at: [i32; 3], target: u16) -> Result<()> {
+    if target == 0 {
+        if let Some(old) = world.grid.insert(at, 0).filter(|&v| v != 0) {
+            world.counts[old as usize] -= 1;
+        }
+    } else {
+        world.put(at, target)?;
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct History {
     #[serde(default)]
     protected: Option<[[i32; 3]; 2]>,
-    steps: Vec<Stroke>,
+    steps: Vec<Step>,
     cursor: usize,
     revision: u32,
 }
@@ -216,6 +219,12 @@ impl History {
 
 #[derive(Serialize)]
 pub struct Status {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clipboard: Option<[i32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination: Option<[[i32; 3]; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub protected: Option<[[i32; 3]; 2]>,
     pub token: u64,
     pub revision: u32,
@@ -227,6 +236,8 @@ pub struct Status {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum Action {
+    Copy { source: Region },
+    Tool { tool: Tool },
     Protect { min: [i32; 3], max: [i32; 3] },
     Unlock,
     Preview { stroke: Stroke },
@@ -244,7 +255,8 @@ pub struct Editor {
     cache: Vec<voxels::Page>,
     preview_effect: Effect,
     history: History,
-    pending: Option<Stroke>,
+    pending: Option<Step>,
+    clipboard: Option<Snapshot>,
     token: u64,
     low: i32,
     high: i32,
@@ -287,6 +299,7 @@ impl Editor {
             saved: history.revision,
             history,
             pending: None,
+            clipboard: None,
             token: 0,
             low,
             high,
@@ -301,6 +314,9 @@ impl Editor {
         let mut next = self.history.clone();
         let (mut low, mut high) = (self.low, self.high);
         let mut pending = None;
+        let mut copied = None;
+        let mut destination = None;
+        let mut warning = None;
         let mut commit = false;
         let mut world = self.current.clone();
         let mut effect = Effect::default();
@@ -310,6 +326,22 @@ impl Editor {
         }
         let cancel = matches!(action, Action::Cancel);
         match action {
+            Action::Copy { source } => {
+                copied = Some(self.capture(source)?);
+            }
+            Action::Tool { tool } => {
+                let plan = self.plan(tool)?;
+                destination = Some([plan.destination.min(), plan.destination.max()]);
+                if let Some(first) = plan.batch.warnings.first() {
+                    let [x, y, z] = first.at.unwrap_or(plan.destination.min());
+                    warning = Some(format!(
+                        "有 {} 项方向属性保留原值，请核对 {}（{x}, {y}, {z}）",
+                        plan.batch.warnings.len(),
+                        first.property.as_deref().unwrap_or("未知属性")
+                    ));
+                }
+                pending = Some(Step::Patch(Patch::from_batch(plan.batch)));
+            }
             Action::Protect { min, max } => {
                 if next.protected.is_some() {
                     return Err("请先解除已有保护区");
@@ -325,7 +357,7 @@ impl Editor {
                 if stroke.min[1] < low || stroke.max[1] > high {
                     return Err("选区超出可见高度");
                 }
-                pending = Some(stroke);
+                pending = Some(Step::Brush(stroke));
             }
             Action::Commit => {
                 pending = Some(self.pending.clone().ok_or("没有可应用的预览")?);
@@ -412,7 +444,13 @@ impl Editor {
             self.current = world;
         }
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
+        if let Some(snapshot) = copied {
+            self.clipboard = Some(snapshot);
+        }
         result.edit = Some(Status {
+            clipboard: self.clipboard.as_ref().map(|c| c.size),
+            destination,
+            warning,
             protected: next.protected,
             token,
             revision: next.revision,

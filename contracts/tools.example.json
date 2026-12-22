@@ -1,0 +1,80 @@
+[
+  {
+    "action": "copy",
+    "source": {
+      "min": [-2, 71, 0],
+      "max": [2, 71, 0]
+    }
+  },
+  {
+    "action": "tool",
+    "tool": {
+      "mode": "paste",
+      "target": [0, 72, -2],
+      "orientation": {
+        "rotation": 90,
+        "mirror": "x",
+        "include_air": false
+      },
+      "empty": true
+    }
+  },
+  {
+    "action": "commit"
+  },
+  {
+    "action": "tool",
+    "tool": {
+      "mode": "move",
+      "source": {
+        "min": [0, 72, -2],
+        "max": [0, 72, 2]
+      },
+      "delta": [0, 0, 1],
+      "orientation": {
+        "rotation": 0,
+        "mirror": "none",
+        "include_air": false
+      }
+    }
+  },
+  {
+    "action": "commit"
+  },
+  {
+    "action": "tool",
+    "tool": {
+      "mode": "array",
+      "source": {
+        "min": [0, 72, -1],
+        "max": [0, 72, 3]
+      },
+      "step": [3, 0, 0],
+      "copies": 2,
+      "include_air": false,
+      "empty": true
+    }
+  },
+  {
+    "action": "commit"
+  },
+  {
+    "action": "tool",
+    "tool": {
+      "mode": "flood",
+      "source": {
+        "min": [0, 72, -1],
+        "max": [6, 72, 3]
+      },
+      "seed": [3, 72, 0],
+      "diagonal": false,
+      "strict": false,
+      "brush": {
+        "id": "minecraft:glass"
+      }
+    }
+  },
+  {
+    "action": "commit"
+  }
+]
