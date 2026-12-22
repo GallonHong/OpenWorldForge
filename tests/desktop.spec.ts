@@ -3,6 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
+import { readFile, unlink } from 'node:fs/promises';
 import { structureFixture, regionFixture } from './voxel-inputs';
 import { textureArchive } from './material-inputs';
 
@@ -21,15 +22,21 @@ async function testPort() {
 async function withDesktop(profile: string, check: (page: Page) => Promise<void>) {
   const port = await testPort();
   const endpoint = 'http://127.0.0.1:' + port;
-  const child = spawn(resolve('target/release/openworldforge.exe'), [], {
-    env: {
-      ...process.env,
-      WEBVIEW2_USER_DATA_FOLDER: profile,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
-        '--remote-debugging-port=' + port + (process.env.CI ? ' --enable-unsafe-swiftshader' : ''),
+  const child = spawn(
+    resolve(process.env.CARGO_TARGET_DIR ?? 'target', 'release/openworldforge.exe'),
+    [],
+    {
+      env: {
+        ...process.env,
+        WEBVIEW2_USER_DATA_FOLDER: profile,
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
+          '--remote-debugging-port=' +
+          port +
+          (process.env.CI ? ' --enable-unsafe-swiftshader' : ''),
+      },
+      windowsHide: true,
     },
-    windowsHide: true,
-  });
+  );
   let startupError: Error | undefined;
   child.stderr.on('data', (chunk) => process.stderr.write(chunk));
   child.stdout.resume();
@@ -214,5 +221,74 @@ test('Tauri IPC and dock restore', async ({}, testInfo) => {
     await page.screenshot({ path: testInfo.outputPath('voxel.png') });
     await page.getByRole('button', { name: '返回小屋' }).click();
     await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+  });
+});
+
+test('draw a box, preview, cancel, commit, undo, redo and reopen an independent file', async ({}, testInfo) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(testInfo.outputPath('edit'), async (page) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('console', (e) => {
+      if (e.type() === 'error') errors.push(e.text().slice(0, 240));
+    });
+    await button('场景').click();
+    await page.getByRole('menuitem', { name: '体素示例 · 石门遗址' }).click();
+    await expect(button('框选')).toBeVisible();
+    await page.getByLabel('切换视角').selectOption('top');
+    await button('框选').click();
+    const canvas = page.locator('canvas');
+    const rect = (await canvas.boundingBox())!;
+    const x = rect.x + rect.width / 2,
+      y = rect.y + rect.height / 2;
+    const cell =
+      rect.height /
+      (2 * Math.max(13.4, (16.6 * rect.height) / rect.width) * (Math.hypot(13, 10, 9) / 23));
+    await page.mouse.move(x - 2 * cell, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 2 * cell, y, { steps: 5 });
+    await page.mouse.up();
+    await expect(page.getByLabel('起点X')).toHaveValue('-2');
+    await expect(page.getByLabel('终点X')).toHaveValue('2');
+    await expect(page.getByText('5 × 1 × 1 格')).toBeVisible();
+    const brush = page.getByLabel('编辑材质');
+    await brush.selectOption({ label: '玻璃' });
+    await button('预览').click();
+    await expect(page.getByText('预览 · 5 格')).toBeVisible();
+    await expect(button('另存工程')).toBeDisabled();
+    await button('取消预览').click();
+    await expect(button('撤销')).toBeDisabled();
+    await expect(brush).toBeVisible();
+    await brush.selectOption({ label: '橡木楼梯 · 北' });
+    await button('预览').click();
+    await button('应用修改').click();
+    await expect(button('撤销')).toBeEnabled();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    await button('撤销').click();
+    await expect(page.getByText('未保存 · r2')).toBeVisible();
+    await button('重做').click();
+    await expect(page.getByText('未保存 · r3')).toBeVisible();
+    await button('选择').click();
+    await canvas.click();
+    await expect(page.locator('.state-title')).toContainText('minecraft:oak_stairs');
+    await page.getByLabel('切换视角').selectOption('perspective');
+    await page.screenshot({ path: testInfo.outputPath('stairs.png') });
+    await button('另存工程').click();
+    const saved = await page.locator('.saved-path').innerText();
+    expect(saved).toMatch(/OpenWorldForge[\\/]Projects[\\/]world-\d+\.owfedit$/);
+    const data = await readFile(saved);
+    expect(data.subarray(0, 4).toString()).toBe('OWE1');
+    await button('关闭').click();
+    await button('返回小屋').click();
+    await page.locator('input[aria-label="选择世界文件"]').setInputFiles(saved);
+    await expect(page.getByText('工作副本 · r3')).toBeVisible();
+    await page.getByLabel('切换视角').selectOption('top');
+    await canvas.click();
+    await expect(page.locator('.state-title')).toContainText('minecraft:oak_stairs');
+    await expect(button('撤销')).toBeEnabled();
+    if ((await readFile(saved)).equals(data)) await unlink(saved);
+    expect(errors).toEqual([]);
   });
 });

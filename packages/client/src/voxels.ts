@@ -3,15 +3,41 @@ import fixture from '../../../contracts/voxel.example.json';
 
 export type XYZ = [number, number, number];
 export type Quad = [number, number, number, number, number, number, number];
+export type EditStatus = {
+  token: number;
+  revision: number;
+  undo: boolean;
+  redo: boolean;
+  pending: number;
+  dirty: boolean;
+};
+export type Brush = { id: string; properties?: Record<string, string | number | boolean> };
+export type Selection = { min: XYZ; max: XYZ };
+export type EditAction =
+  | {
+      action: 'preview';
+      stroke: Selection & { brush: Brush; filter?: Brush; empty_only?: boolean };
+    }
+  | { action: 'commit' | 'cancel' | 'undo' | 'redo' }
+  | { action: 'slice'; low: number; high: number };
+export async function editWorld(token: number, action: EditAction) {
+  return parsePreview(await invoke('voxel_edit', { token, action }));
+}
+export const saveCopy = (token: number) => invoke<string>('save_copy', { token });
 export type VoxelPreview = {
+  edit?: EditStatus;
   version: 1;
   source: 'demo' | 'java' | 'bedrock';
   min: XYZ;
   max: XYZ;
   chunks: number;
   secondary: number;
-  palette: { id: string; count: number; properties: Record<string, string | number | boolean> }[];
-  pages: { at: XYZ; quads: Quad[] }[];
+  palette: (Brush & {
+    count: number;
+    properties: Record<string, string | number | boolean>;
+    layer?: 'blend' | 'cutout';
+  })[];
+  pages: { at: XYZ; quads: Quad[]; parts?: [number, number, number, number][] }[];
 };
 export type Region = { file: File; slots: number[]; loc: DataView; base: [number, number] };
 export type VoxelInput = { name: string; bytes: Uint8Array; region?: Region; slot?: number };
@@ -49,6 +75,13 @@ export async function regionInput(region: Region, slot: number): Promise<VoxelIn
 }
 
 export async function fileInput(file: File): Promise<VoxelInput> {
+  if (/\.owfedit$/i.test(file.name)) {
+    if (file.size > 18 * 1024 * 1024 + 8 || file.size < 10) throw new Error('工程副本大小无效');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (new TextDecoder().decode(bytes.subarray(0, 4)) !== 'OWE1')
+      throw new Error('无法识别工程副本');
+    return { name: file.name, bytes };
+  }
   if (/\.mcstructure$/i.test(file.name)) {
     if (file.size < 4 || file.size > limit) throw new Error('结构文件须为 4 字节至 16 MiB');
     const bytes = new Uint8Array(await file.arrayBuffer());
@@ -86,7 +119,7 @@ export function parsePreview(raw: unknown): VoxelPreview {
     !xyz(v.max) ||
     v.min.some((n, i) => v.max[i]! < n || v.max[i]! - n >= 512) ||
     !Array.isArray(v.pages) ||
-    !v.pages.length ||
+    (!v.pages.length && !v.edit) ||
     v.pages.length > 640 ||
     !Array.isArray(v.palette) ||
     v.palette.length < 2 ||
@@ -114,8 +147,28 @@ export function parsePreview(raw: unknown): VoxelPreview {
     fail();
   let total = 0;
   for (const page of v.pages) {
-    if (!page || !xyz(page.at) || !Array.isArray(page.quads) || !page.quads.length) fail();
-    total += page.quads.length;
+    if (
+      !page ||
+      !xyz(page.at) ||
+      !Array.isArray(page.quads) ||
+      (!page.quads.length && !page.parts?.length)
+    )
+      fail();
+    if (
+      page.parts !== undefined &&
+      (!Array.isArray(page.parts) ||
+        !page.parts.every(
+          (p) =>
+            Array.isArray(p) &&
+            p.length === 4 &&
+            p.every(Number.isInteger) &&
+            p[3] > 0 &&
+            p[3] < v.palette.length &&
+            p.slice(0, 3).every((x) => x >= 0 && x <= 15),
+        ))
+    )
+      fail();
+    total += page.quads.length + (page.parts?.length ?? 0);
     if (total > 120000) fail();
     for (const q of page.quads) {
       if (

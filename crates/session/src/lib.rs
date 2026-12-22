@@ -1,5 +1,6 @@
 //! Read-only desktop bootstrap contract. No project is opened on startup.
 use serde::Serialize;
+pub mod editing;
 pub mod voxels;
 
 #[derive(Serialize)]

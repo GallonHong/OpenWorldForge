@@ -2,7 +2,7 @@ import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createStudy, type SceneId, type PartId } from './study';
 import { attachFlight } from './flight';
-import type { VoxelPreview } from '@owf/client';
+import type { VoxelPreview, Selection, XYZ } from '@owf/client';
 import type { PackSource } from '@owf/client';
 export type { TextureReport } from './textures';
 import { buildVoxels, type BlockHit } from './voxels';
@@ -21,6 +21,7 @@ export type Mode = 'select' | 'pan' | 'zoom';
 export type Display = 'lit' | 'unlit' | 'wire';
 
 type Options = {
+  onSelection: (selection: Selection | null) => void;
   onBlock: (hit: BlockHit | null) => void;
   onPick: (id: SceneId) => void;
   onRotate: (directions: { x: number; y: number; z: number }[]) => void;
@@ -77,6 +78,34 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   ground.position.y = -0.015;
   ground.receiveShadow = true;
   const outline = new T.Box3Helper(new T.Box3(), 0xffb345);
+  const frameBox = new T.Box3Helper(new T.Box3(), 0x44c7ff);
+  (frameBox.material as T.LineBasicMaterial).depthTest = false;
+  frameBox.renderOrder = 4;
+  const fillBox = new T.Mesh(
+    new T.BoxGeometry(),
+    new T.MeshBasicMaterial({
+      transparent: true,
+      color: 0x27abff,
+      opacity: 0.13,
+      depthWrite: false,
+    }),
+  );
+  frameBox.visible = fillBox.visible = false;
+  scene.add(frameBox, fillBox);
+  let boxing = false;
+  let range: Selection | null = null;
+  let start: XYZ | undefined;
+  let dragging: number | undefined;
+  function highlight(selection: Selection | null) {
+    range = selection;
+    frameBox.visible = fillBox.visible = !!selection;
+    if (selection && voxels) {
+      frameBox.box.copy(voxels.rangeBox(selection.min, selection.max)).expandByScalar(0.018);
+      frameBox.box.getCenter(fillBox.position);
+      frameBox.box.getSize(fillBox.scale);
+    }
+    render();
+  }
   outline.visible = false;
   const flat = new T.MeshBasicMaterial();
   scene.add(sky, sun, ...model.meshes.values(), grid, ground, outline);
@@ -88,6 +117,8 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     outline.visible = !!hit;
     if (hit) outline.box.copy(voxels.cellBox(hit)).expandByScalar(0.015);
     options.onBlock(hit);
+    highlight(null);
+    options.onSelection(null);
     render();
   }
   function startPick(e: PointerEvent) {
@@ -100,14 +131,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     const origin = down;
     down = null;
     if (!origin || Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 4) return;
-    const rect = canvas.getBoundingClientRect();
-    raycaster.setFromCamera(
-      new T.Vector2(
-        ((e.clientX - rect.left) / rect.width) * 2 - 1,
-        1 - ((e.clientY - rect.top) / rect.height) * 2,
-      ),
-      camera,
-    );
+    cast(e);
     if (voxels) {
       selectBlock(voxels.pick(raycaster));
       return;
@@ -117,6 +141,59 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     const id = [...model.meshes].find(([, mesh]) => mesh === hit?.object)?.[0];
     options.onPick(id ?? 'scene');
   }
+  function cast(e: PointerEvent) {
+    const rect = canvas.getBoundingClientRect();
+    raycaster.setFromCamera(
+      new T.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        1 - ((e.clientY - rect.top) / rect.height) * 2,
+      ),
+      camera,
+    );
+  }
+  function corner(e: PointerEvent) {
+    if (!boxing || !voxels || e.button !== 0 || !e.isPrimary) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    down = null;
+    cast(e);
+    const hit = voxels.pick(raycaster);
+    if (!hit) {
+      selectBlock(null);
+      return;
+    }
+    const previous = range?.min ?? block?.at;
+    selectBlock(hit);
+    start = e.shiftKey && previous ? previous : hit.at;
+    dragging = e.pointerId;
+    canvas.setPointerCapture(dragging);
+    extend(e);
+  }
+  function extend(e: PointerEvent) {
+    if (dragging !== e.pointerId || !start || !voxels) return;
+    cast(e);
+    const end = voxels.pick(raycaster)?.at;
+    if (!end) return;
+    const min: XYZ = [0, 0, 0],
+      max: XYZ = [0, 0, 0];
+    for (let i = 0; i < 3; i++) {
+      min[i] = Math.min(start[i]!, end[i]!);
+      max[i] = Math.max(start[i]!, end[i]!);
+    }
+    highlight({ min, max });
+  }
+  function finish(e: PointerEvent) {
+    if (dragging !== e.pointerId) return;
+    if (e.type === 'pointerup') extend(e);
+    else highlight(null);
+    dragging = undefined;
+    start = undefined;
+    options.onSelection(range);
+  }
+  canvas.addEventListener('pointerdown', corner, true);
+  canvas.addEventListener('pointermove', extend);
+  canvas.addEventListener('pointerup', finish, true);
+  canvas.addEventListener('lostpointercapture', finish);
   canvas.addEventListener('pointerdown', startPick);
   canvas.addEventListener('pointerup', pick);
 
@@ -198,8 +275,14 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   sizes.observe(canvas);
   return {
     details: model.details,
-    loadWorld(world: VoxelPreview | null) {
-      const next = world ? buildVoxels(world, render) : undefined;
+    setBoxMode(value: boolean) {
+      boxing = value;
+    },
+    setSelection: highlight,
+    loadWorld(world: VoxelPreview | null, preserve = false) {
+      const next = world
+        ? buildVoxels(world, render, preserve ? voxels?.anchor : undefined)
+        : undefined;
       if (voxels) {
         scene.remove(voxels.group);
         voxels.dispose();
@@ -212,8 +295,15 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       for (const mesh of model.meshes.values()) mesh.visible = !next;
       block = null;
       outline.visible = false;
+      frameBox.visible = fillBox.visible = preserve && !!range;
+      if (!preserve) range = null;
       (outline.material as T.LineBasicMaterial).depthTest = !next;
       outline.renderOrder = next ? 2 : 0;
+      if (preserve) {
+        renderer.shadowMap.needsUpdate = true;
+        render();
+        return;
+      }
       scale = next ? Math.max(0.12, next.box.getSize(new T.Vector3()).length() / 23) : 1;
       controls.maxZoom = next ? Math.max(8, scale * 12) : 6;
       controls.maxDistance = Math.max(250, scale * 200);
@@ -280,7 +370,13 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     },
     focus(id: SceneId) {
       flight.stop();
-      const box = voxels ? (block ? voxels.cellBox(block) : voxels.box) : model.bounds.get(id)!;
+      const box = voxels
+        ? range
+          ? frameBox.box
+          : block
+            ? voxels.cellBox(block)
+            : voxels.box
+        : model.bounds.get(id)!;
       const offset = camera.position.clone().sub(controls.target);
       box.getCenter(controls.target);
       const diameter = box.getSize(new T.Vector3()).length();
@@ -319,6 +415,13 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       voxels?.dispose();
       flight.dispose();
       canvas.removeEventListener('pointerdown', startPick);
+      canvas.removeEventListener('pointerdown', corner, true);
+      canvas.removeEventListener('pointermove', extend);
+      canvas.removeEventListener('pointerup', finish, true);
+      canvas.removeEventListener('lostpointercapture', finish);
+      frameBox.dispose();
+      fillBox.geometry.dispose();
+      fillBox.material.dispose();
       canvas.removeEventListener('pointerup', pick);
       sizes.disconnect();
       controls.removeEventListener('change', render);

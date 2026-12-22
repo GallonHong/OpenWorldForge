@@ -1,6 +1,7 @@
 import * as T from 'three';
-import type { VoxelPreview, XYZ, Quad } from '@owf/client';
+import type { VoxelPreview, XYZ } from '@owf/client';
 import type { Display } from './index';
+import { shapeFaces, type DrawQuad } from './shapes';
 import { buildTextures, faceUV, type Textures } from './textures';
 import type { PackSource } from '@owf/client';
 
@@ -34,19 +35,20 @@ export function blockColor(id: string): number {
 
 // The two triangles of a quad can represent many cells. Clamp edge hits to that
 // rectangle so an exact hit on a seam cannot select a neighbouring empty cell.
-export function locateCell(page: XYZ, q: Quad, point: T.Vector3): BlockHit {
+export function locateCell(page: XYZ, q: DrawQuad, point: T.Vector3): BlockHit {
   const axis = q[3] >> 1;
   const local: XYZ = [q[0], q[1], q[2]];
   const at: XYZ = [0, 0, 0];
   for (let i = 0; i < 3; i++) {
     const width = [1, q[4], q[5]][(i + 3 - axis) % 3]!;
-    local[i] = T.MathUtils.clamp(Math.floor(point.getComponent(i)), q[i]!, q[i]! + width - 1);
+    if (!q.corner)
+      local[i] = T.MathUtils.clamp(Math.floor(point.getComponent(i)), q[i]!, q[i]! + width - 1);
     at[i] = page[i]! * 16 + local[i]!;
   }
   return { at, page, local, face: q[3], state: q[6] };
 }
 
-export function pageGeometry(quads: Quad[], colors: T.Color[]) {
+export function pageGeometry(quads: DrawQuad[], colors: T.Color[]) {
   const geo = new T.BufferGeometry();
   const pos = new Float32Array(quads.length * 12),
     normals = new Float32Array(pos.length),
@@ -65,9 +67,9 @@ export function pageGeometry(quads: Quad[], colors: T.Color[]) {
       const j = (offset + k) * 3;
       const a = k === 1 || k === 2 ? q[4] : 0,
         b = k > 1 ? q[5] : 0;
-      pos[j + axis] = q[axis]! + positive;
-      pos[j + u] = q[u]! + a;
-      pos[j + v] = q[v]! + b;
+      pos[j + axis] = q[axis]! + (q.corner?.[axis] ?? positive);
+      pos[j + u] = q[u]! + a + (q.corner?.[u] ?? 0);
+      pos[j + v] = q[v]! + b + (q.corner?.[v] ?? 0);
       normals[j + axis] = positive ? 1 : -1;
       uv[2 * (offset + k)] = a;
       uv[2 * (offset + k) + 1] = b;
@@ -88,10 +90,18 @@ export function pageGeometry(quads: Quad[], colors: T.Color[]) {
   return geo;
 }
 
-export function buildVoxels(world: VoxelPreview, redraw: () => void) {
+export function buildVoxels(world: VoxelPreview, redraw: () => void, previousAnchor?: T.Vector3) {
   const group = new T.Group();
   const lit = new T.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
   const flat = new T.MeshBasicMaterial({ vertexColors: true });
+  const glass = lit.clone();
+  const glassFlat = flat.clone();
+  for (const material of [glass, glassFlat]) {
+    material.transparent = true;
+    material.depthWrite = false;
+    material.side = T.DoubleSide;
+    material.opacity = 0.48;
+  }
   const wire = new T.MeshBasicMaterial({ vertexColors: true, wireframe: true });
   let textures: Textures | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -105,7 +115,7 @@ export function buildVoxels(world: VoxelPreview, redraw: () => void) {
     frame.value = 0;
   }
   // UV coordinates run in block units even on merged rectangles.
-  for (const mat of [lit, flat])
+  for (const mat of [lit, flat, glass, glassFlat])
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.owfAtlas = atlas;
       shader.uniforms.owfFrame = frame;
@@ -124,7 +134,10 @@ export function buildVoxels(world: VoxelPreview, redraw: () => void) {
       if(tileInfo.x>=0.0){
         float layer = floor(tileInfo.x+0.5)+mod(owfFrame, max(1.0,floor(tileInfo.y+0.5)));
         vec4 texel=texture(owfAtlas,vec3(cellUV,layer));
-        if(texel.a<0.08) discard;
+        if(opacity<1.0){
+          diffuseColor.a=0.09+0.65*texel.a;
+          texel.rgb=mix(diffuseColor.rgb,texel.rgb,smoothstep(0.0,0.24,texel.a));
+        }else if(texel.a<0.35) discard;
         vec3 tint=tileInfo.z>2.5 ? vec3(0.07,0.29,0.88) :
           tileInfo.z>1.5 ? vec3(0.18,0.46,0.075) :
           tileInfo.z>0.5 ? vec3(0.32,0.62,0.13) : vec3(1.0);
@@ -138,31 +151,61 @@ export function buildVoxels(world: VoxelPreview, redraw: () => void) {
         );
     };
   const colors = world.palette.map((m) => new T.Color(blockColor(m.id)));
-  const anchor = new T.Vector3(
-    (world.min[0] + world.max[0] + 1) / 2,
-    world.min[1],
-    (world.min[2] + world.max[2] + 1) / 2,
-  );
-  const meshes = world.pages.map(({ at, quads }, i) => {
+  const anchor =
+    previousAnchor?.clone() ??
+    new T.Vector3(
+      (world.min[0] + world.max[0] + 1) / 2,
+      world.min[1],
+      (world.min[2] + world.max[2] + 1) / 2,
+    );
+  const batches = world.pages.flatMap(({ at, quads, parts }) => {
+    const opaque: DrawQuad[] = [],
+      blended: DrawQuad[] = [];
+    function add(q: DrawQuad) {
+      (world.palette[q[6]]!.layer === 'blend' ? blended : opaque).push(q);
+    }
+    quads.forEach(add);
+    for (const part of parts ?? []) shapeFaces(part, world.palette[part[3]]!).forEach(add);
+    return [
+      { at, quads: opaque, blend: false },
+      { at, quads: blended, blend: true },
+    ].filter((p) => p.quads.length);
+  });
+  const meshes = batches.map(({ at, quads, blend }, i) => {
     const mesh = new T.Mesh<T.BufferGeometry, T.Material>(pageGeometry(quads, colors), lit);
     mesh.position.fromArray(at).multiplyScalar(16).sub(anchor);
     mesh.userData.page = i;
-    mesh.castShadow = true;
+    mesh.castShadow = !blend;
     mesh.receiveShadow = true;
     group.add(mesh);
     return mesh;
   });
   const box = new T.Box3().setFromObject(group);
+  if (box.isEmpty())
+    box.set(
+      new T.Vector3(...world.min).sub(anchor),
+      new T.Vector3(...world.max).sub(anchor).addScalar(1),
+    );
+  function rangeBox(min: XYZ, max: XYZ) {
+    return new T.Box3(
+      new T.Vector3(...min).sub(anchor),
+      new T.Vector3(...max).sub(anchor).addScalar(1),
+    );
+  }
   function cellBox(hit: BlockHit) {
     const min = new T.Vector3().fromArray(hit.at).sub(anchor);
     return new T.Box3(min, min.clone().addScalar(1));
   }
   return {
     group,
+    anchor,
+    rangeBox,
     box,
     cellBox,
     async applyPacks(packs: readonly PackSource[], limit: number, signal: AbortSignal) {
-      const next = packs.length ? await buildTextures(world, packs, limit, signal) : undefined;
+      const next = packs.length
+        ? await buildTextures({ ...world, pages: batches }, packs, limit, signal)
+        : undefined;
       if (signal.aborted) {
         next?.pixels.dispose();
         return;
@@ -173,7 +216,7 @@ export function buildVoxels(world: VoxelPreview, redraw: () => void) {
       for (const [i, mesh] of meshes.entries()) {
         const attr = mesh.geometry.getAttribute('surface');
         const uv = mesh.geometry.getAttribute('uv');
-        world.pages[i]!.quads.forEach((q, j) => {
+        batches[i]!.quads.forEach((q, j) => {
           const surface = next?.report.surfaces.get(q[6] * 6 + q[3]);
           const tint =
             surface?.tint === 'water'
@@ -188,7 +231,12 @@ export function buildVoxels(world: VoxelPreview, redraw: () => void) {
             attr.setXYZ(vertex, surface?.layer ?? -1, surface?.frames ?? 1, tint);
             uv.setXY(
               vertex,
-              ...faceUV(q[3], k === 1 || k === 2 ? q[4] : 0, k > 1 ? q[5] : 0, surface?.turns ?? 0),
+              ...faceUV(
+                q[3],
+                (k === 1 || k === 2 ? q[4] : 0) + (q.corner?.[((q[3] >> 1) + 1) % 3] ?? 0),
+                (k > 1 ? q[5] : 0) + (q.corner?.[((q[3] >> 1) + 2) % 3] ?? 0),
+                surface?.turns ?? 0,
+              ),
             );
           }
         });
@@ -206,18 +254,31 @@ export function buildVoxels(world: VoxelPreview, redraw: () => void) {
     pick(ray: T.Raycaster) {
       const hit = ray.intersectObjects(meshes, false)[0];
       if (!hit || hit.faceIndex == null) return null;
-      const page = world.pages[hit.object.userData.page]!;
+      const page = batches[hit.object.userData.page]!;
       const q = page.quads[Math.floor(hit.faceIndex / 2)]!;
       return locateCell(page.at, q, hit.point.sub(hit.object.position));
     },
     display(mode: Display) {
-      for (const mesh of meshes)
-        mesh.material = mode === 'lit' ? lit : mode === 'wire' ? wire : flat;
+      for (const mesh of meshes) {
+        const blend = batches[mesh.userData.page]!.blend;
+        mesh.material =
+          mode === 'wire'
+            ? wire
+            : mode === 'lit'
+              ? blend
+                ? glass
+                : lit
+              : blend
+                ? glassFlat
+                : flat;
+      }
     },
     dispose() {
       reset();
       for (const mesh of meshes) mesh.geometry.dispose();
       lit.dispose();
+      glass.dispose();
+      glassFlat.dispose();
       flat.dispose();
       wire.dispose();
     },

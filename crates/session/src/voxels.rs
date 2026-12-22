@@ -1,6 +1,6 @@
 //! Read-only render snapshots. Surface IDs point into this response's palette only.
 use owf_formats::Volume;
-use owf_geometry::{Quad, mesh_page};
+use owf_geometry::{Kind, Quad, mesh_visible};
 use owf_world::block::{BlockState, PropertyValue};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -17,14 +17,20 @@ struct Material {
     id: String,
     properties: BTreeMap<String, Value>,
     count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layer: Option<&'static str>,
 }
 #[derive(Serialize)]
 struct Page {
     at: [i32; 3],
     quads: Vec<Quad>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<[u16; 4]>,
 }
 #[derive(Serialize)]
 pub struct Preview {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit: Option<crate::editing::Status>,
     version: u8,
     source: &'static str,
     min: [i32; 3],
@@ -36,7 +42,7 @@ pub struct Preview {
 }
 
 // A small original inspection target spanning the X/Z page seams.
-fn demo() -> Result<Volume, &'static str> {
+pub(crate) fn demo() -> Result<Volume, &'static str> {
     let mut v = Volume::new("demo");
     let grass = v.register(BlockState::new("minecraft:grass_block").unwrap())?;
     let dirt = v.register(BlockState::new("minecraft:dirt").unwrap())?;
@@ -79,11 +85,18 @@ pub fn preview_range(bytes: &[u8], low: i32, high: i32) -> Result<Preview, &'sta
     if low > high {
         return Err("起始高度不能大于结束高度");
     }
-    let mut world = if bytes == [0] {
+    let world = if bytes == [0] {
         demo()?
     } else {
         owf_formats::decode(bytes)?
     };
+    render(world, low, high)
+}
+
+pub(crate) fn render(mut world: Volume, low: i32, high: i32) -> Result<Preview, &'static str> {
+    if low > high {
+        return Err("起始高度不能大于结束高度");
+    }
     if low > world.min[1] || high < world.max[1] {
         // Slice the transient render copy before culling to expose cut faces.
         let old = std::mem::take(&mut world.pages);
@@ -93,10 +106,10 @@ pub fn preview_range(bytes: &[u8], low: i32, high: i32) -> Result<Preview, &'sta
             for slot in 0..4096 {
                 let at = owf_world::grid::join(page, slot).ok_or("页坐标无效")?;
                 if !(low..=high).contains(&at[1]) {
-                    if let Some(id) = world.grid.remove(at) {
+                    if let Some(id) = world.grid.remove(at).filter(|&id| id != 0) {
                         world.counts[id as usize] -= 1;
                     }
-                } else if world.grid.get(at).is_some() {
+                } else if world.grid.get(at).is_some_and(|id| *id != 0) {
                     for (axis, value) in at.into_iter().enumerate() {
                         world.min[axis] = world.min[axis].min(value);
                         world.max[axis] = world.max[axis].max(value);
@@ -109,13 +122,19 @@ pub fn preview_range(bytes: &[u8], low: i32, high: i32) -> Result<Preview, &'sta
     if world.pages.is_empty() {
         return Err("该范围内没有可显示的方块");
     }
+    let kinds = world
+        .states
+        .iter()
+        .map(owf_geometry::kind)
+        .collect::<Vec<_>>();
     let mut pages = Vec::new();
     let mut budget = 120_000;
     for at in world.pages {
-        let quads = mesh_page(&world.grid, at, budget)?;
-        budget -= quads.len();
-        if !quads.is_empty() {
-            pages.push(Page { at, quads });
+        let mut parts = Vec::new();
+        let quads = mesh_visible(&world.grid, at, budget, &kinds, &mut parts)?;
+        budget -= quads.len() + parts.len();
+        if !quads.is_empty() || !parts.is_empty() {
+            pages.push(Page { at, quads, parts });
         }
     }
     let palette = world
@@ -123,6 +142,12 @@ pub fn preview_range(bytes: &[u8], low: i32, high: i32) -> Result<Preview, &'sta
         .iter()
         .zip(world.counts)
         .map(|(state, count)| Material {
+            layer: match owf_geometry::kind(state) {
+                Kind::Blend => Some("blend"),
+                Kind::Cutout => Some("cutout"),
+                Kind::Partial if state.name().ends_with("glass_pane") => Some("blend"),
+                _ => None,
+            },
             id: state.id().to_owned(),
             count,
             properties: state
@@ -142,6 +167,7 @@ pub fn preview_range(bytes: &[u8], low: i32, high: i32) -> Result<Preview, &'sta
         })
         .collect();
     Ok(Preview {
+        edit: None,
         version: 1,
         source: world.source,
         min: world.min,

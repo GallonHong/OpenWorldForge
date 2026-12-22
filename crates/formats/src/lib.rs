@@ -13,11 +13,13 @@ use std::{
 type Result<T> = std::result::Result<T, &'static str>;
 pub const LIMIT: usize = 16 * 1024 * 1024;
 
+#[derive(Clone)]
 pub struct Volume {
     pub source: &'static str,
     pub grid: SparseGrid<u16>,
     pub states: Vec<BlockState>,
     pub pages: BTreeSet<[i32; 3]>,
+    pub known_pages: BTreeSet<[i32; 3]>,
     pub min: [i32; 3],
     pub max: [i32; 3],
     pub counts: Vec<u32>,
@@ -35,6 +37,7 @@ impl Volume {
             counts: vec![0],
             ids: HashMap::new(),
             pages: BTreeSet::new(),
+            known_pages: BTreeSet::new(),
             min: [i32::MAX; 3],
             max: [i32::MIN; 3],
             secondary: 0,
@@ -80,7 +83,7 @@ impl Volume {
         if self.pages.len() > 640 {
             return Err("页数超过预览上限");
         }
-        if let Some(old) = self.grid.insert(at, id) {
+        if let Some(old) = self.grid.insert(at, id).filter(|&old| old != 0) {
             self.counts[old as usize] -= 1;
         }
         self.counts[id as usize] += 1;
@@ -205,16 +208,19 @@ fn read_structure(
             let id = *palette
                 .get(index as usize)
                 .ok_or("结构引用了不存在的调色板编号")?;
-            if id == 0 {
-                continue;
-            }
             let i = i as i32;
             let local = [i / size[2] / size[1], i / size[2] % size[1], i % size[2]];
             let mut at = origin;
             for axis in 0..3 {
                 at[axis] = at[axis].checked_add(local[axis]).ok_or("结构坐标溢出")?;
             }
-            if layer > 0 && world.grid.get(at).is_some() {
+            if id == 0 {
+                if layer == 0 {
+                    world.grid.insert(at, 0);
+                }
+                continue;
+            }
+            if layer > 0 && world.grid.get(at).is_some_and(|v| *v != 0) {
                 world.secondary += 1;
                 continue;
             }
@@ -249,6 +255,7 @@ fn chunk(world: &mut Volume, bytes: &[u8], seen: &mut BTreeSet<[i32; 2]>) -> Res
         if !heights.insert(y) {
             return Err("区块包含重复子区块");
         }
+        world.known_pages.insert([x, y, z]);
         let palette = world.palette(blocks.field("palette")?, true)?;
         if palette.is_empty() || palette.len() > 4096 {
             return Err("无效的子区块调色板");

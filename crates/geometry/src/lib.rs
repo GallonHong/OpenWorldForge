@@ -4,10 +4,59 @@ use owf_world::grid::{SparseGrid, join};
 /// Local solid cell, oriented face (−X,+X,−Y,+Y,−Z,+Z), cyclic U/V extents and material.
 pub type Quad = [u16; 7];
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Solid,
+    Partial,
+    Blend,
+    Cutout,
+}
+
+pub fn kind(state: &owf_world::block::BlockState) -> Kind {
+    use owf_world::block::PropertyValue;
+    let id = state.name();
+    if id.ends_with("_slab")
+        && !id.contains("double")
+        && !matches!(state.property("type"),Some(PropertyValue::String(v)) if v=="double")
+        || id.ends_with("_stairs")
+        || id.ends_with("_carpet")
+        || id.ends_with("_fence")
+        || id.ends_with("_trapdoor")
+        || id.ends_with("glass_pane")
+        || matches!(
+            id,
+            "iron_bars" | "snow" | "snow_layer" | "ladder" | "trapdoor" | "carpet" | "fence"
+        )
+    {
+        Kind::Partial
+    } else if id.ends_with("glass")
+        || matches!(
+            id,
+            "water" | "flowing_water" | "ice" | "slime_block" | "honey_block" | "bubble_column"
+        )
+    {
+        Kind::Blend
+    } else if id.ends_with("leaves") || matches!(id, "vine" | "cobweb" | "mangrove_roots") {
+        Kind::Cutout
+    } else {
+        Kind::Solid
+    }
+}
+
 pub fn mesh_page(
     grid: &SparseGrid<u16>,
     page: [i32; 3],
     budget: usize,
+) -> Result<Vec<Quad>, &'static str> {
+    mesh_visible(grid, page, budget, &[], &mut Vec::new())
+}
+
+pub fn mesh_visible(
+    grid: &SparseGrid<u16>,
+    page: [i32; 3],
+    budget: usize,
+    kinds: &[Kind],
+    parts: &mut Vec<[u16; 4]>,
 ) -> Result<Vec<Quad>, &'static str> {
     let base = join(page, 0).ok_or("页坐标越界")?;
     // Include a one-cell halo so page boundaries don't emit hidden faces.
@@ -42,8 +91,24 @@ pub fn mesh_page(
                 } else {
                     center + STRIDE[axis]
                 };
-                if cells[neighbor] == 0 {
-                    *entry = cells[center];
+                let id = cells[center];
+                if id == 0 {
+                    continue;
+                }
+                let kind = kinds.get(id as usize).copied().unwrap_or(Kind::Solid);
+                if kind == Kind::Partial {
+                    if face == 0 {
+                        if parts.len() >= budget {
+                            return Err("异形方块过多，请缩小范围");
+                        }
+                        parts.push([slice as u16, (i % 16) as u16, (i / 16) as u16, id]);
+                    }
+                    continue;
+                }
+                let adjacent = cells[neighbor];
+                let other = kinds.get(adjacent as usize).copied().unwrap_or(Kind::Solid);
+                if adjacent == 0 || (other != Kind::Solid && adjacent != id) {
+                    *entry = id;
                 }
             }
             for i in 0..256 {
@@ -51,7 +116,7 @@ pub fn mesh_page(
                 if state == 0 {
                     continue;
                 }
-                if quads.len() >= budget {
+                if quads.len() + parts.len() >= budget {
                     return Err("可见面过多，请选择更小的区域");
                 }
                 let mut width = 1;

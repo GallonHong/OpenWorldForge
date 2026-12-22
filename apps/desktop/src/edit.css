@@ -1,0 +1,130 @@
+.edit-panel {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--ui-rule);
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  background: #202328;
+}
+.edit-panel select,
+.corner input {
+  min-width: 0;
+  flex: 1;
+  background: var(--ui-field);
+  padding: 5px;
+  border: 1px solid var(--ui-rule);
+  font: inherit;
+}
+.edit-row,
+.selection-head,
+.corner,
+.corner label,
+.confirm-edit {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.selection-head {
+  gap: 7px;
+  color: var(--ui-focus);
+}
+.selection-head b {
+  margin-left: auto;
+  font-family: var(--ui-mono);
+  font-size: 11px;
+}
+.corner span {
+  color: var(--ui-muted);
+  margin-right: 3px;
+}
+.corner label {
+  flex: 1;
+  min-width: 0;
+  gap: 3px;
+  color: var(--ui-x);
+  font-family: var(--ui-mono);
+}
+.corner label:nth-of-type(2) {
+  color: var(--ui-y);
+}
+.corner label:nth-of-type(3) {
+  color: var(--ui-z);
+}
+.corner input {
+  color: var(--ui-text);
+  width: 100%;
+  appearance: textfield;
+  padding: 3px;
+}
+.corner input::-webkit-inner-spin-button {
+  appearance: none;
+}
+.edit-row .ui-tool {
+  padding-inline: 6px;
+  --ui-row: 26px;
+}
+.edit-row button[aria-label='预览'],
+.confirm-edit .ui-tool:first-of-type {
+  color: white;
+  background: var(--ui-selected);
+}
+.edit-row button[aria-label='预览删除'] {
+  color: #ffa8a0;
+}
+.edit-note {
+  font-size: 12px;
+  color: var(--ui-focus);
+  padding: 10px;
+}
+.confirm-edit {
+  position: absolute;
+  bottom: 46px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px;
+  white-space: nowrap;
+  z-index: 1;
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-accent);
+  border-radius: 5px;
+  box-shadow: var(--ui-shadow);
+}
+.confirm-edit b {
+  padding: 0 7px;
+  color: var(--ui-focus);
+}
+.viewport[data-box='true'] canvas {
+  cursor: crosshair;
+}
+.saved-path {
+  user-select: text;
+  overflow-wrap: anywhere;
+  display: block;
+  font-size: 12px;
+  padding: 10px;
+  background: var(--ui-field);
+}
+.readonly.working {
+  color: var(--ui-focus);
+  background: #1f3347;
+}
+@media (max-width: 1060px) {
+  .main-tools .ui-tool span {
+    display: none;
+  }
+  .main-tools .ui-tool:has(span) {
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 860px) {
+  .stats code {
+    display: none;
+  }
+  .main-tools {
+    gap: 1px;
+    padding-inline: 5px;
+  }
+  .main-tools > .ui-sep {
+    margin-inline: 2px;
+  }
+}

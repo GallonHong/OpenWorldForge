@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
 import { Boxes, Box, Scan, Layers, Mountain, RotateCcw } from 'lucide-react';
 import { Panel, Property, Foldout, ToolButton } from '@owf/ui';
 import { chunkCoords, type VoxelInput, type VoxelPreview, type Slice } from '@owf/client';
@@ -135,6 +135,7 @@ export function WorldPanel({
   );
 }
 export function BlockPanel({
+  editor,
   report,
   data,
   hit,
@@ -143,6 +144,7 @@ export function BlockPanel({
   data: VoxelPreview;
   hit: BlockHit | null;
   focus: () => void;
+  editor?: ReactNode;
   report?: TextureReport;
 }) {
   const state = hit && data.palette[hit.state];
@@ -153,6 +155,7 @@ export function BlockPanel({
       label="方块细节"
       actions={<ToolButton compact icon={Scan} label="聚焦方块" disabled={!hit} onClick={focus} />}
     >
+      {editor}
       {hit && state ? (
         <div className="block-panel">
           <div className="state-title">
@@ -190,13 +193,14 @@ export function BlockPanel({
           <Boxes />
           <b>单击一个方块</b>
           <p>
-            查看世界坐标、命中面和状态属性。
+            {editor ? '按 B 拖动框选，再预览填充或删除。' : '查看世界坐标、命中面和状态属性。'}
             <br />按 F 聚焦，Esc 清除选择。
           </p>
         </div>
       )}
       <p className="world-note">
-        只读预览 · 整格近似{report?.matched ? ' · 贴图已启用' : ' · 示意色'}
+        {editor ? '工作副本 · 原始文件只读' : '只读预览'}
+        {report?.matched ? ' · 贴图已启用' : ' · 示意色'}
         {data.secondary > 0 ? ' · ' + data.secondary + ' 格附加层未叠绘' : ''}
       </p>
     </Panel>

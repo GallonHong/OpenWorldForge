@@ -3,6 +3,11 @@ import { createRoot } from 'react-dom/client';
 import {
   Box,
   Boxes,
+  BoxSelect,
+  Undo2,
+  Redo2,
+  Save,
+  Pencil,
   Camera,
   Columns2,
   Eye,
@@ -30,6 +35,10 @@ import {
 import {
   connect,
   fileInput,
+  editWorld,
+  saveCopy,
+  type EditAction,
+  type Selection,
   loadPreview,
   regionInput,
   type Connection,
@@ -54,6 +63,7 @@ import { Compass, type CompassHandle } from './Compass';
 import { Outliner, Inspector } from './ScenePanels';
 import { BlockPanel, WorldPanel, type LoadedWorld } from './WorldPanels';
 import { Workspace, useWorkspace } from './Workspace';
+import { EditPanel, ConfirmEdit } from './EditPanel';
 import { Resources, useResources } from './Resources';
 import './style.css';
 
@@ -67,6 +77,10 @@ const views = { iso: '轴测', perspective: '透视', front: '正视', side: '�
 const speedLabels = Object.fromEntries(speeds.map((v, i) => [String(i), v + ' 格/秒']));
 const slots = [1, 2, 3];
 const shortcuts = [
+  ['框选方块 / 追加角点', 'B 拖动 / Shift 单击'],
+  ['应用 / 取消预览', 'Enter / Esc'],
+  ['撤销 / 重做', 'Ctrl + Z / Y'],
+  ['另存工程副本', 'Ctrl + S'],
   ['选择部件', '单击 / Q'],
   ['旋转视角', '左键拖动'],
   ['平移视角', '正交右键 / 透视中键 / P'],
@@ -90,6 +104,11 @@ function App() {
   const files = useRef<HTMLInputElement>(null);
   const [world, setWorld] = useState<LoadedWorld>();
   const [block, setBlock] = useState<BlockHit | null>(null);
+  const [range, setRange] = useState<Selection | null>(null);
+  const [boxing, setBoxing] = useState(false);
+  const [saved, setSaved] = useState('');
+  const edit = world?.data.edit;
+  const pending = edit?.pending ?? 0;
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState('');
   const compass = useRef<CompassHandle>(null);
@@ -138,6 +157,68 @@ function App() {
     if (world) viewer.current?.clearBlock();
     else choose('scene');
   }
+  function tool(next: Mode, box = false) {
+    setBoxing(box);
+    setMode(next);
+  }
+  function setCorners(value: Selection | null) {
+    setRange(value);
+    viewer.current?.setSelection(value);
+  }
+  async function run(action: EditAction) {
+    if (!edit || !world || busy) return;
+    setBusy(true);
+    setLoadError('');
+    try {
+      const data = await editWorld(edit.token, action);
+      const slice = action.action === 'slice';
+      viewer.current?.loadWorld(data, !slice);
+      setWorld({
+        ...world,
+        data,
+        slice: slice
+          ? action.low === -2147483648 && action.high === 2147483647
+            ? undefined
+            : [action.low, action.high]
+          : world.slice,
+      });
+      setBlock(null);
+      if (action.action === 'preview')
+        setCorners({ min: action.stroke.min, max: action.stroke.max });
+      if (slice) {
+        setRange(null);
+        setView('iso');
+        setPoses({});
+      }
+      if (action.action === 'commit') setNotice('已应用 ' + pending + ' 格 · Ctrl + Z 撤销');
+    } catch (reason) {
+      setLoadError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function save() {
+    if (!edit || !world || busy || pending) return;
+    setBusy(true);
+    setLoadError('');
+    try {
+      const path = await saveCopy(edit.token);
+      setWorld({ ...world, data: { ...world.data, edit: { ...edit, dirty: false } } });
+      setSaved(path);
+    } catch (e) {
+      setLoadError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function mayLeave() {
+    return (
+      (!edit?.dirty && !pending) || window.confirm('当前工程有未保存的修改或预览。放弃并切换场景？')
+    );
+  }
+  function returnHome() {
+    if (mayLeave()) switchWorld();
+  }
   function switchWorld(next?: LoadedWorld) {
     viewer.current?.loadWorld(next?.data ?? null);
     setWorld(next);
@@ -146,12 +227,17 @@ function App() {
     setView('iso');
     setPoses({});
     setNotice('');
-    setMode('select');
+    tool('select');
+    setRange(null);
     choose('scene');
     showAll();
     if (!sidebar && window.innerWidth > 740) toggleSidebar();
   }
   async function openWorld(request: Promise<VoxelInput> | VoxelInput, slice?: Slice) {
+    if (!mayLeave()) {
+      void Promise.resolve(request).catch(() => {});
+      return;
+    }
     setBusy(true);
     setLoadError('');
     try {
@@ -197,6 +283,7 @@ function App() {
         viewer.current = createViewport(el, {
           onPick: choose,
           onBlock: setBlock,
+          onSelection: setRange,
           onFlight: setFlying,
           onSpeed: setSpeed,
           onRotate: (dirs) => compass.current?.rotate(dirs),
@@ -225,21 +312,15 @@ function App() {
     viewer.current?.setMode(mode);
   }, [mode]);
   useEffect(() => {
+    viewer.current?.setBoxMode(boxing && !pending && !busy);
+  }, [boxing, pending, busy]);
+  useEffect(() => {
     viewer.current?.showParts(hidden, selected);
   }, [hidden, selected]);
 
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
-      if (
-        !ready ||
-        dialog ||
-        e.isComposing ||
-        e.repeat ||
-        e.ctrlKey ||
-        e.metaKey ||
-        e.altKey ||
-        e.defaultPrevented
-      )
+      if (!ready || dialog || saved || e.isComposing || e.repeat || e.altKey || e.defaultPrevented)
         return;
       const target = e.target;
       if (
@@ -247,6 +328,19 @@ function App() {
         target.closest('input,select,textarea,[contenteditable=true],[role=menu]')
       )
         return;
+      if (e.ctrlKey || e.metaKey) {
+        if (!edit || busy || pending) return;
+        if (e.code === 'KeyS') {
+          e.preventDefault();
+          void save();
+        }
+        if (e.code === 'KeyZ' || e.code === 'KeyY') {
+          e.preventDefault();
+          const redo = e.code === 'KeyY' || e.shiftKey;
+          if (redo ? edit.redo : edit.undo) void run({ action: redo ? 'redo' : 'undo' });
+        }
+        return;
+      }
       if (/^Digit[123]$/.test(e.code)) {
         e.preventDefault();
         bookmark(Number(e.code.slice(-1)), e.shiftKey);
@@ -259,17 +353,24 @@ function App() {
       }
       if (e.shiftKey) return;
       switch (e.code) {
+        case 'KeyB':
+          if (edit && !pending) tool('select', true);
+          break;
+        case 'Enter':
+          if (pending) void run({ action: 'commit' });
+          else return;
+          break;
         case 'KeyV':
           orient(view === 'perspective' ? 'iso' : 'perspective');
           break;
         case 'KeyQ':
-          setMode('select');
+          tool('select');
           break;
         case 'KeyP':
-          setMode('pan');
+          tool('pan');
           break;
         case 'KeyZ':
-          setMode('zoom');
+          tool('zoom');
           break;
         case 'KeyF':
           if (canFocus) focus(selected);
@@ -285,6 +386,7 @@ function App() {
           break;
         case 'Escape':
           if (loadError) setLoadError('');
+          else if (pending) void run({ action: 'cancel' });
           else clearSelection();
           break;
         default:
@@ -320,7 +422,7 @@ function App() {
                 ? [{ label: '打开世界或结构…', run: () => files.current?.click(), disabled: busy }]
                 : []),
               { label: '体素示例 · 石门遗址', run: demo, disabled: !ready || busy },
-              { label: '返回松林小屋', run: () => switchWorld(), disabled: !world || busy },
+              { label: '返回松林小屋', run: returnHome, disabled: !world || busy },
               { label: '聚焦所选', shortcut: 'F', run: () => focus(selected), disabled: !canFocus },
               { label: '仅显示所选', run: isolate, disabled: selected === 'scene' },
               { label: '显示全部部件', run: showAll, disabled: !hidden.size },
@@ -374,9 +476,15 @@ function App() {
           <Layers />
           <span>{world?.input.name ?? '松林小屋'}</span>
         </span>
-        <span className="readonly">
-          <LockKeyhole />
-          {world && world.data.source !== 'demo' ? '只读预览' : '只读示例'}
+        <span className={edit ? 'readonly working' : 'readonly'}>
+          {edit ? <Pencil /> : <LockKeyhole />}
+          {edit
+            ? pending
+              ? '修改预览'
+              : edit.dirty
+                ? '未保存 · r' + edit.revision
+                : '工作副本 · r' + edit.revision
+            : '只读示例'}
         </span>
       </header>
       <div className="main-tools" role="group" aria-label="场景工具">
@@ -385,7 +493,7 @@ function App() {
           ref={files}
           hidden
           disabled={busy || !desktop}
-          accept=".mca,.mcstructure"
+          accept=".mca,.mcstructure,.owfedit"
           aria-label="选择世界文件"
           onChange={(e) => {
             const file = e.currentTarget.files?.[0];
@@ -398,7 +506,7 @@ function App() {
           label={desktop ? '打开世界' : '体素示例'}
           title={
             desktop
-              ? '打开 Java 区域 (.mca) 或基岩版结构 (.mcstructure)'
+              ? '打开 Java 区域 (.mca)、基岩版结构 (.mcstructure) 或工程副本 (.owfedit)'
               : '查看石门遗址 · 本地文件请用桌面版'
           }
           onClick={desktop ? () => files.current?.click() : demo}
@@ -419,12 +527,50 @@ function App() {
               label={label}
               icon={icon}
               shortcut={shortcut}
-              active={mode === id}
+              active={!boxing && mode === id}
               disabled={!ready}
-              onClick={() => setMode(id)}
+              onClick={() => tool(id)}
             />
           ))}
+          {edit && (
+            <ToolButton
+              label="框选"
+              icon={BoxSelect}
+              active={boxing}
+              shortcut="B"
+              disabled={!!pending}
+              onClick={() => tool('select', !boxing)}
+            />
+          )}
         </div>
+        {edit && (
+          <>
+            <Separator />
+            <ToolButton
+              icon={Undo2}
+              label="撤销"
+              shortcut="Ctrl+Z"
+              compact
+              disabled={busy || !!pending || !edit.undo}
+              onClick={() => void run({ action: 'undo' })}
+            />
+            <ToolButton
+              icon={Redo2}
+              label="重做"
+              shortcut="Ctrl+Y"
+              compact
+              disabled={busy || !!pending || !edit.redo}
+              onClick={() => void run({ action: 'redo' })}
+            />
+            <ToolButton
+              icon={Save}
+              label="另存工程"
+              shortcut="Ctrl+S"
+              disabled={busy || !!pending}
+              onClick={() => void save()}
+            />
+          </>
+        )}
         <Separator />
         <ToolButton
           label="聚焦所选"
@@ -434,7 +580,7 @@ function App() {
           onClick={() => focus(selected)}
         />
         {world ? (
-          <ToolButton label="返回小屋" icon={House} disabled={busy} onClick={() => switchWorld()} />
+          <ToolButton label="返回小屋" icon={House} disabled={busy} onClick={returnHome} />
         ) : (
           <>
             <ToolButton
@@ -494,10 +640,16 @@ function App() {
                 world.data.max,
               ])}
               world={world}
-              busy={busy}
+              busy={busy || !!pending}
               desktop={desktop}
               chooseChunk={(slot) => void openWorld(regionInput(world.input.region!, slot))}
-              clip={(slice) => void openWorld(world.input, slice)}
+              clip={(slice) =>
+                void run({
+                  action: 'slice',
+                  low: slice?.[0] ?? -2147483648,
+                  high: slice?.[1] ?? 2147483647,
+                })
+              }
             />
           ) : (
             inspection && <Outliner {...inspection} />
@@ -506,6 +658,18 @@ function App() {
         inspector={
           world ? (
             <BlockPanel
+              editor={
+                edit && (
+                  <EditPanel
+                    hit={block}
+                    box={range}
+                    data={world.data}
+                    run={run}
+                    change={setCorners}
+                    busy={busy}
+                  />
+                )
+              }
               hit={block}
               data={world.data}
               focus={() => focus('scene')}
@@ -516,7 +680,13 @@ function App() {
           )
         }
       >
-        <section className="viewport" aria-label="三维视口" data-mode={mode} data-flight={flying}>
+        <section
+          className="viewport"
+          aria-label="三维视口"
+          data-mode={mode}
+          data-flight={flying}
+          data-box={boxing}
+        >
           <canvas
             ref={canvas}
             tabIndex={-1}
@@ -535,6 +705,7 @@ function App() {
             </div>
           )}
           <Compass ref={compass} />
+          {pending > 0 && <ConfirmEdit count={pending} busy={busy} run={run} />}
           {error ? (
             <div className="notice" role="alert">
               <TriangleAlert />
@@ -621,11 +792,13 @@ function App() {
                 <Mouse />
                 {flying
                   ? 'WASD 移动 · Q 降 E 升'
-                  : mode === 'select'
-                    ? '单击选择 · 拖动旋转'
-                    : mode === 'pan'
-                      ? '拖动平移'
-                      : '上下拖动缩放'}
+                  : boxing
+                    ? '拖动框选 · Shift 追加角点'
+                    : mode === 'select'
+                      ? '单击选择 · 拖动旋转'
+                      : mode === 'pan'
+                        ? '拖动平移'
+                        : '上下拖动缩放'}
                 <Separator />
                 {flying ? 'Shift 加速' : view === 'perspective' ? '按住右键飞行' : '右键平移'}
                 <Separator />
@@ -687,6 +860,12 @@ function App() {
           </>
         )}
       </footer>
+      {saved && (
+        <Dialog title="工程副本已保存" onClose={() => setSaved('')}>
+          <p>用“打开世界”重新打开此文件，可继续撤销和重做。原始游戏文件保持不变。</p>
+          <code className="saved-path">{saved}</code>
+        </Dialog>
+      )}
       {dialog === '资源包管理' ? (
         <Resources
           state={resources}

@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod resources;
+use owf_session::editing::{Action, Editor};
+use std::sync::{Arc, Mutex};
+use tauri::Manager;
+type Workspace = Arc<Mutex<Option<Editor>>>;
 
 #[tauri::command]
 fn bootstrap() -> owf_session::Bootstrap {
@@ -8,6 +12,7 @@ fn bootstrap() -> owf_session::Bootstrap {
 
 #[tauri::command]
 async fn voxel_preview(
+    workspace: tauri::State<'_, Workspace>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<owf_session::voxels::Preview, String> {
     let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
@@ -16,25 +21,94 @@ async fn voxel_preview(
     if data.len() < 10 || data[0] != 1 {
         return Err("无法识别体素预览请求".into());
     }
-    if data.len() > 16 * 1024 * 1024 + 9 {
+    if data.len() > 18 * 1024 * 1024 + 17 {
         return Err("预览数据过大".into());
     }
     let low = i32::from_le_bytes(data[1..5].try_into().unwrap());
     let high = i32::from_le_bytes(data[5..9].try_into().unwrap());
     let input = data[9..].to_vec();
+    let handle = workspace.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        owf_session::voxels::preview_range(&input, low, high)
+        let (editor, preview) = Editor::open(input, low, high)?;
+        *handle.lock().map_err(|_| "工作区不可用")? = Some(editor);
+        Ok::<_, &str>(preview)
     })
     .await
     .map_err(|_| "预览任务中断".to_owned())?
     .map_err(str::to_owned)
 }
 
+#[tauri::command]
+async fn voxel_edit(
+    workspace: tauri::State<'_, Workspace>,
+    token: u64,
+    action: Action,
+) -> Result<owf_session::voxels::Preview, String> {
+    let handle = workspace.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .lock()
+            .map_err(|_| "工作区不可用")?
+            .as_mut()
+            .ok_or("请先打开方块场景")?
+            .run(token, action)
+    })
+    .await
+    .map_err(|_| "编辑任务中断")?
+    .map_err(str::to_owned)
+}
+
+#[tauri::command]
+async fn save_copy(
+    app: tauri::AppHandle,
+    workspace: tauri::State<'_, Workspace>,
+    token: u64,
+) -> Result<String, String> {
+    let handle = workspace.inner().clone();
+    let dir = app
+        .path()
+        .document_dir()
+        .map_err(|_| "无法定位文档目录")?
+        .join("OpenWorldForge")
+        .join("Projects");
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Write;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let mut guard = handle.lock().map_err(|_| "工作区不可用")?;
+        let editor = guard.as_mut().ok_or("请先打开方块场景")?;
+        let bytes = editor.export(token)?;
+        std::fs::create_dir_all(&dir).map_err(|_| "无法创建工程目录")?;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "系统时间错误")?
+            .as_millis();
+        let path = dir.join(format!("world-{stamp}.owfedit"));
+        let mut file = std::fs::File::create_new(&path).map_err(|_| "无法新建工程副本")?;
+        if file
+            .write_all(&bytes)
+            .and_then(|_| file.sync_all())
+            .is_err()
+        {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err("工程写入失败");
+        }
+        editor.mark_saved();
+        Ok(path.display().to_string())
+    })
+    .await
+    .map_err(|_| "保存任务中断")?
+    .map_err(str::to_owned)
+}
+
 fn main() {
     tauri::Builder::default()
+        .manage(Workspace::default())
         .invoke_handler(tauri::generate_handler![
             bootstrap,
             voxel_preview,
+            voxel_edit,
+            save_copy,
             resources::installed_versions,
             resources::read_vanilla
         ])
