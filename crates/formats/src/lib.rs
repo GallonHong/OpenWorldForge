@@ -1,0 +1,330 @@
+//! Read-only, bounded previews. No ambient filesystem access and no write path.
+mod nbt;
+use flate2::read::{GzDecoder, ZlibDecoder};
+use nbt::Tag;
+use owf_world::{
+    block::{BlockState, PropertyValue},
+    grid::{SparseGrid, join, split},
+};
+use std::{
+    collections::{BTreeSet, HashMap},
+    io::Read,
+};
+type Result<T> = std::result::Result<T, &'static str>;
+pub const LIMIT: usize = 16 * 1024 * 1024;
+
+pub struct Volume {
+    pub source: &'static str,
+    pub grid: SparseGrid<u16>,
+    pub states: Vec<BlockState>,
+    pub pages: BTreeSet<[i32; 3]>,
+    pub min: [i32; 3],
+    pub max: [i32; 3],
+    pub counts: Vec<u32>,
+    pub secondary: usize,
+    pub chunks: usize,
+    ids: HashMap<BlockState, u16>,
+}
+
+impl Volume {
+    pub fn new(source: &'static str) -> Self {
+        Self {
+            source,
+            grid: SparseGrid::new(),
+            states: vec![BlockState::air()],
+            counts: vec![0],
+            ids: HashMap::new(),
+            pages: BTreeSet::new(),
+            min: [i32::MAX; 3],
+            max: [i32::MIN; 3],
+            secondary: 0,
+            chunks: 0,
+        }
+    }
+    pub fn register(&mut self, state: BlockState) -> Result<u16> {
+        if state.is_air()
+            || matches!(
+                state.id(),
+                "minecraft:cave_air" | "minecraft:void_air" | "minecraft:structure_void"
+            )
+        {
+            return Ok(0);
+        }
+        if let Some(id) = self.ids.get(&state) {
+            return Ok(*id);
+        }
+        if self.states.len() >= 8192 {
+            return Err("方块状态过多");
+        }
+        let id = self.states.len() as u16;
+        self.ids.insert(state.clone(), id);
+        self.states.push(state);
+        self.counts.push(0);
+        Ok(id)
+    }
+    pub fn put(&mut self, at: [i32; 3], id: u16) -> Result<()> {
+        if id == 0 {
+            return Ok(());
+        }
+        if id as usize >= self.states.len() {
+            return Err("未知方块状态编号");
+        }
+        for (axis, value) in at.into_iter().enumerate() {
+            self.min[axis] = self.min[axis].min(value);
+            self.max[axis] = self.max[axis].max(value);
+            if self.max[axis].abs_diff(self.min[axis]) >= 512 {
+                return Err("预览跨度超过 512 格");
+            }
+        }
+        self.pages.insert(split(at).0);
+        if self.pages.len() > 640 {
+            return Err("页数超过预览上限");
+        }
+        if let Some(old) = self.grid.insert(at, id) {
+            self.counts[old as usize] -= 1;
+        }
+        self.counts[id as usize] += 1;
+        Ok(())
+    }
+    fn palette(&mut self, list: &Tag, java: bool) -> Result<Vec<u16>> {
+        let (name, props) = if java {
+            ("Name", "Properties")
+        } else {
+            ("name", "states")
+        };
+        let entries = list.list()?;
+        if entries.len() > 8192 {
+            return Err("调色板过长");
+        }
+        entries
+            .iter()
+            .map(|entry| {
+                let mut state = BlockState::new(entry.field(name)?.text()?)
+                    .map_err(|_| "方块 ID 格式不支持")?;
+                if let Some(values) = entry.map()?.get(props) {
+                    for (&key, value) in values.map()? {
+                        let property = match value {
+                            Tag::Byte(b) if *b == 0 || *b == 1 => PropertyValue::Bool(*b == 1),
+                            Tag::Int(_) | Tag::Byte(_) => PropertyValue::Int(value.number()?),
+                            Tag::Text(_) => PropertyValue::String(value.text()?.to_owned()),
+                            _ => return Err("不支持的方块属性类型"),
+                        };
+                        state
+                            .set_property(key, property)
+                            .map_err(|_| "无效的方块属性")?;
+                    }
+                }
+                self.register(state)
+            })
+            .collect()
+    }
+}
+
+fn inflate(input: impl Read) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    input
+        .take((LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "区块解压失败")?;
+    if bytes.len() > LIMIT {
+        return Err("解压后超过 16 MiB");
+    }
+    Ok(bytes)
+}
+
+fn triple(tag: &Tag) -> Result<[i32; 3]> {
+    let mut values = tag.ints()?;
+    if values.len() != 3 {
+        return Err("坐标必须为三维");
+    }
+    Ok(std::array::from_fn(|_| values.next().unwrap()))
+}
+
+fn bedrock(data: &[u8]) -> Result<Volume> {
+    let world = Volume::new("bedrock");
+    let root = nbt::root(data, true)?;
+    if root.field("format_version")?.number()? != 1 {
+        return Err("仅支持基岩结构版本 1");
+    }
+    let size = triple(root.field("size")?)?;
+    if size.iter().any(|v| !(1..=512).contains(v)) {
+        return Err("结构边长必须为 1 到 512 格");
+    }
+    let n = size.into_iter().product::<i32>() as usize;
+    if n > 1_048_576 {
+        return Err("结构体积超过 1048576 格");
+    }
+    let origin = root
+        .map()?
+        .get("structure_world_origin")
+        .map(triple)
+        .transpose()?
+        .unwrap_or([0; 3]);
+    let structure = root.field("structure")?;
+    let decoded;
+    let structure = if let Tag::Bytes(bytes) = structure {
+        if root.field("compression")?.number()? != 1 {
+            return Err("不支持的结构压缩方式");
+        }
+        decoded = inflate(ZlibDecoder::new(*bytes))?;
+        nbt::root(&decoded, true)?
+    } else {
+        // Keep the root alive while referencing its ordinary compound below.
+        return read_structure(world, structure, n, size, origin);
+    };
+    read_structure(world, &structure, n, size, origin)
+}
+
+fn read_structure(
+    mut world: Volume,
+    structure: &Tag,
+    n: usize,
+    size: [i32; 3],
+    origin: [i32; 3],
+) -> Result<Volume> {
+    let palette = world.palette(
+        structure
+            .field("palette")?
+            .field("default")?
+            .field("block_palette")?,
+        false,
+    )?;
+    let layers = structure.field("block_indices")?.list()?;
+    if !(1..=2).contains(&layers.len()) {
+        return Err("不支持的结构层数");
+    }
+    for (layer, tag) in layers.iter().enumerate() {
+        let indices = tag.ints()?;
+        if indices.len() != n {
+            return Err("索引长度与结构体积不符");
+        }
+        for (i, index) in indices.enumerate() {
+            if index == -1 {
+                continue;
+            }
+            let id = *palette
+                .get(index as usize)
+                .ok_or("结构引用了不存在的调色板编号")?;
+            if id == 0 {
+                continue;
+            }
+            let i = i as i32;
+            let local = [i / size[2] / size[1], i / size[2] % size[1], i % size[2]];
+            let mut at = origin;
+            for axis in 0..3 {
+                at[axis] = at[axis].checked_add(local[axis]).ok_or("结构坐标溢出")?;
+            }
+            if layer > 0 && world.grid.get(at).is_some() {
+                world.secondary += 1;
+                continue;
+            }
+            world.put(at, id)?;
+        }
+    }
+    Ok(world)
+}
+
+fn chunk(world: &mut Volume, bytes: &[u8], seen: &mut BTreeSet<[i32; 2]>) -> Result<()> {
+    let root = nbt::root(bytes, false)?;
+    let x = root.field("xPos")?.number()?;
+    let z = root.field("zPos")?.number()?;
+    if !seen.insert([x, z]) {
+        return Err("重复区块坐标");
+    }
+    world.chunks += 1;
+    let sections = root
+        .map()?
+        .get("sections")
+        .ok_or("仅支持含 sections 的现代 Java 地形区块")?
+        .list()?;
+    if sections.len() > 32 {
+        return Err("区块高度超过 512 格");
+    }
+    let mut heights = BTreeSet::new();
+    for section in sections {
+        let Some(blocks) = section.map()?.get("block_states") else {
+            continue;
+        };
+        let y = section.field("Y")?.number()?;
+        if !heights.insert(y) {
+            return Err("区块包含重复子区块");
+        }
+        let palette = world.palette(blocks.field("palette")?, true)?;
+        if palette.is_empty() || palette.len() > 4096 {
+            return Err("无效的子区块调色板");
+        }
+        if palette == [0] {
+            continue;
+        }
+        let bits = (palette.len() - 1)
+            .checked_ilog2()
+            .map_or(4, |v| (v + 1).max(4)) as usize;
+        let per_word = 64 / bits;
+        let packed = if palette.len() == 1 {
+            None
+        } else {
+            let Tag::Longs(words) = blocks.field("data")? else {
+                return Err("缺少方块索引数组");
+            };
+            if words.len() != 4096_usize.div_ceil(per_word) * 8 {
+                return Err("Java 方块索引长度错误");
+            }
+            Some(*words)
+        };
+        for i in 0..4096 {
+            let index = if let Some(words) = packed {
+                let start = i / per_word * 8;
+                let word = u64::from_be_bytes(words[start..start + 8].try_into().unwrap());
+                ((word >> ((i % per_word) * bits)) & ((1 << bits) - 1)) as usize
+            } else {
+                0
+            };
+            let id = *palette.get(index).ok_or("子区块调色板编号越界")?;
+            if id != 0 {
+                world.put(join([x, y, z], i as u16).ok_or("区块坐标越界")?, id)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A raw mcstructure, or up to nine length-prefixed Anvil records, without sector padding.
+pub fn decode(mut input: &[u8]) -> Result<Volume> {
+    if input.is_empty() || input.len() > LIMIT {
+        return Err("文件为空或预览数据超过 16 MiB");
+    }
+    if input[0] == 10 {
+        return bedrock(input);
+    }
+    let mut world = Volume::new("java");
+    let mut seen = BTreeSet::new();
+    let mut total = 0;
+    while !input.is_empty() {
+        if world.chunks >= 9 || input.len() < 5 {
+            return Err("区块数量或长度错误");
+        }
+        let len = u32::from_be_bytes(input[..4].try_into().unwrap()) as usize;
+        let (record, next) = input[4..].split_at_checked(len).ok_or("区块数据不完整")?;
+        let (&codec, bytes) = record.split_first().ok_or("区块数据为空")?;
+        let decoded;
+        let data = match codec {
+            1 | 2 => {
+                decoded = if codec == 1 {
+                    inflate(GzDecoder::new(bytes))?
+                } else {
+                    inflate(ZlibDecoder::new(bytes))?
+                };
+                &decoded[..]
+            }
+            3 => bytes,
+            _ => return Err("仅支持 Gzip、Zlib 或未压缩的 Java 内置区块"),
+        };
+        total += data.len();
+        if total > 32 * 1024 * 1024 {
+            return Err("区域解压后超过 32 MiB");
+        }
+        chunk(&mut world, data, &mut seen)?;
+        input = next;
+    }
+    Ok(world)
+}

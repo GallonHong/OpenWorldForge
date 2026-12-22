@@ -3,6 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
+import { structureFixture, regionFixture } from './voxel-inputs';
 
 // Select a fresh loopback port per launch. WebView2 does not consistently
 // publish DevToolsActivePort on hosted Windows runners.
@@ -137,5 +138,48 @@ test('Tauri IPC and dock restore', async ({}, testInfo) => {
       await page.mouse.move(10, 65);
       await page.screenshot({ path: testInfo.outputPath('workspace.png') });
     }
+    const picker = page.locator('input[type=file]');
+    const canvas = page.locator('canvas');
+    const details = page.getByRole('region', { name: '方块细节' });
+    const send = (name: string, buffer: Buffer) =>
+      picker.setInputFiles({ name, mimeType: 'application/octet-stream', buffer });
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: '打开世界', exact: true }).click();
+    await (
+      await chooser
+    ).setFiles({
+      name: 'oak.mcstructure',
+      mimeType: 'application/octet-stream',
+      buffer: structureFixture(),
+    });
+    await expect(page.getByText('3 个方块', { exact: true })).toBeVisible();
+    await canvas.click();
+    await expect(details).toContainText('minecraft:oak_log');
+    await expect(details).toContainText('0, 7, -1');
+    await expect(details).toContainText('"y"');
+    await send('cut.mcstructure', structureFixture().subarray(0, 50));
+    await expect(page.getByRole('alert')).toBeVisible();
+    await expect(details).toContainText('minecraft:oak_log');
+    await page.getByRole('button', { name: '关闭', exact: true }).click();
+    await send('r.-1.0.mca', regionFixture());
+    await expect(page.getByText('256 个方块', { exact: true })).toBeVisible();
+    await expect(page.getByLabel('中心区块')).toHaveValue('31');
+    await canvas.click();
+    await expect(details).toContainText('minecraft:stone');
+    await expect(details).toContainText('-13');
+    await page.getByRole('button', { name: '场景', exact: true }).click();
+    await page.getByRole('menuitem', { name: '体素示例 · 石门遗址' }).click();
+    await expect(page.getByText('260 个方块', { exact: true })).toBeVisible();
+    await page.getByLabel('结束高度').fill('62');
+    await page.getByRole('button', { name: '应用', exact: true }).click();
+    await expect(page.getByText('117 个方块', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '显示全部高度' }).click();
+    await expect(page.getByText('260 个方块', { exact: true })).toBeVisible();
+    await page.getByLabel('切换视角').selectOption('top');
+    await canvas.click();
+    await expect(details).toContainText('0, 71, 0');
+    await page.screenshot({ path: testInfo.outputPath('voxel.png') });
+    await page.getByRole('button', { name: '返回小屋' }).click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
   });
 });

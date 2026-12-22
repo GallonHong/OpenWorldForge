@@ -6,6 +6,8 @@ import {
   Camera,
   Columns2,
   Eye,
+  FolderOpen,
+  House,
   Focus,
   Gauge,
   Grid2x2,
@@ -24,9 +26,18 @@ import {
   TriangleAlert,
   ZoomIn,
 } from 'lucide-react';
-import { connect, type Connection } from '@owf/client';
+import {
+  connect,
+  fileInput,
+  loadPreview,
+  regionInput,
+  type Connection,
+  type VoxelInput,
+  type Slice,
+} from '@owf/client';
 import {
   createViewport,
+  type BlockHit,
   partIds,
   speeds,
   type CameraPose,
@@ -40,6 +51,7 @@ import { ToolButton, Separator, Select, CommandMenu, Dialog } from '@owf/ui';
 import '@owf/ui/styles.css';
 import { Compass, type CompassHandle } from './Compass';
 import { Outliner, Inspector } from './ScenePanels';
+import { BlockPanel, WorldPanel, type LoadedWorld } from './WorldPanels';
 import { Workspace, useWorkspace } from './Workspace';
 import './style.css';
 
@@ -73,6 +85,11 @@ const shortcuts = [
 ];
 function App() {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const files = useRef<HTMLInputElement>(null);
+  const [world, setWorld] = useState<LoadedWorld>();
+  const [block, setBlock] = useState<BlockHit | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const compass = useRef<CompassHandle>(null);
   const viewer = useRef<ReturnType<typeof createViewport> | null>(null);
   const [connection, setConnection] = useState<Connection>();
@@ -93,6 +110,7 @@ function App() {
   const [dialog, setDialog] = useState<DialogName>();
   const display: Display = wire ? 'wire' : lighting;
   const ready = !!connection && !error;
+  const desktop = connection?.source === 'desktop';
   const canFocus =
     ready && (selected === 'scene' ? hidden.size < partIds.length : !hidden.has(selected));
   const showAll = () => hide(new Set());
@@ -113,6 +131,37 @@ function App() {
   function focus(id: SceneId) {
     viewer.current?.focus(id);
   }
+  function clearSelection() {
+    if (world) viewer.current?.clearBlock();
+    else choose('scene');
+  }
+  function switchWorld(next?: LoadedWorld) {
+    viewer.current?.loadWorld(next?.data ?? null);
+    setWorld(next);
+    setBlock(null);
+    setLoadError('');
+    setView('iso');
+    setPoses({});
+    setNotice('');
+    setMode('select');
+    choose('scene');
+    showAll();
+    if (!sidebar && window.innerWidth > 740) toggleSidebar();
+  }
+  async function openWorld(request: Promise<VoxelInput> | VoxelInput, slice?: Slice) {
+    setBusy(true);
+    setLoadError('');
+    try {
+      const input = await request;
+      const data = await loadPreview(input, slice);
+      switchWorld({ input, data, slice });
+    } catch (reason) {
+      setLoadError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const demo = () => void openWorld({ name: '石门遗址', bytes: new Uint8Array([0]) });
   function bookmark(slot: number, record: boolean) {
     const viewport = viewer.current;
     if (!viewport) return;
@@ -144,6 +193,7 @@ function App() {
         if (!active) return;
         viewer.current = createViewport(el, {
           onPick: choose,
+          onBlock: setBlock,
           onFlight: setFlying,
           onSpeed: setSpeed,
           onRotate: (dirs) => compass.current?.rotate(dirs),
@@ -231,7 +281,8 @@ function App() {
           orient('iso');
           break;
         case 'Escape':
-          choose('scene');
+          if (loadError) setLoadError('');
+          else clearSelection();
           break;
         default:
           return;
@@ -262,10 +313,15 @@ function App() {
           <CommandMenu
             label="场景"
             items={[
+              ...(desktop
+                ? [{ label: '打开世界或结构…', run: () => files.current?.click(), disabled: busy }]
+                : []),
+              { label: '体素示例 · 石门遗址', run: demo, disabled: !ready || busy },
+              { label: '返回松林小屋', run: () => switchWorld(), disabled: !world || busy },
               { label: '聚焦所选', shortcut: 'F', run: () => focus(selected), disabled: !canFocus },
               { label: '仅显示所选', run: isolate, disabled: selected === 'scene' },
               { label: '显示全部部件', run: showAll, disabled: !hidden.size },
-              { label: '返回场景', shortcut: 'Esc', run: () => choose('scene') },
+              { label: '清除选择', shortcut: 'Esc', run: clearSelection },
             ]}
           />
           <CommandMenu
@@ -312,14 +368,39 @@ function App() {
         </nav>
         <span className="doc-title">
           <Layers />
-          松林小屋
+          <span>{world?.input.name ?? '松林小屋'}</span>
         </span>
         <span className="readonly">
           <LockKeyhole />
-          只读示例
+          {world && world.data.source !== 'demo' ? '只读预览' : '只读示例'}
         </span>
       </header>
       <div className="main-tools" role="group" aria-label="场景工具">
+        <input
+          type="file"
+          ref={files}
+          hidden
+          disabled={busy || !desktop}
+          accept=".mca,.mcstructure"
+          aria-label="选择世界文件"
+          onChange={(e) => {
+            const file = e.currentTarget.files?.[0];
+            e.currentTarget.value = '';
+            if (file) void openWorld(fileInput(file));
+          }}
+        />
+        <ToolButton
+          icon={FolderOpen}
+          label={desktop ? '打开世界' : '体素示例'}
+          title={
+            desktop
+              ? '打开 Java 区域 (.mca) 或基岩版结构 (.mcstructure)'
+              : '查看石门遗址 · 本地文件请用桌面版'
+          }
+          onClick={desktop ? () => files.current?.click() : demo}
+          disabled={!ready || busy}
+        />
+        <Separator />
         <div className="mode-group">
           {modes.map(([id, label, icon, shortcut]) => (
             <ToolButton
@@ -341,13 +422,19 @@ function App() {
           disabled={!canFocus}
           onClick={() => focus(selected)}
         />
-        <ToolButton
-          label="仅显示所选"
-          icon={Columns2}
-          disabled={!ready || selected === 'scene'}
-          onClick={isolate}
-        />
-        <ToolButton label="显示全部" icon={Eye} disabled={!hidden.size} onClick={showAll} />
+        {world ? (
+          <ToolButton label="返回小屋" icon={House} disabled={busy} onClick={() => switchWorld()} />
+        ) : (
+          <>
+            <ToolButton
+              label="仅显示所选"
+              icon={Columns2}
+              disabled={!ready || selected === 'scene'}
+              onClick={isolate}
+            />
+            <ToolButton label="显示全部" icon={Eye} disabled={!hidden.size} onClick={showAll} />
+          </>
+        )}
         <div className="spacer" />
         <CommandMenu
           label="机位"
@@ -384,11 +471,52 @@ function App() {
       </div>
       <Workspace
         workspace={workspace}
-        outliner={inspection && <Outliner {...inspection} />}
-        inspector={inspection && <Inspector {...inspection} />}
+        outliner={
+          world ? (
+            <WorldPanel
+              key={JSON.stringify([
+                world.input.name,
+                world.input.slot,
+                world.slice,
+                world.data.min,
+                world.data.max,
+              ])}
+              world={world}
+              busy={busy}
+              desktop={desktop}
+              chooseChunk={(slot) => void openWorld(regionInput(world.input.region!, slot))}
+              clip={(slice) => void openWorld(world.input, slice)}
+            />
+          ) : (
+            inspection && <Outliner {...inspection} />
+          )
+        }
+        inspector={
+          world ? (
+            <BlockPanel hit={block} data={world.data} focus={() => focus('scene')} />
+          ) : (
+            inspection && <Inspector {...inspection} />
+          )
+        }
       >
         <section className="viewport" aria-label="三维视口" data-mode={mode} data-flight={flying}>
-          <canvas ref={canvas} tabIndex={-1} aria-label="松林小屋三维示例" />
+          <canvas
+            ref={canvas}
+            tabIndex={-1}
+            aria-label={world ? '方块世界视口' : '松林小屋三维示例'}
+          />
+          {busy && (
+            <div className="notice" role="status">
+              正在读取方块并生成网格…
+            </div>
+          )}
+          {loadError && (
+            <div className="notice" role="alert">
+              <TriangleAlert />
+              {loadError}
+              <button onClick={() => setLoadError('')}>关闭</button>
+            </div>
+          )}
           <Compass ref={compass} />
           {error ? (
             <div className="notice" role="alert">
@@ -496,7 +624,10 @@ function App() {
         {ready && connection && (
           <span className="stats">
             <Box />
-            {partIds.length - hidden.size} / {partIds.length} 部件可见
+            {world
+              ? world.data.palette.reduce((sum, m) => sum + m.count, 0).toLocaleString() + ' 个方块'
+              : partIds.length - hidden.size + ' / ' + partIds.length + ' 部件可见'}
+            {block && <code>XYZ　{block.at.join('  ')}</code>}
           </span>
         )}
         <div className="spacer" />

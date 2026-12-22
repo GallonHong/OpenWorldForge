@@ -1,5 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import fixture from '../../../contracts/bootstrap.example.json';
+export * from './voxels';
 
 export interface Bootstrap {
   protocolVersion: 1;

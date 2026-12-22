@@ -1,0 +1,9 @@
+[package]
+name = "owf-geometry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+owf-world.workspace = true

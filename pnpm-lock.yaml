@@ -86,6 +86,9 @@ importers:
 
   packages/viewport:
     dependencies:
+      '@owf/client':
+        specifier: workspace:*
+        version: link:../client
       three:
         specifier: 0.180.0
         version: 0.180.0

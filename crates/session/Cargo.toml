@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 owf-world.workspace = true
+owf-geometry = { path = "../geometry" }
+owf-formats = { path = "../formats" }
 serde.workspace = true
 
 [dev-dependencies]

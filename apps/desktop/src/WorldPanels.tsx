@@ -1,0 +1,186 @@
+import { useState, type FormEvent } from 'react';
+import { Boxes, Box, Scan, Layers, Mountain, RotateCcw } from 'lucide-react';
+import { Panel, Property, Foldout, ToolButton } from '@owf/ui';
+import { chunkCoords, type VoxelInput, type VoxelPreview, type Slice } from '@owf/client';
+import { blockColor, type BlockHit } from '@owf/viewport';
+import './world.css';
+
+export type LoadedWorld = { input: VoxelInput; data: VoxelPreview; slice?: Slice };
+export const sourceNames = { java: 'Java · 区域', bedrock: '基岩版 · 结构', demo: '体素示例' };
+const faces = ['−X 西', '+X 东', '−Y 下', '+Y 上', '−Z 北', '+Z 南'];
+export function swatch(id: string) {
+  return (
+    <i
+      className="block-swatch"
+      style={{ backgroundColor: '#' + blockColor(id).toString(16).padStart(6, '0') }}
+    />
+  );
+}
+
+export function WorldPanel({
+  world,
+  busy,
+  chooseChunk,
+  clip,
+  desktop,
+}: {
+  world: LoadedWorld;
+  busy: boolean;
+  chooseChunk: (slot: number) => void;
+  clip: (slice?: Slice) => void;
+  desktop: boolean;
+}) {
+  const { input, data, slice } = world;
+  const { region, slot } = input;
+  const [rangeError, setRangeError] = useState(false);
+  const materials = data.palette.filter((m) => m.count > 0).sort((a, b) => b.count - a.count);
+  function apply(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    const low = Number(form.get('low')),
+      high = Number(form.get('high'));
+    setRangeError(low > high);
+    if (low <= high) clip([low, high]);
+  }
+  return (
+    <Panel label="世界数据" icon={Layers}>
+      <div className="world-panel">
+        <div className="object-title">
+          <Mountain />
+          <b title={input.name}>{input.name}</b>
+        </div>
+        <Property label="来源">
+          {sourceNames[data.source]}
+          {data.chunks > 0 && ' · ' + data.chunks + ' 区块'}
+        </Property>
+        {region && (
+          <label className="world-region">
+            中心区块
+            <select
+              aria-label="中心区块"
+              disabled={busy}
+              value={slot}
+              onChange={(e) => chooseChunk(Number(e.target.value))}
+            >
+              {region.slots.map((i) => (
+                <option key={i} value={i}>
+                  {chunkCoords(region, i)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <Property label="网格">
+          {data.pages.length} 页 ·{' '}
+          {data.pages.reduce((sum, p) => sum + p.quads.length, 0).toLocaleString()} 个面
+        </Property>
+        <Property label="占用范围">
+          {data.min.map((n, i) => data.max[i]! - n + 1).join(' × ')} 格
+        </Property>
+        {desktop && (
+          <form className="world-range" onSubmit={apply}>
+            <label>Y</label>
+            <input
+              type="number"
+              aria-label="起始高度"
+              required
+              min={-2147483648}
+              max={2147483647}
+              name="low"
+              defaultValue={slice?.[0] ?? data.min[1]}
+            />
+            <span>–</span>
+            <input
+              type="number"
+              aria-label="结束高度"
+              required
+              min={-2147483648}
+              max={2147483647}
+              name="high"
+              defaultValue={slice?.[1] ?? data.max[1]}
+            />
+            <button disabled={busy}>应用</button>
+            <ToolButton
+              icon={RotateCcw}
+              compact
+              label="显示全部高度"
+              disabled={busy}
+              onClick={() => clip()}
+            />
+          </form>
+        )}
+        {rangeError && <p role="alert">起始高度不能大于结束高度</p>}
+        <Foldout label={'方块状态 · ' + materials.length}>
+          {materials.map((m, i) => (
+            <div key={i} className="material-row" title={m.id + ' ' + JSON.stringify(m.properties)}>
+              {swatch(m.id)}
+              <span>{m.id.replace(/^minecraft:/, '')}</span>
+              <small>{m.count.toLocaleString()}</small>
+            </div>
+          ))}
+        </Foldout>
+      </div>
+    </Panel>
+  );
+}
+export function BlockPanel({
+  data,
+  hit,
+  focus,
+}: {
+  data: VoxelPreview;
+  hit: BlockHit | null;
+  focus: () => void;
+}) {
+  const state = hit && data.palette[hit.state];
+  return (
+    <Panel
+      icon={Box}
+      label="方块细节"
+      actions={<ToolButton compact icon={Scan} label="聚焦方块" disabled={!hit} onClick={focus} />}
+    >
+      {hit && state ? (
+        <div className="block-panel">
+          <div className="state-title">
+            {swatch(state.id)}
+            <b>{state.id}</b>
+          </div>
+          <Foldout label="方块定位">
+            <Property label="世界 XYZ">
+              <code>{hit.at.join(', ')}</code>
+            </Property>
+            <Property label="页坐标">
+              <code>{hit.page.join(', ')}</code>
+            </Property>
+            <Property label="页内 XYZ">
+              <code>{hit.local.join(', ')}</code>
+            </Property>
+            <Property label="命中面">{faces[hit.face]}</Property>
+          </Foldout>
+          <Foldout label="状态属性">
+            {Object.entries(state.properties).map(([key, value]) => (
+              <div className="state-pair" key={key}>
+                <span>{key}</span>
+                <code>{JSON.stringify(value)}</code>
+              </div>
+            ))}
+            {!Object.keys(state.properties).length && <p>无额外属性</p>}
+          </Foldout>
+        </div>
+      ) : (
+        <div className="pick-guide">
+          <Boxes />
+          <b>单击一个方块</b>
+          <p>
+            查看世界坐标、命中面和状态属性。
+            <br />按 F 聚焦，Esc 清除选择。
+          </p>
+        </div>
+      )}
+      <p className="world-note">
+        只读预览 · 按整格与示意色显示
+        {data.secondary > 0 ? ' · ' + data.secondary + ' 格附加层未叠绘' : ''}
+      </p>
+    </Panel>
+  );
+}

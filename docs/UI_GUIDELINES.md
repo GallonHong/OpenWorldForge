@@ -1,6 +1,6 @@
 # OpenWorldForge 界面设计规范
 
-P1-04 · Windows 桌面基线。参考 [UE5 编辑器界面](https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-editor-interface) 的工具分区、[场景大纲](https://dev.epicgames.com/documentation/en-us/unreal-engine/outliner-in-unreal-engine)和选择联动。图标使用 Lucide 和项目自己的标志。当前场景为只读渲染样例。
+P1-05 · Windows 桌面基线。参考 [UE5 编辑器界面](https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-editor-interface) 的工具分区、[场景大纲](https://dev.epicgames.com/documentation/en-us/unreal-engine/outliner-in-unreal-engine)和选择联动。图标使用 Lucide 和项目自己的标志。打开方块数据后，“世界数据”和“方块细节”复用原有两个停靠位置。切换数据时清除旧选择和机位，读取失败时保留原场景。
 
 ## 一、看哪里，改什么
 

@@ -2,6 +2,9 @@ import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createStudy, type SceneId, type PartId } from './study';
 import { attachFlight } from './flight';
+import type { VoxelPreview } from '@owf/client';
+import { buildVoxels, type BlockHit } from './voxels';
+export { blockColor, type BlockHit } from './voxels';
 export { speeds } from './flight';
 export { partIds, type PartId, type SceneId, type PartInfo } from './study';
 
@@ -16,6 +19,7 @@ export type Mode = 'select' | 'pan' | 'zoom';
 export type Display = 'lit' | 'unlit' | 'wire';
 
 type Options = {
+  onBlock: (hit: BlockHit | null) => void;
   onPick: (id: SceneId) => void;
   onRotate: (directions: { x: number; y: number; z: number }[]) => void;
   onFlight: (active: boolean) => void;
@@ -42,6 +46,10 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   controls.screenSpacePanning = true;
   controls.zoomToCursor = true;
   const model = createStudy();
+  let voxels: ReturnType<typeof buildVoxels> | undefined;
+  let block: BlockHit | null = null;
+  let scale = 1;
+  let display: Display = 'lit';
   const sky = new T.HemisphereLight(0xfffaff, 0xb8c1e9, 1.8);
   const sun = new T.DirectionalLight(0xffebc8, 2.45);
   sun.position.set(-12, 23, 13);
@@ -72,6 +80,14 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   scene.add(sky, sun, ...model.meshes.values(), grid, ground, outline);
   const raycaster = new T.Raycaster();
   let down: { x: number; y: number } | null = null;
+  function selectBlock(hit: BlockHit | null) {
+    if (!voxels) return;
+    block = hit;
+    outline.visible = !!hit;
+    if (hit) outline.box.copy(voxels.cellBox(hit)).expandByScalar(0.015);
+    options.onBlock(hit);
+    render();
+  }
   function startPick(e: PointerEvent) {
     down =
       e.button === 0 && controls.mouseButtons.LEFT === T.MOUSE.ROTATE
@@ -90,6 +106,10 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       ),
       camera,
     );
+    if (voxels) {
+      selectBlock(voxels.pick(raycaster));
+      return;
+    }
     const visible = [...model.meshes.values()].filter((mesh) => mesh.visible);
     const hit = raycaster.intersectObjects(visible, false)[0];
     const id = [...model.meshes].find(([, mesh]) => mesh === hit?.object)?.[0];
@@ -134,6 +154,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   function setView(view: View) {
     project(view);
     controls.target.set(0, 4.6, 0);
+    voxels?.box.getCenter(controls.target);
     const offset = {
       iso: [25, 19, 36],
       front: [0, 0, 45],
@@ -141,7 +162,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       side: [45, 0, 0],
       perspective: [16, 10, 25],
     } as const;
-    camera.position.fromArray(offset[view]).add(controls.target);
+    camera.position.fromArray(offset[view]).multiplyScalar(scale).add(controls.target);
     if (view === 'perspective' && perspective.aspect < 1.2) {
       camera.position
         .sub(controls.target)
@@ -157,7 +178,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     const { clientWidth: w, clientHeight: h } = canvas;
     if (!w || !h) return;
     const aspect = w / h;
-    const half = Math.max(13.4, 16.6 / aspect);
+    const half = Math.max(13.4, 16.6 / aspect) * scale;
     ortho.left = -half * aspect;
     ortho.right = half * aspect;
     ortho.top = half;
@@ -175,6 +196,43 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   sizes.observe(canvas);
   return {
     details: model.details,
+    loadWorld(world: VoxelPreview | null) {
+      const next = world ? buildVoxels(world) : undefined;
+      if (voxels) {
+        scene.remove(voxels.group);
+        voxels.dispose();
+      }
+      voxels = next;
+      if (next) {
+        scene.add(next.group);
+        next.display(display);
+      }
+      for (const mesh of model.meshes.values()) mesh.visible = !next;
+      block = null;
+      outline.visible = false;
+      (outline.material as T.LineBasicMaterial).depthTest = !next;
+      outline.renderOrder = next ? 2 : 0;
+      scale = next ? Math.max(0.12, next.box.getSize(new T.Vector3()).length() / 23) : 1;
+      controls.maxZoom = next ? Math.max(8, scale * 12) : 6;
+      controls.maxDistance = Math.max(250, scale * 200);
+      ortho.far = perspective.far = Math.max(600, scale * 300);
+      grid.scale.setScalar(Math.max(1, Math.ceil(scale / 4)));
+      ground.scale.setScalar(Math.max(1, scale));
+      sun.position.set(-12, 23, 13).multiplyScalar(scale);
+      const radius = scale * 19;
+      Object.assign(sun.shadow.camera, {
+        left: -radius,
+        right: radius,
+        top: radius,
+        bottom: -radius,
+        far: scale * 70,
+      });
+      sun.shadow.camera.updateProjectionMatrix();
+      renderer.shadowMap.needsUpdate = true;
+      resize();
+      setView('iso');
+    },
+    clearBlock: () => selectBlock(null),
     setView,
     setSpeed: flight.setSpeed,
     capture(): CameraPose {
@@ -202,6 +260,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       }[mode];
     },
     showParts(hidden: ReadonlySet<PartId>, selected: SceneId) {
+      if (voxels) return;
       let dirty = false;
       for (const [id, mesh] of model.meshes) {
         const visible = !hidden.has(id);
@@ -215,7 +274,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     },
     focus(id: SceneId) {
       flight.stop();
-      const box = model.bounds.get(id)!;
+      const box = voxels ? (block ? voxels.cellBox(block) : voxels.box) : model.bounds.get(id)!;
       const offset = camera.position.clone().sub(controls.target);
       box.getCenter(controls.target);
       const diameter = box.getSize(new T.Vector3()).length();
@@ -228,7 +287,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
         camera.zoom = T.MathUtils.clamp(
           (Math.min(camera.top, camera.right) * 1.75) / diameter,
           0.5,
-          6,
+          controls.maxZoom,
         );
       }
       camera.position.copy(controls.target).add(offset);
@@ -241,6 +300,8 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
     setDisplay(mode: Display) {
+      display = mode;
+      voxels?.display(mode);
       flat.wireframe = mode === 'wire';
       model.meshes.forEach((mesh) => {
         mesh.material = mode === 'lit' ? model.material : flat;
@@ -249,6 +310,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
     dispose() {
+      voxels?.dispose();
       flight.dispose();
       canvas.removeEventListener('pointerdown', startPick);
       canvas.removeEventListener('pointerup', pick);

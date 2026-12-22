@@ -1,0 +1,188 @@
+//! Read-only render snapshots. Surface IDs point into this response's palette only.
+use owf_formats::Volume;
+use owf_geometry::{Quad, mesh_page};
+use owf_world::block::{BlockState, PropertyValue};
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Value {
+    Bool(bool),
+    Int(i32),
+    Text(String),
+}
+#[derive(Serialize)]
+struct Material {
+    id: String,
+    properties: BTreeMap<String, Value>,
+    count: u32,
+}
+#[derive(Serialize)]
+struct Page {
+    at: [i32; 3],
+    quads: Vec<Quad>,
+}
+#[derive(Serialize)]
+pub struct Preview {
+    version: u8,
+    source: &'static str,
+    min: [i32; 3],
+    max: [i32; 3],
+    chunks: usize,
+    secondary: usize,
+    palette: Vec<Material>,
+    pages: Vec<Page>,
+}
+
+// A small original inspection target spanning the X/Z page seams.
+fn demo() -> Result<Volume, &'static str> {
+    let mut v = Volume::new("demo");
+    let grass = v.register(BlockState::new("minecraft:grass_block").unwrap())?;
+    let dirt = v.register(BlockState::new("minecraft:dirt").unwrap())?;
+    let stone = v.register(BlockState::new("minecraft:stone_bricks").unwrap())?;
+    let beam = v.register(
+        BlockState::new("minecraft:oak_log")
+            .unwrap()
+            .with_property("axis", "y")
+            .unwrap(),
+    )?;
+    let gold = v.register(BlockState::new("minecraft:gold_block").unwrap())?;
+    for x in -6..=6 {
+        for z in -4..=4 {
+            v.put([x, 62, z], dirt)?;
+            v.put(
+                [x, 63, z],
+                if (-1..=1).contains(&x) { stone } else { grass },
+            )?;
+        }
+    }
+    for x in [-3, 3] {
+        for y in 64..=69 {
+            v.put([x, y, 0], if y == 64 || y == 69 { stone } else { beam })?;
+        }
+    }
+    for x in -4..=4 {
+        v.put([x, 70, 0], if x == 0 { gold } else { stone })?;
+    }
+    for x in -2..=2 {
+        v.put([x, 71, 0], stone)?;
+    }
+    Ok(v)
+}
+
+pub fn preview(bytes: &[u8]) -> Result<Preview, &'static str> {
+    preview_range(bytes, i32::MIN, i32::MAX)
+}
+
+pub fn preview_range(bytes: &[u8], low: i32, high: i32) -> Result<Preview, &'static str> {
+    if low > high {
+        return Err("起始高度不能大于结束高度");
+    }
+    let mut world = if bytes == [0] {
+        demo()?
+    } else {
+        owf_formats::decode(bytes)?
+    };
+    if low > world.min[1] || high < world.max[1] {
+        // Slice the transient render copy before culling to expose cut faces.
+        let old = std::mem::take(&mut world.pages);
+        world.min = [i32::MAX; 3];
+        world.max = [i32::MIN; 3];
+        for page in old {
+            for slot in 0..4096 {
+                let at = owf_world::grid::join(page, slot).ok_or("页坐标无效")?;
+                if !(low..=high).contains(&at[1]) {
+                    if let Some(id) = world.grid.remove(at) {
+                        world.counts[id as usize] -= 1;
+                    }
+                } else if world.grid.get(at).is_some() {
+                    for (axis, value) in at.into_iter().enumerate() {
+                        world.min[axis] = world.min[axis].min(value);
+                        world.max[axis] = world.max[axis].max(value);
+                    }
+                    world.pages.insert(page);
+                }
+            }
+        }
+    }
+    if world.pages.is_empty() {
+        return Err("该范围内没有可显示的方块");
+    }
+    let mut pages = Vec::new();
+    let mut budget = 120_000;
+    for at in world.pages {
+        let quads = mesh_page(&world.grid, at, budget)?;
+        budget -= quads.len();
+        if !quads.is_empty() {
+            pages.push(Page { at, quads });
+        }
+    }
+    let palette = world
+        .states
+        .iter()
+        .zip(world.counts)
+        .map(|(state, count)| Material {
+            id: state.id().to_owned(),
+            count,
+            properties: state
+                .properties()
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        match value {
+                            PropertyValue::Bool(v) => Value::Bool(*v),
+                            PropertyValue::Int(v) => Value::Int(*v),
+                            PropertyValue::String(s) => Value::Text(s.clone()),
+                        },
+                    )
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(Preview {
+        version: 1,
+        source: world.source,
+        min: world.min,
+        max: world.max,
+        chunks: world.chunks,
+        secondary: world.secondary,
+        palette,
+        pages,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn demo_matches_shared_geometry_and_slices_reveal_faces() {
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../../../contracts/voxel.example.json")).unwrap();
+        assert_eq!(
+            serde_json::to_value(preview(&[0]).unwrap()).unwrap(),
+            expected
+        );
+        let slice = preview_range(&[0], 62, 62).unwrap();
+        assert_eq!(slice.palette.iter().map(|s| s.count).sum::<u32>(), 117);
+        assert_eq!(
+            slice
+                .pages
+                .iter()
+                .flat_map(|p| &p.quads)
+                .filter(|q| q[3] == 3)
+                .map(|q| q[4] * q[5])
+                .sum::<u16>(),
+            117
+        );
+        assert!(preview_range(&[0], 78, 90).is_err());
+        assert!(preview_range(&[0], 64, 63).is_err());
+    }
+    #[test]
+    fn invalid_inputs_do_not_fall_back_to_demo() {
+        for data in [&[][..], &[10, 0, 0, 9, 1], &[0, 0, 0, 2, 2, 3]] {
+            assert!(preview(data).is_err());
+        }
+    }
+}

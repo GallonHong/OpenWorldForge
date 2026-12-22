@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OpenWorldForge read-only voxel surface v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "source", "min", "max", "palette", "pages", "chunks", "secondary"],
+  "$defs": {
+    "xyz": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "integer",
+        "minimum": -2147483648,
+        "maximum": 2147483647
+      }
+    }
+  },
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "source": {
+      "enum": ["demo", "bedrock", "java"]
+    },
+    "min": {
+      "$ref": "#/$defs/xyz"
+    },
+    "max": {
+      "$ref": "#/$defs/xyz"
+    },
+    "chunks": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9
+    },
+    "secondary": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "palette": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 8192,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "count", "properties"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 3
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "properties": {
+            "type": "object",
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "pages": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 640,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["at", "quads"],
+        "properties": {
+          "at": {
+            "$ref": "#/$defs/xyz"
+          },
+          "quads": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 24576,
+            "items": {
+              "type": "array",
+              "minItems": 7,
+              "maxItems": 7,
+              "prefixItems": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 5
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 8191
+                }
+              ],
+              "items": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

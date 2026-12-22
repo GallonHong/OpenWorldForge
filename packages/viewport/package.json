@@ -5,6 +5,7 @@
   "type": "module",
   "exports": "./src/index.ts",
   "dependencies": {
+    "@owf/client": "workspace:*",
     "three": "0.180.0"
   },
   "devDependencies": {

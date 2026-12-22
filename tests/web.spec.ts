@@ -100,6 +100,35 @@ async function center(item: Locator) {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
 
+test('voxel preview picks an individual block and returns to the original scene', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: '体素示例', exact: true }).click();
+  const details = page.getByRole('region', { name: '方块细节' });
+  await expect(details).toContainText('单击一个方块');
+  await page.getByLabel('切换视角').selectOption('top');
+  const canvas = page.locator('canvas');
+  await canvas.click();
+  await expect(details).toContainText('0, 71, 0');
+  await expect(details).toContainText('minecraft:stone_bricks');
+  const image = await canvas.screenshot();
+  await page.keyboard.press('f');
+  expect((await canvas.screenshot()).equals(image)).toBe(false);
+  await page.keyboard.press('Escape');
+  await expect(details).toContainText('单击一个方块');
+  await page.setViewportSize({ width: 780, height: 520 });
+  await page.getByRole('button', { name: '返回小屋' }).click();
+  await expect(page.getByRole('region', { name: '场景大纲' })).toBeVisible();
+  await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test('perspective flight owns movement keys only while active and stops on blur', async ({
   page,
 }, testInfo) => {

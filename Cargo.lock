@@ -1946,9 +1946,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
+name = "owf-formats"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "owf-world",
+]
+
+[[package]]
+name = "owf-geometry"
+version = "0.1.0"
+dependencies = [
+ "owf-world",
+]
+
+[[package]]
 name = "owf-session"
 version = "0.1.0"
 dependencies = [
+ "owf-formats",
+ "owf-geometry",
  "owf-world",
  "serde",
  "serde_json",

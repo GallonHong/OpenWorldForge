@@ -1,0 +1,158 @@
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import fixture from '../../../contracts/voxel.example.json';
+
+export type XYZ = [number, number, number];
+export type Quad = [number, number, number, number, number, number, number];
+export type VoxelPreview = {
+  version: 1;
+  source: 'demo' | 'java' | 'bedrock';
+  min: XYZ;
+  max: XYZ;
+  chunks: number;
+  secondary: number;
+  palette: { id: string; count: number; properties: Record<string, string | number | boolean> }[];
+  pages: { at: XYZ; quads: Quad[] }[];
+};
+export type Region = { file: File; slots: number[]; loc: DataView; base: [number, number] };
+export type VoxelInput = { name: string; bytes: Uint8Array; region?: Region; slot?: number };
+export type Slice = [number, number];
+const limit = 16 * 1024 * 1024;
+
+export function chunkCoords(region: Region, slot: number) {
+  return [region.base[0] + (slot % 32), region.base[1] + Math.floor(slot / 32)].join(', ');
+}
+export async function regionInput(region: Region, slot: number): Promise<VoxelInput> {
+  const { file, slots, loc } = region;
+  if (!slots.includes(slot)) throw new Error('该区块没有数据');
+  const neighbors = slots.filter(
+    (i) => Math.abs((i % 32) - (slot % 32)) <= 1 && Math.abs((i >> 5) - (slot >> 5)) <= 1,
+  );
+  const chunks = await Promise.all(
+    neighbors.map(async (i) => {
+      const item = loc.getUint32(4 * i);
+      const offset = (item >>> 8) * 4096;
+      const size = (item & 255) * 4096;
+      if (offset < 8192 || !size || offset + size > file.size) throw new Error('区域扇区位置无效');
+      const raw = await file.slice(offset, offset + size).arrayBuffer();
+      const length = new DataView(raw).getUint32(0);
+      if (length < 2 || length + 4 > raw.byteLength) throw new Error('区块长度错误或使用外部区块');
+      return new Uint8Array(raw, 0, length + 4);
+    }),
+  );
+  const bytes = new Uint8Array(chunks.reduce((s, v) => s + v.length, 0));
+  let p = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, p);
+    p += chunk.length;
+  }
+  return { name: file.name, bytes, region, slot };
+}
+
+export async function fileInput(file: File): Promise<VoxelInput> {
+  if (/\.mcstructure$/i.test(file.name)) {
+    if (file.size < 4 || file.size > limit) throw new Error('结构文件须为 4 字节至 16 MiB');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes[0] !== 10) throw new Error('不是有效的基岩版结构文件');
+    return { name: file.name, bytes };
+  }
+  if (!/\.mca$/i.test(file.name) || file.size < 8192)
+    throw new Error('请选择 Java 区域 .mca 或基岩结构 .mcstructure');
+  const loc = new DataView(await file.slice(0, 4096).arrayBuffer());
+  const slots = Array.from({ length: 1024 }, (_, i) => i).filter((i) => loc.getUint32(i * 4) !== 0);
+  if (!slots.length) throw new Error('该区域没有区块');
+  const center = (i: number) => ((i % 32) - 16) ** 2 + ((i >> 5) - 16) ** 2;
+  const slot = slots.reduce((a, b) => (center(a) < center(b) ? a : b));
+  const name = /^r\.(-?\d+)\.(-?\d+)\.mca$/i.exec(file.name);
+  return regionInput(
+    { file, loc, slots, base: [Number(name?.[1] ?? 0) * 32, Number(name?.[2] ?? 0) * 32] },
+    slot,
+  );
+}
+
+export function parsePreview(raw: unknown): VoxelPreview {
+  const fail = () => {
+    throw new Error('体素预览响应无效');
+  };
+  const v = raw as VoxelPreview;
+  const xyz = (a: unknown) =>
+    Array.isArray(a) &&
+    a.length === 3 &&
+    a.every((n) => Number.isInteger(n) && n >= -2147483648 && n <= 2147483647);
+  if (
+    !v ||
+    v.version !== 1 ||
+    !['demo', 'java', 'bedrock'].includes(v.source) ||
+    !xyz(v.min) ||
+    !xyz(v.max) ||
+    v.min.some((n, i) => v.max[i]! < n || v.max[i]! - n >= 512) ||
+    !Array.isArray(v.pages) ||
+    !v.pages.length ||
+    v.pages.length > 640 ||
+    !Array.isArray(v.palette) ||
+    v.palette.length < 2 ||
+    v.palette.length > 8192 ||
+    !v.palette.every(
+      (m) =>
+        m &&
+        typeof m.id === 'string' &&
+        Number.isSafeInteger(m.count) &&
+        m.count >= 0 &&
+        m.properties &&
+        typeof m.properties === 'object' &&
+        !Array.isArray(m.properties) &&
+        Object.values(m.properties).every(
+          (value) =>
+            typeof value === 'string' || typeof value === 'boolean' || Number.isSafeInteger(value),
+        ),
+    ) ||
+    !Number.isInteger(v.chunks) ||
+    v.chunks < 0 ||
+    v.chunks > 9 ||
+    !Number.isInteger(v.secondary) ||
+    v.secondary < 0
+  )
+    fail();
+  let total = 0;
+  for (const page of v.pages) {
+    if (!page || !xyz(page.at) || !Array.isArray(page.quads) || !page.quads.length) fail();
+    total += page.quads.length;
+    if (total > 120000) fail();
+    for (const q of page.quads) {
+      if (
+        !Array.isArray(q) ||
+        q.length !== 7 ||
+        !q.every(Number.isSafeInteger) ||
+        q[3] < 0 ||
+        q[3] > 5 ||
+        q[4] < 1 ||
+        q[5] < 1 ||
+        q[6] < 1 ||
+        q[6] >= v.palette.length
+      )
+        fail();
+      const axis = q[3] >> 1;
+      for (let i = 0; i < 3; i++) {
+        const start = q[i]!;
+        const end = start + [1, q[4], q[5]][(i + 3 - axis) % 3]!;
+        const base = page.at[i]! * 16;
+        if (start < 0 || end > 16 || base + start < v.min[i]! || base + end - 1 > v.max[i]!) fail();
+      }
+    }
+  }
+  return v;
+}
+
+export async function loadPreview(input: VoxelInput, slice?: Slice) {
+  if (!isTauri()) {
+    if (input.bytes.length !== 1 || input.bytes[0] !== 0 || slice)
+      throw new Error('请在桌面版打开本地文件或筛选高度');
+    return parsePreview(fixture);
+  }
+  const bytes = new Uint8Array(input.bytes.length + 9);
+  const header = new DataView(bytes.buffer);
+  bytes[0] = 1;
+  header.setInt32(1, slice?.[0] ?? -2147483648, true);
+  header.setInt32(5, slice?.[1] ?? 2147483647, true);
+  bytes.set(input.bytes, 9);
+  return parsePreview(await invoke('voxel_preview', bytes));
+}
