@@ -249,6 +249,70 @@
         },
         "warning": {
           "type": "string"
+        },
+        "placement": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["added", "replaced", "cleared", "skipped", "conflicts"],
+          "properties": {
+            "added": { "type": "integer", "minimum": 0 },
+            "replaced": { "type": "integer", "minimum": 0 },
+            "cleared": { "type": "integer", "minimum": 0 },
+            "skipped": { "type": "integer", "minimum": 0 },
+            "conflicts": { "type": "integer", "minimum": 0 },
+            "first_conflict": { "$ref": "#/$defs/xyz" },
+            "conflict_reason": { "type": "string" },
+            "issues": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["reason", "count", "sample_block", "source_local", "target_world"],
+                "properties": {
+                  "reason": { "type": "string" },
+                  "count": { "type": "integer", "minimum": 1 },
+                  "sample_block": { "type": "string" },
+                  "source_local": { "$ref": "#/$defs/xyz" },
+                  "target_world": { "$ref": "#/$defs/xyz" }
+                }
+              }
+            }
+          }
+        },
+        "assets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "version",
+              "name",
+              "format",
+              "platform",
+              "size",
+              "source_offset",
+              "block_count",
+              "air_count",
+              "entity_count",
+              "warnings",
+              "byte_cost"
+            ],
+            "properties": {
+              "id": { "type": "integer", "minimum": 1 },
+              "version": { "type": "integer", "minimum": 1 },
+              "name": { "type": "string" },
+              "format": { "enum": ["schem", "litematic", "nbt", "mcstructure"] },
+              "platform": { "enum": ["java", "bedrock"] },
+              "size": { "$ref": "#/$defs/xyz" },
+              "source_offset": { "$ref": "#/$defs/xyz" },
+              "block_count": { "type": "integer", "minimum": 0 },
+              "air_count": { "type": "integer", "minimum": 0 },
+              "entity_count": { "type": "integer", "minimum": 0 },
+              "warnings": { "type": "array", "items": { "type": "string" } },
+              "byte_cost": { "type": "integer", "minimum": 0 }
+            }
+          }
         }
       }
     }

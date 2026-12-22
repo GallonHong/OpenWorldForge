@@ -20,6 +20,14 @@ export type AssetMeta = {
   byte_cost: number;
 };
 
+export type PlacementIssue = {
+  reason: string;
+  count: number;
+  sample_block: string;
+  source_local: XYZ;
+  target_world: XYZ;
+};
+
 export type PlacementStats = {
   added: number;
   replaced: number;
@@ -28,6 +36,7 @@ export type PlacementStats = {
   conflicts: number;
   first_conflict?: XYZ;
   conflict_reason?: string;
+  issues?: PlacementIssue[];
 };
 
 export type AssetPayload = {

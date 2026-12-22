@@ -847,6 +847,7 @@ function App() {
                       desktop={desktop}
                       busy={busy}
                       pending={pending}
+                      scenePlatform={world.data.source === 'bedrock' ? 'bedrock' : 'java'}
                       assets={edit.assets ?? []}
                       placement={edit.placement}
                       hit={block}

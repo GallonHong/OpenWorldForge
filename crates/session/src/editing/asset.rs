@@ -66,7 +66,29 @@ pub(super) struct BedrockAssetCell {
     pub offset: [i32; 3],
     pub entry: BedrockPaletteEntry,
     pub secondary: Option<BedrockPaletteEntry>,
-    pub has_entity: bool,
+    pub entity_reason: Option<&'static str>,
+}
+
+fn classify_bedrock_pos_data(value: &NbtValue) -> &'static str {
+    let Some(NbtValue::Compound(be_fields)) = value.field("block_entity_data") else {
+        return "非方块实体附加数据（block_position_data），已保留源数据并跳过";
+    };
+    let id = be_fields
+        .iter()
+        .find(|(k, _)| k == "id")
+        .and_then(|(_, v)| match v {
+            NbtValue::String(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .unwrap_or("");
+    let has_pair = be_fields.iter().any(|(k, _)| k == "pairx" || k == "pairz");
+    match id {
+        "CommandBlock" => "命令方块含可执行指令，禁止自动复制",
+        "Chest" | "TrappedChest" if has_pair => "双箱配对需成组迁移，暂不自动复制",
+        "Chest" | "TrappedChest" => "单箱容器暂不直接写入目标 .mcstructure，已保留源数据并跳过",
+        "Sign" | "HangingSign" => "告示牌文本暂不直接写入目标 .mcstructure，已保留源数据并跳过",
+        _ => "未支持的方块实体类型，已保留源数据并跳过",
+    }
 }
 
 pub(super) struct AssetRecord {
@@ -215,7 +237,7 @@ fn decode_bedrock_asset(
         return Err("单次放置素材体积超过 65,536 格，请缩小素材范围");
     }
 
-    let mut entity_indices = BTreeSet::new();
+    let mut entity_reasons: BTreeMap<usize, &'static str> = BTreeMap::new();
     if let Some(NbtValue::Compound(default_fields)) = s
         .structure_field("palette")
         .and_then(|p| p.field("default"))
@@ -224,9 +246,9 @@ fn decode_bedrock_asset(
             .find(|(k, _)| k == "block_position_data")
             .map(|(_, v)| v)
     {
-        for (k, _) in pos_data {
+        for (k, v) in pos_data {
             if let Ok(idx) = k.parse::<usize>() {
-                entity_indices.insert(idx);
+                entity_reasons.insert(idx, classify_bedrock_pos_data(v));
             }
         }
     }
@@ -264,8 +286,8 @@ fn decode_bedrock_asset(
             Some(CellValue::Palette(si)) => s.palette_entry(si).cloned(),
             _ => None,
         };
-        let has_entity = entity_indices.contains(&idx);
-        if has_entity {
+        let entity_reason = entity_reasons.get(&idx).copied();
+        if entity_reason.is_some() {
             entity_count += 1;
             if first_entity.is_none() {
                 first_entity = Some(local);
@@ -290,7 +312,7 @@ fn decode_bedrock_asset(
             offset: local,
             entry: entry.clone(),
             secondary,
-            has_entity,
+            entity_reason,
         });
     }
 
@@ -721,10 +743,10 @@ impl Editor {
                     let dst = transform
                         .apply_to_world(target, cell.offset)
                         .map_err(|_| "目标坐标超出整数范围")?;
-                    if cell.has_entity {
+                    if let Some(reason) = cell.entity_reason {
                         record_issue(
                             &mut stats.issues,
-                            String::from("源方块实体未在基础放置阶段复制"),
+                            reason.to_owned(),
                             cell.entry.name().to_owned(),
                             cell.offset,
                             dst,
@@ -830,10 +852,10 @@ impl Editor {
                     let dst = transform
                         .apply_to_world(target, cell.offset)
                         .map_err(|_| "目标坐标超出整数范围")?;
-                    if cell.has_entity {
+                    if let Some(reason) = cell.entity_reason {
                         record_issue(
                             &mut stats.issues,
-                            String::from("跨版方块实体无法安全转换"),
+                            reason.to_owned(),
                             cell.entry.name().to_owned(),
                             cell.offset,
                             dst,
@@ -1249,5 +1271,38 @@ mod tests {
         assert!(view.edit.unwrap().undo);
         reopened.run(reopened.token, Action::Undo).unwrap();
         reopened.run(reopened.token, Action::Redo).unwrap();
+    }
+
+    #[test]
+    fn classifies_bedrock_block_position_data_safely() {
+        let make = |fields: Vec<(&str, NbtValue)>| {
+            NbtValue::Compound(vec![(
+                String::from("block_entity_data"),
+                NbtValue::Compound(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()),
+            )])
+        };
+        assert!(
+            classify_bedrock_pos_data(&make(vec![(
+                "id",
+                NbtValue::String(String::from("CommandBlock"))
+            )]))
+            .contains("命令方块")
+        );
+        assert!(
+            classify_bedrock_pos_data(&make(vec![
+                ("id", NbtValue::String(String::from("Chest"))),
+                ("pairx", NbtValue::Int(1)),
+            ]))
+            .contains("双箱")
+        );
+        assert!(
+            classify_bedrock_pos_data(&make(vec![("id", NbtValue::String(String::from("Chest")))]))
+                .contains("单箱")
+        );
+        assert!(
+            classify_bedrock_pos_data(&make(vec![("id", NbtValue::String(String::from("Sign")))]))
+                .contains("告示牌")
+        );
+        assert!(classify_bedrock_pos_data(&NbtValue::Compound(Vec::new())).contains("非方块实体"));
     }
 }

@@ -6,3 +6,4 @@
 pnpm-lock.yaml
 *.md
 **/*.md
+crates/session/src/editing/bridge_data.json

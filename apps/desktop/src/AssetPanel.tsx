@@ -34,6 +34,7 @@ export function AssetPanel({
   desktop,
   busy,
   pending,
+  scenePlatform,
   assets,
   placement,
   hit,
@@ -46,6 +47,7 @@ export function AssetPanel({
   desktop: boolean;
   busy: boolean;
   pending: number;
+  scenePlatform: 'java' | 'bedrock';
   assets: readonly AssetMeta[];
   placement: PlacementStats | undefined;
   hit: BlockHit | null;
@@ -66,8 +68,16 @@ export function AssetPanel({
     include_air: false,
   });
   const [emptyOnly, setEmptyOnly] = useState(true);
+  const [allowPartial, setAllowPartial] = useState(false);
 
   const active = assets.find((a) => a.id === selectedId) ?? assets[assets.length - 1];
+  const bridgeLabel = !active
+    ? ''
+    : active.platform === scenePlatform
+      ? '同版'
+      : active.platform === 'java'
+        ? 'Java → 基岩'
+        : '基岩 → Java';
   const anchor: XYZ = !active
     ? [0, 0, 0]
     : anchorMode === 'center'
@@ -171,7 +181,7 @@ export function AssetPanel({
           </div>
 
           <div className="tool-summary">
-            {active.format} · 方块 {active.block_count.toLocaleString()} · 空气{' '}
+            {bridgeLabel} · {active.format} · 方块 {active.block_count.toLocaleString()} · 空气{' '}
             {active.air_count.toLocaleString()}
             {active.entity_count > 0 ? ` · 实体格 ${active.entity_count}` : ''}
           </div>
@@ -318,6 +328,17 @@ export function AssetPanel({
               仅填空位
             </label>
           </div>
+          <div className="edit-row">
+            <label title="默认严格模式阻止整批提交；勾选后仅跳过无法无损映射的格（不清空目标）">
+              <input
+                type="checkbox"
+                checked={allowPartial}
+                disabled={busy || !!pending}
+                onChange={(e) => setAllowPartial(e.currentTarget.checked)}
+              />
+              仅放置可靠部分（跳过未映射格）
+            </label>
+          </div>
 
           {placement && (
             <div className="placement-stats" role="status">
@@ -332,6 +353,19 @@ export function AssetPanel({
                 </span>
               )}
             </div>
+          )}
+          {placement?.issues && placement.issues.length > 0 && (
+            <details className="asset-issues">
+              <summary>跨版/实体跳过明细（{placement.issues.length} 类）</summary>
+              <ul>
+                {placement.issues.map((issue, idx) => (
+                  <li key={idx}>
+                    {issue.reason}（{issue.count} 格，示例 {issue.sample_block}，源{' '}
+                    {issue.source_local.join(',')} → 目标 {issue.target_world.join(',')}）
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
 
           <div className="edit-row">
@@ -350,6 +384,7 @@ export function AssetPanel({
                     anchor,
                     orientation,
                     empty: emptyOnly,
+                    allow_partial: allowPartial,
                   },
                 })
               }

@@ -252,3 +252,17 @@
 .placement-stats .conflict {
   color: #ffa8a0;
 }
+.asset-issues {
+  font-size: 11px;
+  color: #ffc77e;
+}
+.asset-issues summary {
+  cursor: pointer;
+}
+.asset-issues ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}

@@ -53,6 +53,7 @@ export type SelectionTool =
       anchor: XYZ;
       orientation: Orientation;
       empty: boolean;
+      allow_partial?: boolean;
     };
 export type EditAction =
   | { action: 'copy'; source: Selection }
