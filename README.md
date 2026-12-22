@@ -6,6 +6,8 @@ OpenWorldForge is an early-stage desktop editor for Minecraft worlds. The deskto
 
 > **P1-08 · 选区工具与基岩结构导出。** 打开 Java 区域 `.mca`、基岩结构 `.mcstructure`、工程 `.owfedit` 或石门示例。按 B 框选，Ctrl + C 复制，点选目标后 Ctrl + V 预览。支持移动、旋转镜像、线性阵列和洪水填充。Ctrl + S 保存工程，基岩结构可单独导出经回读校验的副本。原文件保持只读。查看[操作与限制](docs/EDITING.md)、[资源包管理](docs/RESOURCE_PACKS.md)及[输入范围](docs/VOXEL_PREVIEW.md)。
 
+**参与开发或交给 AI 前**，请读 [AGENTS.md](AGENTS.md) 和[复用决策表](docs/REUSE.md)。已有模块、并行开发边界、上游版本和验证样本均可从仓库内找到。
+
 ## 启动
 
 先按[开发指南](docs/DEVELOPMENT.md)准备 Node.js 24、pnpm 11 和 Rust stable MSVC。Windows 桌面还需要 WebView2、C++ 构建工具和 Windows SDK。

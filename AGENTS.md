@@ -1,5 +1,17 @@
 # OpenWorldForge 协作约定
 
+适用于 Codex、Gemini / Antigravity、DeepSeek 和所有接手者。**先查已有实现，再写缺口。** 新任务和修复都遵守本文件。旧任务单只记录当时的基线，不能拿旧提交覆盖新主线。
+
+## 开工先做复用检查
+
+1. 用 `git rev-parse --show-toplevel`、`git status -sb` 和 `git log -1 --oneline` 确认工作树。正式仓库为 [GallonHong/OpenWorldForge](https://github.com/GallonHong/OpenWorldForge)，根目录有 `apps/desktop`、`crates`、`packages`。只有 Archivox、TerrainForged、Tectonic 和 research 的同名目录是调研区。不要在调研区重建产品。
+2. 先读[复用决策表](docs/REUSE.md)。按任务读对应专题，[建筑、导出、AI 与街区](docs/research/BUILDINGS.md)或[地形、节点、材质与智能方块化](docs/research/TERRAIN.md)。[固定版本索引](docs/research/SOURCES.md)可在没有原作者电脑的环境打开。涉及单体建筑、蓝图交换、Java 状态、渲染和 MCP，必须先检查 Archivox 的相应模块。
+3. 搜本仓库的实现、调用者、契约和测试。并行开发先核对远端主线及相关分支的增量、负责人、改动文件和接口。发现重叠时共用同一实现，由一人负责接线，另一人补样本、适配或测试。没有远端可用时写明所查快照，不虚构检查。
+4. 能用现有入口就调用，缺一部分就补适配。引入上游前核实版本、源码及依赖许可、通知和素材边界。跨语言先考虑已有 CLI、文件交换、生成数据和对照测试。只有存在可验证的缺口才自研该部分。禁止凭语言不同、没有本地副本、想换框架或“AI 更容易重写”直接另建一套。
+5. 在实现前用几句话说明找到的路径、决定、缺口和验证样本，交接时附真实调用点、测试和未验证项。小修在任务回复里写即可。新增依赖或实质移植要在仓库留来源和变更记录。不要将“读过源码”“对照测试”写成生产复用。按[任务模板](docs/tasks/README.md)给其他 AI 分工，同步传递这些规则。
+
+## 工程与交付
+
 先读 README、docs/ARCHITECTURE.md、docs/CONTRACTS.md 和 docs/ROADMAP.md。启动与验证见 docs/DEVELOPMENT.md。当前为 P1-08 选区工具与基岩结构副本导出，操作与边界见 docs/EDITING.md，输入范围见 docs/VOXEL_PREVIEW.md 与 docs/RESOURCE_PACKS.md。按当前任务的范围工作。
 
 界面任务先读 docs/UI_GUIDELINES.md。优先复用 packages/ui 的变量与基础组件，保持工具栏、菜单、快捷键和三维视口的状态一致。

@@ -2,6 +2,10 @@
 
 当前已进入 P1 工程搭建阶段。请先阅读[架构](docs/ARCHITECTURE.md)、[编辑契约](docs/CONTRACTS.md)和[开发指南](docs/DEVELOPMENT.md)。
 
+## 分工前
+
+先按 [AGENTS.md](AGENTS.md) 和[复用决策表](docs/REUSE.md)核对本仓库、并行分支与上游候选。发给 AI 的新任务使用[统一交接模板](docs/tasks/README.md)。根目录的 GEMINI.md 也指向同一套规则。对方缺少桌面研究目录时，使用仓库内专题和固定版本链接。
+
 ## 提交步骤
 
 1. 在 Issue 或 PR 中说明要解决的问题、允许修改的模块、输入样本和可以观察到的结果。优先选能单独复核的小任务。
