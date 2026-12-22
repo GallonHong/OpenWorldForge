@@ -32,6 +32,25 @@ jobs:
       - run: pnpm check
       - run: pnpm exec playwright install --only-shell chromium
       - run: pnpm test:e2e
+
+  desktop:
+    # Keep the actual WebView2 test on a separate host from the compiler checks.
+    # https://github.com/actions/runner-images/issues/14738
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Install desktop toolchain
+        run: |
+          npm install --global pnpm@11.24.0
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: Check Windows WebView2 runtime
         shell: pwsh
