@@ -1,10 +1,40 @@
 //! Bedrock export always patches the original payload, never a flattened viewport or slice.
 use super::*;
 use owf_formats::structure::{
-    BedrockPaletteEntry, BedrockStructure, CellExpectation, CellTarget, CellValue, LayerTarget,
-    PatchEntry, PatchOptions, StructureError, StructureLimits, verify_patch_roundtrip,
+    BedrockPaletteEntry, BedrockStructure, CellExpectation, CellTarget, CellValue,
+    EntityPatchEntry, EntityPatchTarget, LayerTarget, PatchEntry, PatchOptions, StructureError,
+    StructureLimits, verify_patch_roundtrip_with_entities,
 };
 type ExportResult<T> = std::result::Result<T, String>;
+
+pub(super) fn extract_bedrock_entities(source: &[u8]) -> BTreeMap<[i32; 3], entity::EntityPayload> {
+    let mut map = BTreeMap::new();
+    let Ok(input) = BedrockStructure::from_bytes(source, StructureLimits::default()) else {
+        return map;
+    };
+    let Some(NbtValue::Compound(pos_data)) = input
+        .structure_field("palette")
+        .and_then(|p| p.field("default"))
+        .and_then(|d| d.field("block_position_data"))
+    else {
+        return map;
+    };
+    for (k, v) in pos_data {
+        let Ok(idx) = k.parse::<usize>() else {
+            continue;
+        };
+        let Ok(at) = input.index_to_world(idx) else {
+            continue;
+        };
+        if let Some(NbtValue::Compound(be_fields)) = v.field("block_entity_data")
+            && let Ok(payload) = entity::EntityPayload::from_bedrock_fields(be_fields.clone())
+        {
+            map.insert(at, payload);
+        }
+    }
+    map
+}
+use owf_formats::structure::NbtValue;
 
 fn diagnostic(error: StructureError) -> String {
     match error {
@@ -82,13 +112,41 @@ impl Editor {
         let mut entries = Vec::with_capacity(coordinates.len());
         let mut primary_checked = Vec::new();
         let mut secondary_edits = Vec::new();
+        let mut entity_entries = Vec::new();
+        type CheckedEntity = ([i32; 3], Option<Vec<(String, NbtValue)>>);
+        let mut entity_checked: Vec<CheckedEntity> = Vec::new();
         for at in coordinates {
-            let id = tools::known(&self.current, at).ok_or("目标超出结构范围")?;
+            let id = self
+                .current
+                .grid
+                .get(at)
+                .copied()
+                .ok_or("目标超出结构范围")?;
             let state = &self.current.states[id as usize];
             let old = input.get_cell(at).map_err(diagnostic)?;
             let CellValue::Palette(old_id) = old.primary else {
                 return Err(format!("{at:?} 的主层未指定，不能将附加层当作主层覆盖"));
             };
+            let entity_diff = self.live_entities.get(&at) != self.base_entities.get(&at);
+            if entity_diff {
+                match self.live_entities.get(&at) {
+                    Some(payload) => {
+                        let fields = payload.decode_bedrock().map_err(str::to_owned)?;
+                        entity_entries.push(EntityPatchEntry {
+                            at,
+                            target: EntityPatchTarget::SetBlockEntity(fields.clone()),
+                        });
+                        entity_checked.push((at, Some(fields)));
+                    }
+                    None => {
+                        entity_entries.push(EntityPatchEntry {
+                            at,
+                            target: EntityPatchTarget::RemoveBlockEntity,
+                        });
+                        entity_checked.push((at, None));
+                    }
+                }
+            }
             let old_sec_water = match old.secondary {
                 Some(CellValue::Palette(i)) => {
                     input.palette_entry(i).is_some_and(bridge::is_still_water)
@@ -185,29 +243,38 @@ impl Editor {
                 secondary_edits.push((at, target_wet));
             }
         }
-        let patch_options = if secondary_edits.is_empty() {
+        let patch_options = if secondary_edits.is_empty() && entity_entries.is_empty() {
             options
         } else {
             PatchOptions {
                 policy: owf_formats::structure::ProtectionPolicy {
-                    protect_secondary_layer: false,
+                    protect_secondary_layer: secondary_edits.is_empty(),
+                    protect_block_entities: entity_entries.is_empty(),
                     ..options.policy
                 },
                 ..options
             }
         };
         let (bytes, audit) = input
-            .apply_patch(&entries, patch_options, || false)
+            .apply_patch_with_entities(&entries, &entity_entries, patch_options, || false)
             .map_err(diagnostic)?;
         if audit.primary_changes != primary_checked.len()
             || audit.secondary_changes != secondary_edits.len()
+            || audit.entity_changes != entity_entries.len()
         {
             return Err("结构修改数与预期不符，已停止导出".into());
         }
-        verify_patch_roundtrip(&input, &bytes, &audit.changed_coords, limits)
-            .map_err(diagnostic)?;
-        // The codec verifies untouched cells. Also verify every changed state and its other layer.
-        if !entries.is_empty() {
+        let entity_coords: Vec<[i32; 3]> = entity_entries.iter().map(|e| e.at).collect();
+        verify_patch_roundtrip_with_entities(
+            &input,
+            &bytes,
+            &audit.changed_coords,
+            &entity_coords,
+            limits,
+        )
+        .map_err(diagnostic)?;
+        // The codec verifies untouched cells. Also verify every changed state, secondary layer, and entity.
+        if !entries.is_empty() || !entity_entries.is_empty() {
             let output = BedrockStructure::from_bytes(&bytes, limits).map_err(diagnostic)?;
             let palette: Vec<_> = output
                 .palette()
@@ -239,6 +306,12 @@ impl Editor {
                 };
                 if actual_wet != *expected_wet {
                     return Err(format!("回读 {at:?} 的含水附加层不一致，已停止导出"));
+                }
+            }
+            for (at, expected_fields) in &entity_checked {
+                let actual_fields = output.block_entity_data(*at).map_err(diagnostic)?;
+                if actual_fields != expected_fields.as_deref() {
+                    return Err(format!("回读 {at:?} 的方块实体数据不一致，已停止导出"));
                 }
             }
         }

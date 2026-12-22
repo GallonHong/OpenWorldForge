@@ -31,6 +31,19 @@ pub fn verify_patch_roundtrip(
     edited_coords: &[[i32; 3]],
     limits: StructureLimits,
 ) -> Result<RoundtripReport, StructureError> {
+    verify_patch_roundtrip_with_entities(before, after_bytes, edited_coords, &[], limits)
+}
+
+/// Like [`verify_patch_roundtrip`], but allows `block_entity_data` changes at
+/// `edited_entity_coords` while verifying that every untouched position and
+/// every unknown sibling field inside edited positions remain identical.
+pub fn verify_patch_roundtrip_with_entities(
+    before: &BedrockStructure,
+    after_bytes: &[u8],
+    edited_coords: &[[i32; 3]],
+    edited_entity_coords: &[[i32; 3]],
+    limits: StructureLimits,
+) -> Result<RoundtripReport, StructureError> {
     let after = BedrockStructure::from_bytes(after_bytes, limits)?;
 
     if after.wrapper() != before.wrapper() {
@@ -125,14 +138,14 @@ pub fn verify_patch_roundtrip(
         });
     }
 
-    // Compare non-block_palette fields in palette.default (including block_position_data).
+    // Compare non-block_palette fields in palette.default.
     let before_def_extra: Vec<_> = match before
         .structure_field("palette")
         .and_then(|p| p.field("default"))
     {
         Some(NbtValue::Compound(fields)) => fields
             .iter()
-            .filter(|(k, _)| k != "block_palette")
+            .filter(|(k, _)| k != "block_palette" && k != "block_position_data")
             .collect(),
         _ => Vec::new(),
     };
@@ -142,14 +155,87 @@ pub fn verify_patch_roundtrip(
     {
         Some(NbtValue::Compound(fields)) => fields
             .iter()
-            .filter(|(k, _)| k != "block_palette")
+            .filter(|(k, _)| k != "block_palette" && k != "block_position_data")
             .collect(),
         _ => Vec::new(),
     };
     if before_def_extra != after_def_extra {
         return Err(StructureError::VerificationFailed {
-            message: String::from("palette.default metadata (e.g. block_position_data) changed"),
+            message: String::from("palette.default metadata changed"),
         });
+    }
+
+    // Verify block_position_data: untouched indices verbatim; edited indices preserve sibling keys.
+    let before_pd = before
+        .structure_field("palette")
+        .and_then(|p| p.field("default"))
+        .and_then(|d| d.field("block_position_data"));
+    let after_pd = after
+        .structure_field("palette")
+        .and_then(|p| p.field("default"))
+        .and_then(|d| d.field("block_position_data"));
+    if edited_entity_coords.is_empty() {
+        if before_pd != after_pd {
+            return Err(StructureError::VerificationFailed {
+                message: String::from(
+                    "palette.default metadata (e.g. block_position_data) changed",
+                ),
+            });
+        }
+    } else {
+        let mut allowed_keys = BTreeSet::new();
+        for &c in edited_entity_coords {
+            let idx = before.world_to_index(c)?;
+            allowed_keys.insert(idx.to_string());
+        }
+        fn pd_map(
+            pd: Option<&NbtValue>,
+        ) -> Result<std::collections::BTreeMap<&str, &NbtValue>, StructureError> {
+            let mut m = std::collections::BTreeMap::new();
+            if let Some(val) = pd {
+                let NbtValue::Compound(entries) = val else {
+                    return Err(StructureError::VerificationFailed {
+                        message: String::from("block_position_data is not a Compound"),
+                    });
+                };
+                for (k, v) in entries {
+                    m.insert(k.as_str(), v);
+                }
+            }
+            Ok(m)
+        }
+        fn siblings<'a>(entry: Option<&&'a NbtValue>) -> Vec<(&'a str, &'a NbtValue)> {
+            match entry {
+                Some(NbtValue::Compound(fields)) => fields
+                    .iter()
+                    .filter(|(k, _)| k != "block_entity_data")
+                    .map(|(k, v)| (k.as_str(), v))
+                    .collect(),
+                _ => Vec::new(),
+            }
+        }
+        let bm = pd_map(before_pd)?;
+        let am = pd_map(after_pd)?;
+        let mut all_keys = BTreeSet::new();
+        all_keys.extend(bm.keys().copied());
+        all_keys.extend(am.keys().copied());
+        for key in all_keys {
+            if !allowed_keys.contains(key) {
+                if bm.get(key) != am.get(key) {
+                    return Err(StructureError::VerificationFailed {
+                        message: format!(
+                            "untouched block_position_data entry '{key}' changed during roundtrip"
+                        ),
+                    });
+                }
+            } else if siblings(bm.get(key)) != siblings(am.get(key)) {
+                return Err(StructureError::VerificationFailed {
+                    message: format!(
+                        "sibling fields in block_position_data['{key}'] changed during roundtrip"
+                    ),
+                });
+            }
+        }
     }
 
     // Verify every untouched cell on every layer.

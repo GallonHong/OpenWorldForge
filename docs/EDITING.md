@@ -76,3 +76,11 @@
 - 默认**严格模式**：遇到无映射模组方块、转角楼梯、双箱、旗帜、非红床、花盆、音高非零音符盒、非静水附加层或存在歧义的基岩状态时阻止整批提交。用户可显式勾选**“仅放置可靠部分（跳过未映射格）”**并重新预览；跳过格保留目标原状，不会清空目标，保护区/越界/过期预览/目标已有实体不可绕过。
 - 预览明细展示分类原因、数量、示例方块及源局部/目标世界坐标。`export_structure` 会保留精确类型化记录与静水附加层变化，并通过 `verify_patch_roundtrip` 与双层回读核验。
 - 基岩 `block_position_data` 按安全规则分类：命令方块禁止复制、双箱需成组迁移、单箱与告示牌暂保留源数据并跳过报告，不伪造空箱或复制可执行指令。
+
+### 方块实体迁移与安全保护（P1-12）
+
+- **稀疏实体持久化与原子事务**：会话维护 `live_entities` 稀疏表，`Patch` 新增向后兼容的 `entity_writes`，旧 `OWE1` 工程继续可读。实体变更独立计数，主方块未变但库存或告示牌文字变更时仍会保存、撤销/重做与导出；普通画笔、清空与洪水填充继续受 `entity_cells` 保护。
+- **基岩 `.mcstructure` 同版**：`BedrockStructure::apply_patch_with_entities` 仅操作 `block_position_data["{idx}"].block_entity_data`，保留该索引下所有未知兄弟字段；`verify_patch_roundtrip_with_entities` 校验未改索引与兄弟字段逐项不变。支持单箱、陷阱箱、木桶、潜影盒、漏斗、发射器、投掷器、空闲熔炉、普通/墙挂/悬挂告示牌及双箱成对旋转/镜像。
+- **Java 三格式（Sponge v3 / `.nbt` / `.litematic`）**：`OWS1` 头新增可选 `data_version` 与 `entity_data`（Base64 规范化大端 NBT），`SchematicDelta` 新增 `entity_writes`。Sponge 写入 `BlockEntities`，`.nbt` 剥离 `x/y/z` 写入 `blocks[].nbt`，Litematica 同步更新所属区域的 `TileEntities` 并保留区域元数据与时间戳。跨 Java 格式仅在 `DataVersion` 兼容时允许实体迁移。
+- **安全硬拒绝与首批跨版**：命令方块、结构方块、拼图方块、刷怪笼、末地折跃门、`LootTable`/`LootTableSeed`、`Command` 及危险 JSON `clickEvent`（`run_command`/`open_file`/`suggest_command`/`open_url`）在任何模式下均硬拒绝，无法通过“仅放置可靠部分”绕过。Java 1.20.1 ↔ Bedrock 1.20.0 首批开放纯文本告示牌、空单箱及显式白名单普通物品单箱，遇到未映射物品、附魔、非零耐久或嵌套标签时整箱拒绝并报告槽位与原因。
+- **选区工具与只读预览**：`Copy` / `Paste` / `Move`（重叠区从单一快照规划）/ `Array` 支持携带稀疏实体与双箱完整性校验。右侧“放置素材”面板新增只读 `EntityDetails` 组件，纯文本展示可迁移/受保护/不支持实体数、告示牌正反面文字和容器物品槽位明细，不渲染不可信 HTML。

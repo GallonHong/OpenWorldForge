@@ -86,8 +86,31 @@ fn visible(b: Box3i, low: i32, high: i32) -> Result<()> {
 pub(super) struct Snapshot {
     clip: Clipboard,
     pub size: Point,
+    entities: BTreeMap<Point, entity::EntityPayload>,
 }
-fn source(world: &Volume, b: Box3i, repeats: usize) -> Result<Selection> {
+fn known_allowing_managed(
+    world: &Volume,
+    managed: &BTreeMap<Point, entity::EntityPayload>,
+    at: Point,
+) -> Option<u16> {
+    if world.entity_cells.contains(&at) && !managed.contains_key(&at) {
+        return None;
+    }
+    let existing = world.grid.get(at).copied();
+    let [x, y, z] = at;
+    let loaded = match world.source {
+        "demo" => (-64..64).contains(&x) && (-64..64).contains(&z) && (0..128).contains(&y),
+        "java" => world.known_pages.contains(&split(at).0),
+        _ => existing.is_some(),
+    };
+    loaded.then_some(existing.unwrap_or(0))
+}
+fn source_with_entities(
+    world: &Volume,
+    managed: &BTreeMap<Point, entity::EntityPayload>,
+    b: Box3i,
+    repeats: usize,
+) -> Result<Selection> {
     if b.volume() * repeats as u128 > MAX_CELLS as u128 {
         return Err("副本总量超过 65,536 格");
     }
@@ -95,25 +118,133 @@ fn source(world: &Volume, b: Box3i, repeats: usize) -> Result<Selection> {
     let mut costs = BTreeMap::new();
     let mut bytes = 0usize;
     for at in sel.iter() {
-        let id = known(world, at).ok_or("选区包含未载入的格子或受保护的方块实体")?;
+        let id = known_allowing_managed(world, managed, at)
+            .ok_or("选区包含未载入的格子或受保护的方块实体")?;
         if let std::collections::btree_map::Entry::Vacant(entry) = costs.entry(id) {
             entry.insert(cost(&brush(&world.states[id as usize]))?);
         }
         bytes = bytes.saturating_add(costs[&id].saturating_mul(repeats));
+        if let Some(p) = managed.get(&at) {
+            bytes = bytes.saturating_add(p.byte_len().saturating_mul(repeats));
+        }
         if bytes > BYTES {
-            return Err("方块属性数据过大，请缩小选区");
+            return Err("方块属性或实体数据过大，请缩小选区");
         }
     }
     Ok(sel)
 }
+fn rewrite_entity_for_tool(
+    payload: &entity::EntityPayload,
+    src_world: Point,
+    dst_world: Point,
+    transform: &Transform,
+    target_anchor: Point,
+    src_origin: Point,
+) -> Result<entity::EntityPayload> {
+    match payload {
+        entity::EntityPayload::Bedrock(_) => {
+            let mut fields = payload.decode_bedrock()?;
+            match entity::validate_bedrock_entity(&fields) {
+                entity::EntityVerdict::Allow => {}
+                entity::EntityVerdict::SafetyBlocked(_) => {
+                    return Err("选区包含危险方块实体，禁止复制或移动");
+                }
+                entity::EntityVerdict::Unsupported(_) => {
+                    return Err("选区包含未支持的方块实体，禁止复制或移动");
+                }
+            }
+            if let Some(partner_world) = entity::bedrock_is_double_chest(&fields) {
+                let partner_rel = [
+                    partner_world[0] - src_origin[0],
+                    partner_world[1] - src_origin[1],
+                    partner_world[2] - src_origin[2],
+                ];
+                let new_partner = transform
+                    .apply_to_world(target_anchor, partner_rel)
+                    .map_err(explain)?;
+                entity::transform_bedrock_pair(
+                    &mut fields,
+                    new_partner,
+                    transform.rotation,
+                    transform.mirror,
+                );
+            }
+            let _ = src_world;
+            entity::rewrite_bedrock_entity_pos(&mut fields, dst_world);
+            entity::EntityPayload::from_bedrock_fields(fields)
+        }
+        entity::EntityPayload::Java(_) => {
+            let mut root = payload.decode_java()?;
+            match entity::validate_java_entity("", &root) {
+                entity::EntityVerdict::Allow => {}
+                entity::EntityVerdict::SafetyBlocked(_) => {
+                    return Err("选区包含危险方块实体，禁止复制或移动");
+                }
+                entity::EntityVerdict::Unsupported(_) => {
+                    return Err("选区包含未支持的方块实体，禁止复制或移动");
+                }
+            }
+            entity::rewrite_java_entity_pos(&mut root, dst_world);
+            entity::EntityPayload::from_java_root(&root)
+        }
+    }
+}
 impl Snapshot {
-    fn capture(world: &Volume, b: Box3i, repeats: usize) -> Result<Self> {
-        let sel = source(world, b, repeats)?;
-        let clip =
-            Clipboard::copy(&sel, b.min(), TOOL_BUDGET, |at| read(world, at)).map_err(explain)?;
+    fn capture_with_entities(
+        world: &Volume,
+        managed: &BTreeMap<Point, entity::EntityPayload>,
+        b: Box3i,
+        repeats: usize,
+    ) -> Result<Self> {
+        let sel = source_with_entities(world, managed, b, repeats)?;
+        let clip = Clipboard::copy(&sel, b.min(), TOOL_BUDGET, |at| {
+            known_allowing_managed(world, managed, at).map(|id| world.states[id as usize].clone())
+        })
+        .map_err(explain)?;
+        let mut entities = BTreeMap::new();
+        for at in sel.iter() {
+            if let Some(payload) = managed.get(&at) {
+                // Validate safety and double-chest integrity at capture time.
+                match payload {
+                    entity::EntityPayload::Bedrock(_) => {
+                        let fields = payload.decode_bedrock()?;
+                        if !matches!(
+                            entity::validate_bedrock_entity(&fields),
+                            entity::EntityVerdict::Allow
+                        ) {
+                            return Err("选区包含危险或未支持的方块实体，无法复制");
+                        }
+                        if let Some(partner_world) = entity::bedrock_is_double_chest(&fields)
+                            && !b.contains(partner_world)
+                        {
+                            return Err("选区截断了双箱配对，请完整框选两半箱子");
+                        }
+                    }
+                    entity::EntityPayload::Java(_) => {
+                        let root = payload.decode_java()?;
+                        if !matches!(
+                            entity::validate_java_entity("", &root),
+                            entity::EntityVerdict::Allow
+                        ) {
+                            return Err("选区包含危险或未支持的方块实体，无法复制");
+                        }
+                        let id = known_allowing_managed(world, managed, at).unwrap_or(0);
+                        let st = &world.states[id as usize];
+                        if let Some(partner) = entity::java_double_chest_partner(st, at)
+                            && !b.contains(partner)
+                        {
+                            return Err("选区截断了双箱配对，请完整框选两半箱子");
+                        }
+                    }
+                }
+                let rel = [at[0] - b.min()[0], at[1] - b.min()[1], at[2] - b.min()[2]];
+                entities.insert(rel, payload.clone());
+            }
+        }
         Ok(Self {
             clip,
             size: b.size().map(|n| n as i32),
+            entities,
         })
     }
 }
@@ -212,15 +343,26 @@ pub enum Tool {
 pub(super) struct Plan {
     pub batch: IntentBatch,
     pub destination: Box3i,
+    pub entity_writes: Vec<(Point, Option<entity::EntityPayload>)>,
 }
 impl Editor {
     pub(super) fn capture(&self, sel: Region) -> Result<Snapshot> {
-        Snapshot::capture(&self.current, sel.bounds(self.low, self.high)?, 1)
+        Snapshot::capture_with_entities(
+            &self.current,
+            &self.live_entities,
+            sel.bounds(self.low, self.high)?,
+            1,
+        )
     }
     pub(super) fn plan(&self, tool: Tool) -> Result<Plan> {
         let world = &self.current;
+        let managed = &self.live_entities;
         let get = |at| read(world, at);
+        let get_managed = |at| {
+            known_allowing_managed(world, managed, at).map(|id| world.states[id as usize].clone())
+        };
         let (low, high) = (self.low, self.high);
+        let mut entity_writes: Vec<(Point, Option<entity::EntityPayload>)> = Vec::new();
         let (batch, destination) = match tool {
             Tool::Paste {
                 target,
@@ -230,12 +372,31 @@ impl Editor {
                 let snap = self.clipboard.as_ref().ok_or("请先复制选区")?;
                 let (options, dest) = orientation.placement(snap.size, target, empty)?;
                 visible(dest, low, high)?;
-                (
-                    snap.clip
-                        .paste(target, options, TOOL_BUDGET, get)
-                        .map_err(explain)?,
-                    dest,
-                )
+                let batch = snap
+                    .clip
+                    .paste(target, options, TOOL_BUDGET, get)
+                    .map_err(explain)?;
+                for (&rel, payload) in &snap.entities {
+                    let dst = options
+                        .transform
+                        .apply_to_world(target, rel)
+                        .map_err(explain)?;
+                    if self.live_entities.contains_key(&dst)
+                        || self.current.entity_cells.contains(&dst)
+                    {
+                        return Err("粘贴目标位置已有方块实体或容器，拒绝静默覆盖");
+                    }
+                    let next = rewrite_entity_for_tool(
+                        payload,
+                        rel,
+                        dst,
+                        &options.transform,
+                        target,
+                        [0, 0, 0],
+                    )?;
+                    entity_writes.push((dst, Some(next)));
+                }
+                (batch, dest)
             }
             Tool::Move {
                 source: region,
@@ -247,17 +408,62 @@ impl Editor {
                 let (options, footprint) =
                     orientation.placement(b.size().map(|n| n as i32), dest, false)?;
                 visible(footprint, low, high)?;
-                let sel = source(world, b, 1)?;
-                // Read both source and destination, but limit the final union of writes.
+                let snap = Snapshot::capture_with_entities(world, managed, b, 1)?;
+                let sel = source_with_entities(world, managed, b, 1)?;
+                let reader = |at| {
+                    if !snap.entities.is_empty() && b.contains(at) {
+                        get_managed(at)
+                    } else {
+                        get(at)
+                    }
+                };
+                // Read both source and destination from the single snapshot before writing.
                 let batch = move_selection(
                     &sel,
                     b.min(),
                     dest,
                     options,
                     Budget::new(2 * MAX_CELLS, MAX_CELLS),
-                    get,
+                    reader,
                 )
                 .map_err(explain)?;
+                let mut src_removed = BTreeSet::new();
+                let mut dst_written = BTreeMap::new();
+                for (&rel, payload) in &snap.entities {
+                    let src = [
+                        b.min()[0] + rel[0],
+                        b.min()[1] + rel[1],
+                        b.min()[2] + rel[2],
+                    ];
+                    let dst = options
+                        .transform
+                        .apply_to_world(dest, rel)
+                        .map_err(explain)?;
+                    if !b.contains(dst)
+                        && (self.live_entities.contains_key(&dst)
+                            || self.current.entity_cells.contains(&dst))
+                    {
+                        return Err("移动目标位置已有方块实体或容器，拒绝静默覆盖");
+                    }
+                    let next = rewrite_entity_for_tool(
+                        payload,
+                        src,
+                        dst,
+                        &options.transform,
+                        dest,
+                        b.min(),
+                    )?;
+                    dst_written.insert(dst, Some(next));
+                    src_removed.insert(src);
+                }
+                for src in src_removed {
+                    if !dst_written.contains_key(&src) {
+                        entity_writes.push((src, None));
+                    }
+                }
+                for (dst, payload) in dst_written {
+                    entity_writes.push((dst, payload));
+                }
                 (batch, footprint)
             }
             Tool::Array {
@@ -281,26 +487,68 @@ impl Editor {
                 }
                 let dest = first.union(last);
                 visible(dest, low, high)?;
-                let snap = Snapshot::capture(world, b, copies)?;
+                let snap = Snapshot::capture_with_entities(world, managed, b, copies)?;
                 let opt = PasteOptions {
                     include_air,
                     only_into_air: empty,
                     ..Default::default()
                 };
-                (
-                    linear_array(
-                        &snap.clip,
-                        first.min(),
-                        copies,
-                        step,
-                        opt,
-                        ArrayOverlapPolicy::Reject,
-                        TOOL_BUDGET,
-                        get,
-                    )
-                    .map_err(explain)?,
-                    dest,
+                let batch = linear_array(
+                    &snap.clip,
+                    first.min(),
+                    copies,
+                    step,
+                    opt,
+                    ArrayOverlapPolicy::Reject,
+                    TOOL_BUDGET,
+                    get,
                 )
+                .map_err(explain)?;
+                if !snap.entities.is_empty() {
+                    let mut seen_dst = BTreeSet::new();
+                    for k in 0..copies {
+                        let copy_origin = [
+                            first.min()[0]
+                                .checked_add(step[0].checked_mul(k as i32).ok_or("阵列坐标溢出")?)
+                                .ok_or("阵列坐标溢出")?,
+                            first.min()[1]
+                                .checked_add(step[1].checked_mul(k as i32).ok_or("阵列坐标溢出")?)
+                                .ok_or("阵列坐标溢出")?,
+                            first.min()[2]
+                                .checked_add(step[2].checked_mul(k as i32).ok_or("阵列坐标溢出")?)
+                                .ok_or("阵列坐标溢出")?,
+                        ];
+                        for (&rel, payload) in &snap.entities {
+                            let dst = [
+                                copy_origin[0].checked_add(rel[0]).ok_or("阵列坐标溢出")?,
+                                copy_origin[1].checked_add(rel[1]).ok_or("阵列坐标溢出")?,
+                                copy_origin[2].checked_add(rel[2]).ok_or("阵列坐标溢出")?,
+                            ];
+                            if !seen_dst.insert(dst) {
+                                return Err("阵列实体坐标重叠，请增大步距");
+                            }
+                            if self.live_entities.contains_key(&dst)
+                                || self.current.entity_cells.contains(&dst)
+                            {
+                                return Err("阵列目标位置已有方块实体或容器，拒绝静默覆盖");
+                            }
+                            let next = rewrite_entity_for_tool(
+                                payload,
+                                [
+                                    b.min()[0] + rel[0],
+                                    b.min()[1] + rel[1],
+                                    b.min()[2] + rel[2],
+                                ],
+                                dst,
+                                &opt.transform,
+                                copy_origin,
+                                b.min(),
+                            )?;
+                            entity_writes.push((dst, Some(next)));
+                        }
+                    }
+                }
+                (batch, dest)
             }
             Tool::Flood {
                 source,
@@ -337,10 +585,14 @@ impl Editor {
                 return Err("内部错误：Place 应由 plan_place 处理");
             }
         };
-        if batch.is_empty() {
+        if batch.is_empty() && entity_writes.is_empty() {
             return Err("没有匹配的变化，请检查目标坐标、材质或覆盖设置");
         }
-        Ok(Plan { batch, destination })
+        Ok(Plan {
+            batch,
+            destination,
+            entity_writes,
+        })
     }
 }
 
@@ -355,6 +607,8 @@ pub(super) struct Patch {
     pub(super) bedrock_palette: Option<Vec<Option<Vec<u8>>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) secondary_writes: Option<Vec<[i32; 4]>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) entity_writes: Vec<([i32; 3], Option<entity::EntityPayload>)>,
 }
 impl Patch {
     pub(super) fn from_batch(batch: IntentBatch) -> Self {
@@ -374,8 +628,10 @@ impl Patch {
             writes,
             bedrock_palette: None,
             secondary_writes: None,
+            entity_writes: Vec::new(),
         }
     }
+    #[allow(dead_code)]
     pub(super) fn from_bridge(
         primary: Vec<(
             [i32; 3],
@@ -383,6 +639,17 @@ impl Patch {
             Option<owf_formats::structure::BedrockPaletteEntry>,
         )>,
         secondary_water: Vec<([i32; 3], bool)>,
+    ) -> Result<Self> {
+        Self::from_bridge_with_entities(primary, secondary_water, Vec::new())
+    }
+    pub(super) fn from_bridge_with_entities(
+        primary: Vec<(
+            [i32; 3],
+            BlockState,
+            Option<owf_formats::structure::BedrockPaletteEntry>,
+        )>,
+        secondary_water: Vec<([i32; 3], bool)>,
+        mut entity_writes: Vec<([i32; 3], Option<entity::EntityPayload>)>,
     ) -> Result<Self> {
         let mut palette = Vec::new();
         let mut bedrock_palette = Vec::new();
@@ -424,16 +691,23 @@ impl Patch {
                     .collect(),
             )
         };
+        entity_writes.sort_by(|a, b| compare_coords(a.0, b.0));
         Ok(Self {
             palette,
             writes,
             bedrock_palette: has_bedrock.then_some(bedrock_palette),
             secondary_writes: sec,
+            entity_writes,
         })
     }
     pub(super) fn size(&self) -> Result<usize> {
         let sec_len = self.secondary_writes.as_ref().map_or(0, Vec::len);
-        let total = self.writes.len().saturating_add(sec_len);
+        let ent_len = self.entity_writes.len();
+        let total = self
+            .writes
+            .len()
+            .saturating_add(sec_len)
+            .saturating_add(ent_len);
         if self.palette.len() > 8192
             || total == 0
             || total > MAX_CELLS
@@ -450,6 +724,22 @@ impl Patch {
             .iter()
             .map(|b| world.register(b.state()?))
             .collect::<Result<Vec<_>>>()?;
+        let mut ent_coords = BTreeSet::new();
+        for (at, payload) in &self.entity_writes {
+            if !ent_coords.insert(*at) {
+                return Err("工程方块实体坐标重复");
+            }
+            if let Some(p) = payload {
+                match p {
+                    entity::EntityPayload::Bedrock(_) => {
+                        p.decode_bedrock()?;
+                    }
+                    entity::EntityPayload::Java(_) => {
+                        p.decode_java()?;
+                    }
+                }
+            }
+        }
         let mut cells = Vec::with_capacity(self.writes.len());
         let mut bedrock_records = Vec::new();
         for &[x, y, z, index] in &self.writes {
@@ -461,8 +751,12 @@ impl Patch {
             {
                 return Err("工程修改坐标重复或乱序");
             }
-            let old = known(world, at).ok_or("工程修改超出已载入范围")?;
-            if old == id {
+            let old = if ent_coords.contains(&at) {
+                world.grid.get(at).copied().unwrap_or(0)
+            } else {
+                known(world, at).ok_or("工程修改超出已载入范围")?
+            };
+            if old == id && !ent_coords.contains(&at) {
                 return Err("工程批量修改与原始数据不一致");
             }
             write_cell(world, at, id)?;
@@ -491,13 +785,27 @@ impl Patch {
                 }
             }
         }
-        let changed = self.writes.len() + secondary_water.len();
+        for (at, payload) in &self.entity_writes {
+            match payload {
+                Some(_) => {
+                    world.entity_cells.insert(*at);
+                }
+                None => {
+                    world.entity_cells.remove(at);
+                }
+            }
+            if !cells.contains(at) {
+                cells.push(*at);
+            }
+        }
+        let changed = self.writes.len() + secondary_water.len() + self.entity_writes.len();
         Ok(Effect {
             changed,
             invalidate: affected(cells.iter().copied(), PageSet::new()),
             cells,
             bedrock_records,
             secondary_water,
+            entity_writes: self.entity_writes.clone(),
         })
     }
 }

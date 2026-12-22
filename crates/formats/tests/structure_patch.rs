@@ -843,3 +843,192 @@ fn regression_empty_palette_existing_index_sibling_palette_and_short_state() {
     assert_eq!(short_report.untouched_cells_checked, 1);
     assert_eq!(short_report.preserved_palette_prefix, 2);
 }
+
+#[test]
+fn entity_patch_preserves_siblings_removes_cleanly_and_be_nbt_roundtrips() {
+    use owf_formats::structure::{
+        EntityPatchEntry, EntityPatchTarget, read_be_root, verify_patch_roundtrip_with_entities,
+        write_be_root,
+    };
+
+    let be_root = NbtRoot {
+        name: String::new(),
+        entries: vec![
+            (
+                String::from("Id"),
+                NbtValue::String(String::from("minecraft:chest")),
+            ),
+            (String::from("Pos"), NbtValue::IntArray(vec![-3, 12, 5])),
+            (
+                String::from("Data"),
+                NbtValue::Compound(vec![(
+                    String::from("CustomName"),
+                    NbtValue::String(String::from("{\"text\":\"箱子\"}")),
+                )]),
+            ),
+        ],
+    };
+    let be_bytes = write_be_root(&be_root).unwrap();
+    let be_back = read_be_root(&be_bytes, StructureLimits::default()).unwrap();
+    assert_eq!(be_root, be_back);
+
+    let raw = write_le_root(&NbtRoot {
+        name: String::new(),
+        entries: vec![
+            (String::from("format_version"), NbtValue::Int(1)),
+            (
+                String::from("size"),
+                NbtValue::List {
+                    elem_type: 3,
+                    items: vec![NbtValue::Int(3), NbtValue::Int(1), NbtValue::Int(1)],
+                },
+            ),
+            (
+                String::from("structure"),
+                NbtValue::Compound(vec![
+                    (
+                        String::from("block_indices"),
+                        NbtValue::List {
+                            elem_type: 9,
+                            items: vec![
+                                NbtValue::List {
+                                    elem_type: 3,
+                                    items: vec![
+                                        NbtValue::Int(0),
+                                        NbtValue::Int(0),
+                                        NbtValue::Int(0),
+                                    ],
+                                },
+                                NbtValue::List {
+                                    elem_type: 3,
+                                    items: vec![
+                                        NbtValue::Int(-1),
+                                        NbtValue::Int(-1),
+                                        NbtValue::Int(-1),
+                                    ],
+                                },
+                            ],
+                        },
+                    ),
+                    (
+                        String::from("palette"),
+                        NbtValue::Compound(vec![(
+                            String::from("default"),
+                            NbtValue::Compound(vec![
+                                (
+                                    String::from("block_palette"),
+                                    NbtValue::List {
+                                        elem_type: 10,
+                                        items: vec![entry_nbt(
+                                            "minecraft:chest",
+                                            vec![],
+                                            18090528,
+                                            None,
+                                        )],
+                                    },
+                                ),
+                                (
+                                    String::from("block_position_data"),
+                                    NbtValue::Compound(vec![(
+                                        String::from("0"),
+                                        NbtValue::Compound(vec![
+                                            (
+                                                String::from("block_entity_data"),
+                                                NbtValue::Compound(vec![(
+                                                    String::from("id"),
+                                                    NbtValue::String(String::from("Chest")),
+                                                )]),
+                                            ),
+                                            (String::from("custom_tick_info"), NbtValue::Long(42)),
+                                        ]),
+                                    )]),
+                                ),
+                            ]),
+                        )]),
+                    ),
+                ]),
+            ),
+        ],
+    })
+    .unwrap();
+
+    let limits = StructureLimits::default();
+    let s = BedrockStructure::from_bytes(&raw, limits).unwrap();
+    // Default protect_block_entities blocks overwriting existing entity at [0, 0, 0].
+    let add_entries = vec![
+        EntityPatchEntry {
+            at: [0, 0, 0],
+            target: EntityPatchTarget::SetBlockEntity(vec![(
+                String::from("id"),
+                NbtValue::String(String::from("Chest")),
+            )]),
+        },
+        EntityPatchEntry {
+            at: [2, 0, 0],
+            target: EntityPatchTarget::SetBlockEntity(vec![
+                (String::from("id"), NbtValue::String(String::from("Sign"))),
+                (
+                    String::from("CustomName"),
+                    NbtValue::String(String::from("你好")),
+                ),
+            ]),
+        },
+    ];
+    let allow_opts = PatchOptions {
+        policy: ProtectionPolicy {
+            protect_block_entities: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (patched, audit) = s
+        .apply_patch_with_entities(&[], &add_entries, allow_opts, || false)
+        .unwrap();
+    assert_eq!(audit.entity_changes, 1);
+    assert_eq!(audit.changed, 1);
+    verify_patch_roundtrip_with_entities(&s, &patched, &audit.changed_coords, &[[2, 0, 0]], limits)
+        .unwrap();
+
+    // Remove entity at [0, 0, 0]: sibling `custom_tick_info` must survive verbatim.
+    let s2 = BedrockStructure::from_bytes(&patched, limits).unwrap();
+    assert_eq!(s2.block_entity_data([2, 0, 0]).unwrap().unwrap().len(), 2);
+    let (removed, r_audit) = s2
+        .apply_patch_with_entities(
+            &[],
+            &[
+                EntityPatchEntry {
+                    at: [0, 0, 0],
+                    target: EntityPatchTarget::RemoveBlockEntity,
+                },
+                EntityPatchEntry {
+                    at: [2, 0, 0],
+                    target: EntityPatchTarget::RemoveBlockEntity,
+                },
+            ],
+            allow_opts,
+            || false,
+        )
+        .unwrap();
+    assert_eq!(r_audit.entity_changes, 2);
+    verify_patch_roundtrip_with_entities(
+        &s2,
+        &removed,
+        &r_audit.changed_coords,
+        &[[0, 0, 0], [2, 0, 0]],
+        limits,
+    )
+    .unwrap();
+    let s3 = BedrockStructure::from_bytes(&removed, limits).unwrap();
+    assert!(s3.block_entity_data([0, 0, 0]).unwrap().is_none());
+    assert!(s3.block_entity_data([2, 0, 0]).unwrap().is_none());
+    let pd = s3
+        .structure_field("palette")
+        .and_then(|p| p.field("default"))
+        .and_then(|d| d.field("block_position_data"))
+        .unwrap();
+    assert_eq!(
+        pd.field("0").unwrap().field("custom_tick_info"),
+        Some(&NbtValue::Long(42))
+    );
+    assert!(pd.field("2").is_none());
+}

@@ -35,3 +35,7 @@
 未打包任何原版游戏贴图、模型、JAR 或其他受限游戏资源。
 
 集成时在 index.ts 的文档类型及 extra/java-structure.ts、extra/litematica.ts 中增加原始容器、覆盖范围与导出限制信息。桌面同格式保存通过 [blueprint-patch.ts](packages/client/src/blueprint-patch.ts) 保留原始元数据。
+
+## 方块实体迁移参考（P1-12）
+
+本轮仅参考固定上游 [ariamather/Archivox 2.0.2](https://github.com/ariamather/Archivox/tree/d3df54cf229ef47166b48de3a71d542ad08c44e6)（提交 `d3df54cf229ef47166b48de3a71d542ad08c44e6`，Copyright 2026 ariamather，Apache-2.0）中 `packages/world-save/src/vanillaBlockEntities.json` 的外壳↔方块实体对应关系及 `packages/schematic/src/block-entity.ts`、`packages/world-save/src/entities.ts` 的校验口径，在 `crates/session/src/editing/entity.rs` 中自研实现无依赖校验与转换逻辑。未新增第三方依赖，未拷入 `world-save` 模板依赖或任何受限游戏资源。

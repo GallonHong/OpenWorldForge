@@ -88,6 +88,26 @@ impl Default for PatchOptions {
     }
 }
 
+/// Desired `block_entity_data` change for one coordinate.
+///
+/// Only touches the `"block_entity_data"` key inside
+/// `structure.palette.default.block_position_data["{idx}"]`, preserving all
+/// unknown sibling keys at that index verbatim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntityPatchTarget {
+    /// Insert or replace `block_entity_data` with the ordered compound fields.
+    SetBlockEntity(Vec<(String, NbtValue)>),
+    /// Remove `block_entity_data` (and drop the index entry only if it becomes empty).
+    RemoveBlockEntity,
+}
+
+/// One atomic block-entity patch instruction targeting `at`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityPatchEntry {
+    pub at: [i32; 3],
+    pub target: EntityPatchTarget,
+}
+
 /// Structured audit report produced by preflight and apply operations.
 ///
 /// `changed_coords` and `touched_pages` are normalized canonically by page
@@ -100,6 +120,7 @@ pub struct PatchAudit {
     pub added_palette_entries: usize,
     pub primary_changes: usize,
     pub secondary_changes: usize,
+    pub entity_changes: usize,
     pub changed_coords: Vec<[i32; 3]>,
     pub touched_pages: Vec<[i32; 3]>,
     pub warnings: Vec<StructureWarning>,
@@ -125,7 +146,32 @@ struct PatchPlan {
     audit: PatchAudit,
 }
 
+struct EntityPatchPlan {
+    writes: Vec<(usize, EntityPatchTarget)>,
+    coords: Vec<[i32; 3]>,
+    unknown_meta_reason: Option<String>,
+}
+
 impl BedrockStructure {
+    /// Returns `block_entity_data` compound fields at `at`, if present.
+    pub fn block_entity_data(
+        &self,
+        at: [i32; 3],
+    ) -> Result<Option<&[(String, NbtValue)]>, StructureError> {
+        let idx = self.world_to_index(at)?;
+        let key = idx.to_string();
+        Ok(self
+            .structure_field("palette")
+            .and_then(|p| p.field("default"))
+            .and_then(|d| d.field("block_position_data"))
+            .and_then(|pd| pd.field(&key))
+            .and_then(|slot| slot.field("block_entity_data"))
+            .and_then(|be| match be {
+                NbtValue::Compound(fields) => Some(fields.as_slice()),
+                _ => None,
+            }))
+    }
+
     /// Performs a read-only atomic preflight check and returns the projected [`PatchAudit`].
     pub fn preflight_patch<C>(
         &self,
@@ -152,30 +198,65 @@ impl BedrockStructure {
     where
         C: FnMut() -> bool,
     {
-        let plan = self.plan_patch(entries, options, is_cancelled)?;
-        if plan.audit.changed == 0 {
+        self.apply_patch_with_entities(entries, &[], options, is_cancelled)
+    }
+
+    /// Atomically validates block and `block_entity_data` patches together and
+    /// produces an independent patched `Vec<u8>`.
+    ///
+    /// Sibling fields inside `block_position_data["{idx}"]` other than
+    /// `"block_entity_data"` are always preserved verbatim.
+    pub fn apply_patch_with_entities<C>(
+        &self,
+        entries: &[PatchEntry],
+        entity_entries: &[EntityPatchEntry],
+        options: PatchOptions,
+        mut is_cancelled: C,
+    ) -> Result<(Vec<u8>, PatchAudit), StructureError>
+    where
+        C: FnMut() -> bool,
+    {
+        let mut plan = self.plan_patch(entries, options, &mut is_cancelled)?;
+        let EntityPatchPlan {
+            writes: entity_writes,
+            coords: entity_coords,
+            unknown_meta_reason,
+        } = self.plan_entity_patches(entity_entries, options, &mut is_cancelled)?;
+        if options.policy.protect_unknown_metadata
+            && !entity_writes.is_empty()
+            && let Some(reason) = unknown_meta_reason
+        {
+            return Err(StructureError::ProtectedCell {
+                at: entity_coords.first().copied(),
+                reason: "unknown_metadata",
+                message: reason,
+            });
+        }
+        if plan.audit.changed == 0 && entity_writes.is_empty() {
             return Ok((self.original_bytes.clone(), plan.audit));
         }
 
         let mut new_structure = self.structure_entries.clone();
-        let mut new_layers = self.view.layers.clone();
-        for (idx, layer, raw_val) in plan.writes {
-            new_layers[layer.index()][idx] = raw_val;
-        }
+        if !plan.writes.is_empty() {
+            let mut new_layers = self.view.layers.clone();
+            for (idx, layer, raw_val) in plan.writes {
+                new_layers[layer.index()][idx] = raw_val;
+            }
 
-        // Replace block_indices while preserving field order and layer count.
-        if let Some((_, tag)) = new_structure.iter_mut().find(|(k, _)| k == "block_indices") {
-            let items = new_layers
-                .into_iter()
-                .map(|layer_vec| NbtValue::List {
-                    elem_type: 3,
-                    items: layer_vec.into_iter().map(NbtValue::Int).collect(),
-                })
-                .collect();
-            *tag = NbtValue::List {
-                elem_type: 9,
-                items,
-            };
+            // Replace block_indices while preserving field order and layer count.
+            if let Some((_, tag)) = new_structure.iter_mut().find(|(k, _)| k == "block_indices") {
+                let items = new_layers
+                    .into_iter()
+                    .map(|layer_vec| NbtValue::List {
+                        elem_type: 3,
+                        items: layer_vec.into_iter().map(NbtValue::Int).collect(),
+                    })
+                    .collect();
+                *tag = NbtValue::List {
+                    elem_type: 9,
+                    items,
+                };
+            }
         }
 
         // Append newly added palette records without reordering existing entries.
@@ -191,8 +272,191 @@ impl BedrockStructure {
             }
         }
 
+        if !entity_writes.is_empty() {
+            let palette_tag = new_structure
+                .iter_mut()
+                .find(|(k, _)| k == "palette")
+                .map(|(_, v)| v)
+                .ok_or_else(|| StructureError::InvalidStructure {
+                    path: String::from("structure.palette"),
+                    message: String::from("missing palette compound"),
+                })?;
+            let default_tag = palette_tag.field_mut("default").ok_or_else(|| {
+                StructureError::InvalidStructure {
+                    path: String::from("structure.palette.default"),
+                    message: String::from("missing default palette compound"),
+                }
+            })?;
+            let NbtValue::Compound(default_fields) = default_tag else {
+                return Err(StructureError::InvalidStructure {
+                    path: String::from("structure.palette.default"),
+                    message: String::from("expected compound"),
+                });
+            };
+            if !default_fields
+                .iter()
+                .any(|(k, _)| k == "block_position_data")
+            {
+                default_fields.push((
+                    String::from("block_position_data"),
+                    NbtValue::Compound(Vec::new()),
+                ));
+            }
+            let Some((_, NbtValue::Compound(pos_data))) = default_fields
+                .iter_mut()
+                .find(|(k, _)| k == "block_position_data")
+            else {
+                return Err(StructureError::InvalidStructure {
+                    path: String::from("structure.palette.default.block_position_data"),
+                    message: String::from("expected compound"),
+                });
+            };
+
+            for (idx, target) in &entity_writes {
+                let key = idx.to_string();
+                match target {
+                    EntityPatchTarget::SetBlockEntity(be_fields) => {
+                        if let Some((_, slot_val)) = pos_data.iter_mut().find(|(k, _)| k == &key) {
+                            let NbtValue::Compound(slot_fields) = slot_val else {
+                                return Err(StructureError::InvalidStructure {
+                                    path: format!("block_position_data.{key}"),
+                                    message: String::from("expected compound"),
+                                });
+                            };
+                            if let Some((_, existing)) = slot_fields
+                                .iter_mut()
+                                .find(|(k, _)| k == "block_entity_data")
+                            {
+                                *existing = NbtValue::Compound(be_fields.clone());
+                            } else {
+                                slot_fields.push((
+                                    String::from("block_entity_data"),
+                                    NbtValue::Compound(be_fields.clone()),
+                                ));
+                            }
+                        } else {
+                            pos_data.push((
+                                key,
+                                NbtValue::Compound(vec![(
+                                    String::from("block_entity_data"),
+                                    NbtValue::Compound(be_fields.clone()),
+                                )]),
+                            ));
+                        }
+                    }
+                    EntityPatchTarget::RemoveBlockEntity => {
+                        if let Some(pos) = pos_data.iter().position(|(k, _)| k == &key) {
+                            let NbtValue::Compound(slot_fields) = &mut pos_data[pos].1 else {
+                                return Err(StructureError::InvalidStructure {
+                                    path: format!("block_position_data.{key}"),
+                                    message: String::from("expected compound"),
+                                });
+                            };
+                            slot_fields.retain(|(k, _)| k != "block_entity_data");
+                            if slot_fields.is_empty() {
+                                pos_data.remove(pos);
+                            }
+                        }
+                    }
+                }
+            }
+            plan.audit.entity_changes = entity_writes.len();
+            plan.audit.changed += entity_writes.len();
+            let mut changed_set: BTreeSet<[i32; 3]> =
+                plan.audit.changed_coords.into_iter().collect();
+            for c in entity_coords {
+                changed_set.insert(c);
+            }
+            let mut changed_coords: Vec<[i32; 3]> = changed_set.into_iter().collect();
+            changed_coords.sort_by(|a, b| compare_coords(*a, *b));
+            let mut pages = BTreeSet::new();
+            for &c in &changed_coords {
+                pages.insert(split(c).0);
+            }
+            plan.audit.changed_coords = changed_coords;
+            plan.audit.touched_pages = pages.into_iter().collect();
+        }
+
         let encoded = self.encode_from_fields(&new_structure)?;
         Ok((encoded, plan.audit))
+    }
+
+    fn plan_entity_patches<C>(
+        &self,
+        entity_entries: &[EntityPatchEntry],
+        options: PatchOptions,
+        is_cancelled: &mut C,
+    ) -> Result<EntityPatchPlan, StructureError>
+    where
+        C: FnMut() -> bool,
+    {
+        if entity_entries.is_empty() {
+            return Ok(EntityPatchPlan {
+                writes: Vec::new(),
+                coords: Vec::new(),
+                unknown_meta_reason: None,
+            });
+        }
+        if entity_entries.len() > options.max_ops {
+            return Err(StructureError::PatchLimitExceeded {
+                limit: options.max_ops,
+                actual: entity_entries.len(),
+            });
+        }
+        let (_, unknown_meta_reason) = self.inspect_protection_metadata();
+        let existing_pos_data = self
+            .structure_field("palette")
+            .and_then(|p| p.field("default"))
+            .and_then(|d| d.field("block_position_data"));
+        let mut dedup: BTreeMap<usize, &EntityPatchEntry> = BTreeMap::new();
+        let mut writes = Vec::new();
+        let mut coords = Vec::new();
+        for (step, entry) in entity_entries.iter().enumerate() {
+            if is_cancelled() {
+                return Err(StructureError::Cancelled { processed: step });
+            }
+            let idx = self.world_to_index(entry.at)?;
+            if let Some(prev) = dedup.get(&idx) {
+                if prev.target != entry.target {
+                    return Err(StructureError::ConflictingPatch {
+                        at: entry.at,
+                        layer: "block_entity_data",
+                    });
+                }
+                continue;
+            }
+            dedup.insert(idx, entry);
+            let key = idx.to_string();
+            let current_be = existing_pos_data
+                .and_then(|pd| pd.field(&key))
+                .and_then(|slot| slot.field("block_entity_data"));
+            if options.policy.protect_block_entities && current_be.is_some() {
+                return Err(StructureError::ProtectedCell {
+                    at: Some(entry.at),
+                    reason: "block_entity",
+                    message: format!(
+                        "coordinate {:?} (index {idx}) has block_position_data",
+                        entry.at
+                    ),
+                });
+            }
+            let unchanged = match (&entry.target, current_be) {
+                (EntityPatchTarget::SetBlockEntity(fields), Some(NbtValue::Compound(old))) => {
+                    fields == old
+                }
+                (EntityPatchTarget::RemoveBlockEntity, None) => true,
+                _ => false,
+            };
+            if !unchanged {
+                writes.push((idx, entry.target.clone()));
+                coords.push(entry.at);
+            }
+        }
+        Ok(EntityPatchPlan {
+            writes,
+            coords,
+            unknown_meta_reason,
+        })
     }
 
     fn plan_patch<C>(
@@ -368,6 +632,7 @@ impl BedrockStructure {
                 added_palette_entries,
                 primary_changes,
                 secondary_changes,
+                entity_changes: 0,
                 changed_coords,
                 touched_pages,
                 warnings,

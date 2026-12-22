@@ -4,6 +4,7 @@ import type { SceneBlock } from './archivox/scene';
 import { encodeExtra, type ExtraFormat } from './archivox/extra';
 import {
   blockIndex,
+  exportBlockEntity,
   nbtCompound,
   nbtList,
   nbtListVector,
@@ -21,6 +22,7 @@ export async function patchExtra(
   blocks: SceneBlock[],
   changes: Map<number, SceneBlock>,
   raw: boolean,
+  entityChanges: Map<number, Uint8Array | null> = new Map(),
 ) {
   const root = doc.extraRoot;
   if (!root) throw new Error('缺少原始蓝图数据');
@@ -32,27 +34,43 @@ export async function patchExtra(
       const state = paletteState(tag);
       ids.set(state, ids.has(state) ? null : i);
     }
-    let applied = 0;
+    let appliedBlocks = 0;
+    let appliedEntities = 0;
     for (const item of nbtList(root.blocks, 'blocks')) {
       const entry = nbtCompound(item, 'block');
-      const key = blockIndex(nbtListVector(entry.pos, 'pos'), doc.size);
+      const pos = nbtListVector(entry.pos, 'pos');
+      const key = blockIndex(pos, doc.size);
       const edit = changes.get(key);
-      if (!edit) continue;
-      let id = ids.get(edit.state);
-      if (id === null) throw new Error('目标状态的 Java 调色板记录不唯一');
-      if (id === undefined) {
-        id = palette.length;
-        palette.push(paletteTag(edit.state));
-        ids.set(edit.state, id);
+      if (edit) {
+        let id = ids.get(edit.state);
+        if (id === null) throw new Error('目标状态的 Java 调色板记录不唯一');
+        if (id === undefined) {
+          id = palette.length;
+          palette.push(paletteTag(edit.state));
+          ids.set(edit.state, id);
+        }
+        entry.state = new Int32(id);
+        appliedBlocks++;
       }
-      entry.state = new Int32(id);
-      applied++;
+      if (entityChanges.has(key)) {
+        const nextEntity = entityChanges.get(key);
+        if (nextEntity === null || nextEntity === undefined) {
+          delete entry.nbt;
+        } else {
+          // Match java-structure.ts:210: saveWithId-style payload without x/y/z.
+          const { x: _x, y: _y, z: _z, ...nbt } = await exportBlockEntity(nextEntity, pos);
+          entry.nbt = nbt;
+        }
+        appliedEntities++;
+      }
     }
-    if (applied !== changes.size) throw new Error('不能写入模板缺省格');
+    if (appliedBlocks !== changes.size || appliedEntities !== entityChanges.size) {
+      throw new Error('不能写入模板缺省格');
+    }
     return writeJavaNbt(root, raw, 1_000_000);
   }
-  // Reuse Archivox for signed region coordinates and bit packing. Retain the source
-  // container, tile entities, timestamps, author, ordinary entities and extensions.
+  // Reuse Archivox for signed region coordinates, bit packing, and TileEntities.
+  // Retain the source container, timestamps, author, ordinary entities and extensions.
   const encoded = await encodeExtra(format, doc, blocks, {
     litematicaVersion: doc.containerVersion,
   });
@@ -67,6 +85,9 @@ export async function patchExtra(
       replacement = nbtCompound(next[name], name);
     region.BlockStatePalette = replacement.BlockStatePalette!;
     region.BlockStates = replacement.BlockStates!;
+    if (entityChanges.size > 0 && replacement.TileEntities !== undefined) {
+      region.TileEntities = replacement.TileEntities;
+    }
   }
   if (root.Metadata !== undefined) {
     const meta = nbtCompound(root.Metadata, 'Metadata');

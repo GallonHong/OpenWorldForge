@@ -775,3 +775,179 @@ test('bridge placement preserves water and skipped cells through OWE1 and both e
     }
   });
 });
+
+test('block entity migration preserves chest items and sign text and blocks unsafe payloads', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  const leInt = (n: number) => {
+    const b = Buffer.alloc(4);
+    b.writeInt32LE(n);
+    return b;
+  };
+  const leStr = (s: string) => {
+    const data = Buffer.from(s);
+    const len = Buffer.alloc(2);
+    len.writeUInt16LE(data.length);
+    return Buffer.concat([len, data]);
+  };
+  const tag = (kind: number, name: string, ...parts: Buffer[]) =>
+    Buffer.concat([Buffer.from([kind]), leStr(name), ...parts]);
+  const end = Buffer.from([0]);
+  const list = (kind: number, ...items: Buffer[]) =>
+    Buffer.concat([Buffer.from([kind]), leInt(items.length), ...items]);
+  const makeBedrock = (paletteItems: Buffer[], posData: Buffer[]) =>
+    tag(
+      10,
+      '',
+      tag(3, 'format_version', leInt(1)),
+      tag(9, 'size', list(3, leInt(paletteItems.length), leInt(1), leInt(1))),
+      tag(9, 'structure_world_origin', list(3, leInt(0), leInt(0), leInt(0))),
+      tag(
+        10,
+        'structure',
+        tag(
+          9,
+          'block_indices',
+          list(
+            9,
+            list(3, ...paletteItems.map((_, i) => leInt(i))),
+            list(3, ...paletteItems.map(() => leInt(-1))),
+          ),
+        ),
+        tag(
+          10,
+          'palette',
+          tag(
+            10,
+            'default',
+            tag(9, 'block_palette', list(10, ...paletteItems)),
+            ...(posData.length ? [tag(10, 'block_position_data', ...posData, end)] : []),
+            end,
+          ),
+          end,
+        ),
+        end,
+      ),
+      end,
+    );
+  const palEntry = (name: string, states: Buffer[] = []) =>
+    Buffer.concat([
+      tag(8, 'name', leStr(name)),
+      tag(10, 'states', ...states, end),
+      tag(3, 'version', leInt(18087969)),
+      end,
+    ]);
+  const assetBytes = makeBedrock(
+    [
+      palEntry('minecraft:chest', [tag(3, 'facing_direction', leInt(2))]),
+      palEntry('minecraft:standing_sign', [tag(3, 'ground_sign_direction', leInt(0))]),
+    ],
+    [
+      tag(
+        10,
+        '0',
+        tag(
+          10,
+          'block_entity_data',
+          tag(8, 'id', leStr('Chest')),
+          tag(3, 'x', leInt(0)),
+          tag(3, 'y', leInt(0)),
+          tag(3, 'z', leInt(0)),
+          tag(8, 'CustomName', leStr('桌面箱')),
+          tag(
+            9,
+            'Items',
+            list(
+              10,
+              Buffer.concat([
+                tag(1, 'Slot', Buffer.from([1])),
+                tag(8, 'Name', leStr('minecraft:diamond')),
+                tag(1, 'Count', Buffer.from([6])),
+                tag(2, 'Damage', Buffer.from([0, 0])),
+                end,
+              ]),
+            ),
+          ),
+          end,
+        ),
+        end,
+      ),
+      tag(
+        10,
+        '1',
+        tag(
+          10,
+          'block_entity_data',
+          tag(8, 'id', leStr('Sign')),
+          tag(3, 'x', leInt(1)),
+          tag(3, 'y', leInt(0)),
+          tag(3, 'z', leInt(0)),
+          tag(10, 'FrontText', tag(8, 'Text', leStr('桌面告示\n"引号" 🧱')), end),
+          end,
+        ),
+        end,
+      ),
+    ],
+  );
+  const cmdBytes = makeBedrock(
+    [palEntry('minecraft:command_block')],
+    [
+      tag(
+        10,
+        '0',
+        tag(
+          10,
+          'block_entity_data',
+          tag(8, 'id', leStr('CommandBlock')),
+          tag(8, 'Command', leStr('say unsafe')),
+          end,
+        ),
+        end,
+      ),
+    ],
+  );
+  const targetBytes = makeBedrock([palEntry('minecraft:air'), palEntry('minecraft:air')], []);
+  const input = (name: string, buffer: Buffer) => ({
+    name,
+    buffer,
+    mimeType: 'application/octet-stream',
+  });
+  await withDesktop(info.outputPath('entities'), async (page) => {
+    const btn = (name: string) => page.getByRole('button', { name, exact: true });
+    const world = page.getByLabel('选择世界文件');
+    const asset = page.getByLabel('选择蓝图素材文件');
+    const panel = page.getByLabel('素材导入与放置');
+    const saved = async (label: string) => {
+      await btn(label).click();
+      const file = await page.locator('.saved-path').innerText();
+      await btn('关闭').click();
+      return { file, data: await readFile(file) };
+    };
+    await world.setInputFiles(input('target.mcstructure', targetBytes));
+    await expect(btn('导出结构')).toBeEnabled();
+    await asset.setInputFiles(input('ent.mcstructure', assetBytes));
+    await btn('预览放置').click();
+    await expect(panel.getByLabel('方块实体迁移详情')).toContainText('实体可迁移 2');
+    await btn('应用修改').click();
+    await btn('移除素材 ent.mcstructure').click();
+    await btn('撤销').click();
+    await btn('重做').click();
+    const project = await saved('另存工程');
+    await btn('返回小屋').click();
+    await world.setInputFiles(project.file);
+    await expect(page.getByText('工作副本 · r3')).toBeVisible();
+    const exported = await saved('导出结构');
+    expect(exported.data.includes(Buffer.from('桌面箱'))).toBe(true);
+    expect(exported.data.includes(Buffer.from('桌面告示'))).toBe(true);
+
+    // CommandBlock is hard-blocked even when allow_partial is checked.
+    await asset.setInputFiles(input('cmd.mcstructure', cmdBytes));
+    await panel.getByLabel(/仅放置可靠部分/).check();
+    await btn('预览放置').click();
+    await expect(page.getByRole('alert')).toContainText('安全拒绝');
+    await btn('关闭').click();
+    for (const { file, data } of [exported, project]) {
+      if ((await readFile(file)).equals(data)) await unlink(file);
+    }
+  });
+});

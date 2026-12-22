@@ -7,14 +7,24 @@ use super::*;
 struct Header {
     #[serde(default)]
     format: Option<String>,
+    #[serde(default)]
+    data_version: i32,
     size: [usize; 3],
     offset: [i32; 3],
     palette: Vec<Brush>,
     entities: Vec<usize>,
+    #[serde(default)]
+    entity_data: BTreeMap<String, String>,
 }
-pub(super) fn unpack(input: Vec<u8>) -> Result<(Option<Volume>, Vec<u8>)> {
+pub(super) type Unpacked = (
+    Option<Volume>,
+    Vec<u8>,
+    i32,
+    BTreeMap<[i32; 3], entity::EntityPayload>,
+);
+pub(super) fn unpack(input: Vec<u8>) -> Result<Unpacked> {
     if !input.starts_with(b"OWS1") {
-        return Ok((None, input));
+        return Ok((None, input, 0, BTreeMap::new()));
     }
     let len = u32::from_le_bytes(input.get(4..8).ok_or("蓝图头损坏")?.try_into().unwrap()) as usize;
     if len > 4 * 1024 * 1024 {
@@ -23,10 +33,12 @@ pub(super) fn unpack(input: Vec<u8>) -> Result<(Option<Volume>, Vec<u8>)> {
     let (meta, rest) = input[8..].split_at_checked(len).ok_or("蓝图元数据不完整")?;
     let Header {
         format,
+        data_version,
         size,
         offset,
         palette,
         entities,
+        entity_data,
     } = serde_json::from_slice(meta).map_err(|_| "无法解析蓝图调色板")?;
     if size.iter().any(|n| !(1..=512).contains(n)) || size.iter().product::<usize>() > 1_000_000 {
         return Err("蓝图每轴最多 512 格，总体积最多 1,000,000 格");
@@ -97,13 +109,46 @@ pub(super) fn unpack(input: Vec<u8>) -> Result<(Option<Volume>, Vec<u8>)> {
             return Err("蓝图方块实体位置无效");
         }
     }
-    Ok((Some(world), original.to_vec()))
+    let mut decoded_entities = BTreeMap::new();
+    let mut total_entity_bytes = 0usize;
+    for (key, b64) in entity_data {
+        let i: usize = key.parse().map_err(|_| "蓝图实体索引无效")?;
+        let coord = at(i);
+        if i >= volume || !world.entity_cells.contains(&coord) {
+            return Err("蓝图实体数据指向非实体格");
+        }
+        let raw = entity::b64_decode(&b64)?;
+        if raw.len() > entity::MAX_ENTITY_BYTES {
+            return Err("单个蓝图方块实体超过 64 KiB 限制");
+        }
+        total_entity_bytes = total_entity_bytes.saturating_add(raw.len());
+        if total_entity_bytes > entity::MAX_TOTAL_ENTITY_BYTES {
+            return Err("蓝图方块实体总大小超过 8 MiB 限制");
+        }
+        let payload = entity::EntityPayload::Java(raw);
+        payload.decode_java()?;
+        decoded_entities.insert(coord, payload);
+    }
+    Ok((
+        Some(world),
+        original.to_vec(),
+        data_version,
+        decoded_entities,
+    ))
+}
+
+#[derive(Serialize)]
+pub struct SchematicEntityWrite {
+    pub at: [i32; 3],
+    pub nbt_b64: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct SchematicDelta {
     palette: Vec<Brush>,
     writes: Vec<[i32; 4]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    entity_writes: Vec<SchematicEntityWrite>,
 }
 impl Editor {
     pub fn check_schematic(&self, token: u64) -> Result<&'static str> {
@@ -120,16 +165,42 @@ impl Editor {
         let mut palette = Vec::new();
         let mut ids = BTreeMap::new();
         let mut writes = Vec::new();
+        let mut entity_writes = Vec::new();
         for at in self.net_changes(MAX_CELLS)? {
-            let id =
-                tools::known(&self.current, at).ok_or("蓝图变化涉及受保护的方块实体或未知区域")?;
-            let index = ids.entry(id).or_insert_with(|| {
-                palette.push(tools::brush(&self.current.states[id as usize]));
-                palette.len() as i32 - 1
-            });
-            writes.push([at[0], at[1], at[2], *index]);
+            let block_diff = self.current.grid.get(at) != self.base.grid.get(at);
+            let entity_diff = self.live_entities.get(&at) != self.base_entities.get(&at);
+            if entity_diff {
+                let nbt_b64 = match self.live_entities.get(&at) {
+                    Some(entity::EntityPayload::Java(raw)) => Some(entity::b64_encode(raw)),
+                    Some(entity::EntityPayload::Bedrock(_)) => {
+                        return Err("蓝图实体格式与目标 Java 蓝图不一致");
+                    }
+                    None => None,
+                };
+                entity_writes.push(SchematicEntityWrite { at, nbt_b64 });
+            }
+            if block_diff {
+                let id = self
+                    .current
+                    .grid
+                    .get(at)
+                    .copied()
+                    .ok_or("蓝图变化涉及受保护的方块实体或未知区域")?;
+                let index = ids.entry(id).or_insert_with(|| {
+                    palette.push(tools::brush(&self.current.states[id as usize]));
+                    palette.len() as i32 - 1
+                });
+                writes.push([at[0], at[1], at[2], *index]);
+            } else if !entity_diff {
+                let _ = tools::known(&self.current, at)
+                    .ok_or("蓝图变化涉及受保护的方块实体或未知区域")?;
+            }
         }
-        Ok(SchematicDelta { palette, writes })
+        Ok(SchematicDelta {
+            palette,
+            writes,
+            entity_writes,
+        })
     }
 }
 #[cfg(test)]

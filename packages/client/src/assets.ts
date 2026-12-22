@@ -28,15 +28,41 @@ export type PlacementIssue = {
   target_world: XYZ;
 };
 
+export type ItemSummary = {
+  slot: number;
+  id: string;
+  count: number;
+  name?: string;
+};
+
+export type EntitySummary = {
+  id: string;
+  kind: string;
+  custom_name?: string;
+  sign_lines?: string[];
+  back_sign_lines?: string[];
+  items?: ItemSummary[];
+};
+
+export type EntityPlacementPreview = {
+  source_local: XYZ;
+  target_world: XYZ;
+  summary: EntitySummary;
+};
+
 export type PlacementStats = {
   added: number;
   replaced: number;
   cleared: number;
   skipped: number;
   conflicts: number;
+  entity_migrated?: number;
+  entity_protected?: number;
+  entity_unsupported?: number;
   first_conflict?: XYZ;
   conflict_reason?: string;
   issues?: PlacementIssue[];
+  entity_previews?: EntityPlacementPreview[];
 };
 
 export type AssetPayload = {

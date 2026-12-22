@@ -2,8 +2,10 @@
 mod asset;
 pub use asset::{AssetMeta, PlacementStats};
 mod bridge;
+mod entity;
+pub use entity::{EntitySummary, ItemSummary};
 mod schematic;
-pub use schematic::SchematicDelta;
+pub use schematic::{SchematicDelta, SchematicEntityWrite};
 mod structure;
 #[cfg(test)]
 mod tool_tests;
@@ -34,6 +36,7 @@ struct Effect {
     cells: Vec<[i32; 3]>,
     bedrock_records: Vec<([i32; 3], owf_formats::structure::BedrockPaletteEntry)>,
     secondary_water: Vec<([i32; 3], bool)>,
+    entity_writes: Vec<([i32; 3], Option<entity::EntityPayload>)>,
 }
 fn affected(cells: impl Iterator<Item = [i32; 3]>, mut pages: PageSet) -> PageSet {
     for at in cells {
@@ -180,6 +183,7 @@ impl Stroke {
             cells: batch.intents.iter().map(|i| i.at).collect(),
             bedrock_records: Vec::new(),
             secondary_water: Vec::new(),
+            entity_writes: Vec::new(),
         };
         for intent in batch.intents {
             let at = intent.at;
@@ -263,8 +267,11 @@ pub enum Action {
 }
 pub struct Editor {
     source: Vec<u8>,
+    data_version: i32,
     base: Volume,
     current: Volume,
+    base_entities: BTreeMap<[i32; 3], entity::EntityPayload>,
+    live_entities: BTreeMap<[i32; 3], entity::EntityPayload>,
     effects: Vec<Effect>,
     cache: Vec<voxels::Page>,
     preview_effect: Effect,
@@ -281,7 +288,7 @@ pub struct Editor {
 }
 impl Editor {
     pub fn open(input: Vec<u8>, low: i32, high: i32) -> Result<(Self, Preview)> {
-        let (blueprint, input) = schematic::unpack(input)?;
+        let (blueprint, input, data_version, java_entities) = schematic::unpack(input)?;
         let (source, history) = if input.starts_with(MAGIC) {
             let header = input.get(4..8).ok_or("工程头不完整")?;
             let size = u32::from_le_bytes(header.try_into().unwrap()) as usize;
@@ -315,13 +322,37 @@ impl Editor {
         } else {
             owf_formats::decode(&source)?
         };
+        let base_entities = if base.source == "bedrock" {
+            structure::extract_bedrock_entities(&source)
+        } else {
+            java_entities
+        };
+        let mut base = base;
+        for &at in base_entities.keys() {
+            base.entity_cells.insert(at);
+        }
+        let mut live_entities = base_entities.clone();
         let mut current = base.clone();
         let mut effects = Vec::new();
         for stroke in &history.steps[..history.cursor] {
-            effects.push(stroke.apply(&mut current)?);
+            let eff = stroke.apply(&mut current)?;
+            for (at, payload) in &eff.entity_writes {
+                match payload {
+                    Some(p) => {
+                        live_entities.insert(*at, p.clone());
+                    }
+                    None => {
+                        live_entities.remove(at);
+                    }
+                }
+            }
+            effects.push(eff);
         }
         let mut editor = Self {
             current,
+            base_entities,
+            live_entities,
+            data_version,
             effects,
             cache: Vec::new(),
             preview_effect: Effect::default(),
@@ -411,7 +442,22 @@ impl Editor {
                                 first.property.as_deref().unwrap_or("未知属性")
                             ));
                         }
-                        pending = Some(Step::Patch(Patch::from_batch(plan.batch)));
+                        let patch = if plan.entity_writes.is_empty() {
+                            Patch::from_batch(plan.batch)
+                        } else {
+                            let primary = plan
+                                .batch
+                                .intents
+                                .into_iter()
+                                .map(|i| (i.at, i.state, None))
+                                .collect();
+                            Patch::from_bridge_with_entities(
+                                primary,
+                                Vec::new(),
+                                plan.entity_writes,
+                            )?
+                        };
+                        pending = Some(Step::Patch(patch));
                     }
                 };
             }
@@ -528,6 +574,27 @@ impl Editor {
                 self.effects.truncate(self.history.cursor);
                 self.effects.push(effect);
             }
+            if next.cursor != self.history.cursor {
+                let mut rebuilt = self.base_entities.clone();
+                for eff in &self.effects[..next.cursor] {
+                    for (at, payload) in &eff.entity_writes {
+                        match payload {
+                            Some(p) => {
+                                rebuilt.insert(*at, p.clone());
+                            }
+                            None => {
+                                rebuilt.remove(at);
+                            }
+                        }
+                    }
+                }
+                let total_bytes: usize =
+                    rebuilt.values().map(entity::EntityPayload::byte_len).sum();
+                if total_bytes > entity::MAX_TOTAL_ENTITY_BYTES {
+                    return Err("方块实体累计数据超过 8 MiB 预算");
+                }
+                self.live_entities = rebuilt;
+            }
             self.current = world;
         }
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -561,7 +628,9 @@ impl Editor {
         let mut changed = BTreeSet::new();
         for effect in &self.effects[..self.history.cursor] {
             for &at in &effect.cells {
-                if self.current.grid.get(at) != self.base.grid.get(at) {
+                let block_diff = self.current.grid.get(at) != self.base.grid.get(at);
+                let entity_diff = self.live_entities.get(&at) != self.base_entities.get(&at);
+                if block_diff || entity_diff {
                     changed.insert(at);
                     if changed.len() > limit {
                         return Err("单次结构导出最多包含 65,536 格净修改，请先另存工程");

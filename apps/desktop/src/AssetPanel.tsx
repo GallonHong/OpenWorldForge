@@ -19,6 +19,7 @@ import {
 } from '@owf/client';
 import type { BlockHit } from '@owf/viewport';
 import { ToolButton } from '@owf/ui';
+import { EntityDetails } from './EntityDetails';
 
 function formatBytes(bytes: number) {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
@@ -341,18 +342,21 @@ export function AssetPanel({
           </div>
 
           {placement && (
-            <div className="placement-stats" role="status">
-              <span>新增 {placement.added}</span>
-              <span>替换 {placement.replaced}</span>
-              <span>挖空 {placement.cleared}</span>
-              <span>跳过 {placement.skipped}</span>
-              {placement.conflicts > 0 && (
-                <span className="conflict">
-                  冲突 {placement.conflicts}
-                  {placement.first_conflict ? ` @(${placement.first_conflict.join(',')})` : ''}
-                </span>
-              )}
-            </div>
+            <>
+              <div className="placement-stats" role="status">
+                <span>新增 {placement.added}</span>
+                <span>替换 {placement.replaced}</span>
+                <span>挖空 {placement.cleared}</span>
+                <span>跳过 {placement.skipped}</span>
+                {placement.conflicts > 0 && (
+                  <span className="conflict">
+                    冲突 {placement.conflicts}
+                    {placement.first_conflict ? ` @(${placement.first_conflict.join(',')})` : ''}
+                  </span>
+                )}
+              </div>
+              <EntityDetails placement={placement} />
+            </>
           )}
           {placement?.issues && placement.issues.length > 0 && (
             <details className="asset-issues">

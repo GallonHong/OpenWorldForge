@@ -249,6 +249,26 @@
   font-size: 11px;
   color: var(--ui-focus);
 }
+.entity-details {
+  display: grid;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ui-text);
+}
+.entity-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-family: var(--ui-mono);
+}
+.entity-warn {
+  color: #ffc77e;
+}
+.entity-text {
+  color: var(--ui-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .placement-stats .conflict {
   color: #ffa8a0;
 }
