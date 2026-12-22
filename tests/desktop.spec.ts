@@ -687,3 +687,91 @@ for (const format of ['nbt', 'litematic'] as const) {
     });
   });
 }
+
+test('bridge placement preserves water and skipped cells through OWE1 and both exports', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  const slab = 'minecraft:oak_slab[type=top,waterlogged=true]';
+  const log = 'minecraft:oak_log[axis=z]';
+  const blueprint = async (states: string[]) =>
+    Buffer.from(
+      await encodeSchematic(
+        { ...createSchematic({ width: 3, height: 1, length: 1 }, 3465), offset: [-12, 5, 7] },
+        states.map((state, x) => ({ x, y: 0, z: 0, state })),
+      ),
+    );
+  const input = (name: string, buffer: Buffer) => ({
+    name,
+    buffer,
+    mimeType: 'application/octet-stream',
+  });
+  await withDesktop(info.outputPath('bridge'), async (page) => {
+    const btn = (name: string) => page.getByRole('button', { name, exact: true });
+    const world = page.getByLabel('选择世界文件');
+    const asset = page.getByLabel('选择蓝图素材文件');
+    const panel = page.getByLabel('素材导入与放置');
+    const saved = async (label: string) => {
+      await btn(label).click();
+      const file = await page.locator('.saved-path').innerText();
+      expect(file).toMatch(
+        /OpenWorldForge[\\/](Projects|Exports)[\\/](world|structure|blueprint)-\d+\.(owfedit|mcstructure|schem)$/,
+      );
+      await btn('关闭').click();
+      return { file, data: await readFile(file) };
+    };
+    await world.setInputFiles(input('glass.mcstructure', structureFixture(18087969, 'glass')));
+    await expect(btn('导出结构')).toBeEnabled();
+    await asset.setInputFiles(
+      input('mixed.schem', await blueprint([slab, log, 'example:unknown'])),
+    );
+    await expect(panel).toContainText('Java → 基岩');
+    await panel.getByLabel('仅填空位').uncheck();
+    await btn('预览放置').click();
+    await expect(page.getByRole('alert')).toContainText('严格模式拒绝');
+    await btn('关闭').click();
+    await expect(btn('应用修改')).toHaveCount(0);
+    await panel.getByLabel(/仅放置可靠部分/).check();
+    await btn('预览放置').click();
+    await expect(panel.locator('.placement-stats')).toContainText('替换 2');
+    await expect(panel.locator('.placement-stats')).toContainText('跳过 1');
+    await btn('应用修改').click();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    await btn('移除素材 mixed.schem').click();
+    await expect(panel).toContainText('0 / 16');
+    await btn('撤销').click();
+    await expect(page.getByText('未保存 · r2')).toBeVisible();
+    await btn('重做').click();
+    await expect(page.getByText('未保存 · r3')).toBeVisible();
+    const project = await saved('另存工程');
+    await btn('返回小屋').click();
+    await world.setInputFiles(project.file);
+    await expect(page.getByText('工作副本 · r3')).toBeVisible();
+    const structure = await saved('导出结构');
+    await btn('返回小屋').click();
+    await world.setInputFiles(
+      input('target.schem', await blueprint(Array(3).fill('minecraft:stone'))),
+    );
+    await expect(btn('导出蓝图')).toBeEnabled();
+    await asset.setInputFiles(structure.file);
+    await expect(panel).toContainText('基岩 → Java');
+    await panel.getByLabel('仅填空位').uncheck();
+    await expect(panel.getByLabel(/仅放置可靠部分/)).not.toBeChecked();
+    await btn('预览放置').click();
+    await expect(panel.locator('.placement-stats')).toContainText('替换 3');
+    await btn('应用修改').click();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    const output = await saved('导出蓝图');
+    const result = await decodeSchematic(new Uint8Array(output.data));
+    expect(result.offset).toEqual([-12, 5, 7]);
+    expect(result.blocks.map((b) => b.state)).toEqual([slab, log, 'minecraft:glass']);
+    // Exporting a blueprint leaves the test workspace dirty.
+    page.once('dialog', async (dialog) => {
+      await dialog.accept();
+    });
+    await btn('返回小屋').click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    for (const { file, data } of [output, structure, project]) {
+      if ((await readFile(file)).equals(data)) await unlink(file);
+    }
+  });
+});
