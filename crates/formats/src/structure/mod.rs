@@ -4,9 +4,11 @@
 //! independent `Vec<u8>` outputs without filesystem access. Does **not** guess
 //! Java-to-Bedrock block ID mappings.
 
+pub mod codec;
 pub mod error;
 pub mod nbt;
 
+pub use codec::BedrockStructure;
 pub use error::{StructureError, StructureLimits, StructureWarning, StructureWrapper};
 pub use nbt::{NbtRoot, NbtValue, read_le_root, write_le_root};
 
