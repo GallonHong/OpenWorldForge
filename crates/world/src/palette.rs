@@ -159,6 +159,8 @@ impl<T: Eq + Hash + Clone> Palette<T> {
 #[derive(Debug, Clone)]
 pub struct PalettedPage<T> {
     palette: Palette<T>,
+    ref_counts: Vec<u16>,
+    active_states: usize,
     slots: Box<[Option<u16>]>,
     occupied: usize,
 }
@@ -191,12 +193,14 @@ impl<T> PalettedPage<T> {
         slots.resize_with(PAGE_VOLUME, || None);
         Self {
             palette: Palette::new(),
+            ref_counts: Vec::new(),
+            active_states: 0,
             slots: slots.into_boxed_slice(),
             occupied: 0,
         }
     }
 
-    /// Returns the number of occupied slots in this page.
+    /// Returns the number of occupied (known) slots in this page.
     pub fn len(&self) -> usize {
         self.occupied
     }
@@ -206,7 +210,21 @@ impl<T> PalettedPage<T> {
         self.occupied == 0
     }
 
+    /// Returns the number of distinct states currently referenced by at least
+    /// one slot in this page.
+    ///
+    /// Unlike [`palette().len()`](Palette::len), this excludes retired entries
+    /// that have not yet been reclaimed by [`compact`](Self::compact).
+    pub fn active_state_count(&self) -> usize {
+        self.active_states
+    }
+
     /// Returns a shared reference to the page-local palette.
+    ///
+    /// Note that unreferenced entries may remain in the palette until
+    /// [`compact`](Self::compact) is called (or triggered automatically at
+    /// capacity). Use [`active_state_count`](Self::active_state_count) to query
+    /// how many states are currently referenced by slots.
     pub fn palette(&self) -> &Palette<T> {
         &self.palette
     }
@@ -214,8 +232,27 @@ impl<T> PalettedPage<T> {
     /// Returns a shared reference to the value at local `index`, or `None` if
     /// unset or out of range.
     pub fn get(&self, index: u16) -> Option<&T> {
-        let id = (*self.slots.get(usize::from(index))?)?;
-        self.palette.get(id)
+        self.try_get(index).ok().flatten()
+    }
+
+    /// Checked variant of [`get`](Self::get) that distinguishes out-of-range
+    /// indices (`Err`) from valid unknown slots (`Ok(None)`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use owf_world::palette::{PageIndexError, PalettedPage};
+    ///
+    /// let page: PalettedPage<u32> = PalettedPage::new();
+    /// assert_eq!(page.try_get(0), Ok(None));
+    /// assert_eq!(page.try_get(4096), Err(PageIndexError { index: 4096 }));
+    /// ```
+    pub fn try_get(&self, index: u16) -> Result<Option<&T>, PageIndexError> {
+        let slot = self
+            .slots
+            .get(usize::from(index))
+            .ok_or(PageIndexError { index })?;
+        Ok(slot.and_then(|id| self.palette.get(id)))
     }
 }
 
@@ -223,32 +260,49 @@ impl<T: Eq + Hash + Clone> PalettedPage<T> {
     /// Inserts or replaces the value at local `index`, returning the previous
     /// value if occupied.
     ///
-    /// Returns [`PageIndexError`] if `index >= PAGE_VOLUME`. When the palette
-    /// reaches `PAGE_VOLUME` entries and a new distinct value is inserted,
-    /// [`compact`](Self::compact) runs automatically to reclaim unreferenced
-    /// entries before interning.
+    /// Returns [`PageIndexError`] if `index >= PAGE_VOLUME`. Writing an equal
+    /// value to an already occupied slot leaves reference counts and active
+    /// state counts unchanged. When the palette reaches `PAGE_VOLUME` entries
+    /// and a brand-new value is inserted, [`compact`](Self::compact) runs
+    /// automatically to reclaim unreferenced entries before interning.
     pub fn insert(&mut self, index: u16, value: T) -> Result<Option<T>, PageIndexError> {
         let idx = usize::from(index);
         if idx >= PAGE_VOLUME {
             return Err(PageIndexError { index });
         }
 
+        // Fast path: writing the exact same state leaves counts and palette untouched.
+        if let Some(old_id) = self.slots[idx]
+            && let Some(existing) = self.palette.get(old_id)
+            && *existing == value
+        {
+            return Ok(Some(existing.clone()));
+        }
+
         let previous = if let Some(old_id) = self.slots[idx].take() {
             self.occupied -= 1;
+            self.decrement_ref(old_id);
             self.palette.get(old_id).cloned()
         } else {
             None
         };
 
         let id = match self.palette.id_of(&value) {
-            Some(existing) => existing,
+            Some(existing) => {
+                self.increment_ref(existing);
+                existing
+            }
             None => {
                 if self.palette.len() >= PAGE_VOLUME {
                     self.compact();
                 }
-                self.palette
+                let new_id = self
+                    .palette
                     .intern(value)
-                    .expect("compacted page has fewer than PAGE_VOLUME entries")
+                    .expect("compacted page has fewer than PAGE_VOLUME entries");
+                self.ref_counts.push(1);
+                self.active_states += 1;
+                new_id
             }
         };
 
@@ -264,19 +318,45 @@ impl<T: Eq + Hash + Clone> PalettedPage<T> {
     /// is called (or triggered automatically by [`insert`](Self::insert) at
     /// capacity).
     pub fn remove(&mut self, index: u16) -> Option<T> {
-        let slot = self.slots.get_mut(usize::from(index))?;
-        let id = slot.take()?;
-        self.occupied -= 1;
-        self.palette.get(id).cloned()
+        self.try_remove(index).ok().flatten()
     }
 
-    /// Rebuilds the local palette with only currently referenced entries and
-    /// remaps all occupied slots. Returns the number of reclaimed palette
-    /// entries.
+    /// Checked variant of [`remove`](Self::remove) that distinguishes
+    /// out-of-range indices (`Err`) from valid unknown slots (`Ok(None)`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use owf_world::palette::{PageIndexError, PalettedPage};
+    ///
+    /// let mut page = PalettedPage::new();
+    /// assert_eq!(page.try_remove(0), Ok(None));
+    /// assert_eq!(page.try_remove(4096), Err(PageIndexError { index: 4096 }));
+    /// page.insert(0, 42u32).unwrap();
+    /// assert_eq!(page.try_remove(0), Ok(Some(42)));
+    /// assert_eq!(page.active_state_count(), 0);
+    /// ```
+    pub fn try_remove(&mut self, index: u16) -> Result<Option<T>, PageIndexError> {
+        let slot = self
+            .slots
+            .get_mut(usize::from(index))
+            .ok_or(PageIndexError { index })?;
+        let Some(id) = slot.take() else {
+            return Ok(None);
+        };
+        self.occupied -= 1;
+        self.decrement_ref(id);
+        Ok(self.palette.get(id).cloned())
+    }
+
+    /// Rebuilds the local palette in ascending slot-index first-seen order with
+    /// only currently referenced entries, remaps all occupied slots, and clears
+    /// retired entries. Returns the number of reclaimed palette entries.
     pub fn compact(&mut self) -> usize {
         let old_len = self.palette.len();
         let old_palette = std::mem::take(&mut self.palette);
         let mut new_palette = Palette::new();
+        let mut new_ref_counts = Vec::new();
 
         for slot in &mut self.slots {
             if let Some(old_id) = *slot {
@@ -287,13 +367,38 @@ impl<T: Eq + Hash + Clone> PalettedPage<T> {
                 let new_id = new_palette
                     .intern(value)
                     .expect("compacted page fits in u16 palette");
+                let new_idx = usize::from(new_id);
+                if new_idx == new_ref_counts.len() {
+                    new_ref_counts.push(1);
+                } else {
+                    new_ref_counts[new_idx] += 1;
+                }
                 *slot = Some(new_id);
             }
         }
 
         let reclaimed = old_len - new_palette.len();
         self.palette = new_palette;
+        self.ref_counts = new_ref_counts;
+        self.active_states = self.palette.len();
         reclaimed
+    }
+
+    fn increment_ref(&mut self, id: u16) {
+        let count = &mut self.ref_counts[usize::from(id)];
+        if *count == 0 {
+            self.active_states += 1;
+        }
+        *count += 1;
+    }
+
+    fn decrement_ref(&mut self, id: u16) {
+        let count = &mut self.ref_counts[usize::from(id)];
+        debug_assert!(*count > 0, "palette entry refcount underflow");
+        *count -= 1;
+        if *count == 0 {
+            self.active_states -= 1;
+        }
     }
 }
 
@@ -357,6 +462,49 @@ mod tests {
         assert_eq!(page.insert(0, 99_999u32).unwrap(), Some(0));
         assert_eq!(page.get(0), Some(&99_999));
         assert_eq!(page.palette().len(), PAGE_VOLUME);
+        assert_eq!(page.active_state_count(), PAGE_VOLUME);
         assert_eq!(page.len(), PAGE_VOLUME);
+    }
+
+    #[test]
+    fn refcounts_track_active_states_and_reactivate_retired_entries() {
+        let mut page = PalettedPage::new();
+        assert_eq!(page.active_state_count(), 0);
+        assert_eq!(page.palette().len(), 0);
+
+        page.insert(0, 1u32).unwrap();
+        page.insert(1, 1u32).unwrap();
+        page.insert(2, 2u32).unwrap();
+        assert_eq!(page.active_state_count(), 2);
+        assert_eq!(page.palette().len(), 2);
+
+        // Same-value overwrite keeps counts unchanged.
+        assert_eq!(page.insert(0, 1u32), Ok(Some(1)));
+        assert_eq!(page.active_state_count(), 2);
+        assert_eq!(page.len(), 3);
+
+        // Removing the sole reference to `2` retires it without shrinking palette len.
+        assert_eq!(page.try_remove(2), Ok(Some(2)));
+        assert_eq!(page.active_state_count(), 1);
+        assert_eq!(page.palette().len(), 2);
+
+        // Reinserting retired `2` reuses its existing palette entry and reactivates it.
+        assert_eq!(page.insert(3, 2u32), Ok(None));
+        assert_eq!(page.active_state_count(), 2);
+        assert_eq!(page.palette().len(), 2);
+    }
+
+    #[test]
+    fn try_get_and_try_remove_distinguish_bounds_error_from_unknown() {
+        let mut page: PalettedPage<u32> = PalettedPage::new();
+        assert_eq!(page.try_get(0), Ok(None));
+        assert_eq!(page.try_get(4095), Ok(None));
+        assert!(page.try_get(4096).is_err());
+        assert!(page.try_get(u16::MAX).is_err());
+
+        assert_eq!(page.try_remove(0), Ok(None));
+        assert!(page.try_remove(4096).is_err());
+        assert!(page.try_remove(u16::MAX).is_err());
+        assert_eq!(page.palette().len(), 0);
     }
 }

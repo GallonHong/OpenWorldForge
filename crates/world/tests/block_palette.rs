@@ -340,5 +340,28 @@ fn paletted_page_replace_remove_compact_and_capacity_with_block_states() {
     assert_eq!(old.property("index"), Some(&PropertyValue::Int(255)));
     assert_eq!(page.get(255), Some(&replacement));
     assert_eq!(page.palette().len(), PAGE_VOLUME);
+    assert_eq!(page.active_state_count(), PAGE_VOLUME);
     assert_eq!(page.compact(), 0);
+}
+
+#[test]
+fn paletted_page_overwrites_single_slot_over_65536_times() {
+    let mut page = PalettedPage::new();
+    for i in 0..70_000u32 {
+        let state = BlockState::new("owf:cycle")
+            .unwrap()
+            .with_property("n", i as i32)
+            .unwrap();
+        let _ = page.insert(17, state).unwrap();
+    }
+    assert_eq!(page.len(), 1);
+    assert_eq!(page.active_state_count(), 1);
+    assert!(page.palette().len() <= PAGE_VOLUME);
+    assert_eq!(
+        page.try_get(17).unwrap().and_then(|s| s.property("n")),
+        Some(&PropertyValue::Int(69_999))
+    );
+    let before_compact = page.palette().len();
+    assert_eq!(page.compact(), before_compact - 1);
+    assert_eq!(page.palette().len(), 1);
 }
