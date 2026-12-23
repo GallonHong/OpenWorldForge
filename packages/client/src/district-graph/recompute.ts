@@ -1,4 +1,5 @@
 import type {
+  ApprovedBridgeTransition,
   BacktrackRecord,
   Bounds3,
   DistrictConflict,
@@ -230,34 +231,130 @@ export function validateDistrictInput(input: Partial<DistrictGraphInput>): Distr
 }
 
 /**
- * Matches Rust Transition::fit/at semantics on the 13->11->13 shared bridge sample:
- * carriageway tapers 9 -> 7 over an 8-block approach as [7, 7, 7, 9, 9, 9, 9, 9].
+ * Fixed contract fixtures for approved approach slices (matching Rust Transition::fit/at review).
+ * District graph consumes these slices instead of re-implementing road transition math.
  */
+export const APPROVED_BRIDGE_TRANSITIONS: Readonly<Record<string, ApprovedBridgeTransition>> =
+  Object.freeze({
+    '9->7': {
+      ok: true,
+      outerCarriageway: 9,
+      innerCarriageway: 7,
+      requiredApproach: 8,
+      widthsFromOpening: [7, 7, 7, 9, 9, 9, 9, 9],
+      source: 'contract:p1-18-rust-verified',
+    },
+    '11->7': {
+      ok: true,
+      outerCarriageway: 11,
+      innerCarriageway: 7,
+      requiredApproach: 8,
+      widthsFromOpening: [7, 9, 9, 9, 9, 11, 11, 11],
+      source: 'contract:p1-18-rust-verified',
+    },
+  });
+
+/**
+ * Validates and consumes an approved road-to-bridge approach slice without re-implementing
+ * the taper algorithm or stretching the transition past `requiredApproach`.
+ */
+export function consumeApprovedBridgeTransition(
+  outerCarriageway: number,
+  innerCarriageway: number,
+  approachLength: number,
+  injected?: ApprovedBridgeTransition,
+):
+  | { ok: true; widths: number[]; requiredApproach: number; source: string }
+  | {
+      ok: false;
+      code: 'half_block_shift' | 'short_approach' | 'missing_approved_slice';
+      reason: string;
+    } {
+  if (innerCarriageway <= 0 || outerCarriageway < innerCarriageway) {
+    return {
+      ok: false,
+      code: 'short_approach',
+      reason: `桥梁内宽 ${innerCarriageway} 或外宽 ${outerCarriageway} 参数非法`,
+    };
+  }
+  if ((outerCarriageway - innerCarriageway) % 2 !== 0) {
+    return {
+      ok: false,
+      code: 'half_block_shift',
+      reason: `外宽 ${outerCarriageway} 与内宽 ${innerCarriageway} 差值为奇数，存在半格偏移冲突 (half_block_shift)`,
+    };
+  }
+  if (outerCarriageway === innerCarriageway) {
+    return {
+      ok: true,
+      widths: new Array(Math.max(0, approachLength)).fill(outerCarriageway),
+      requiredApproach: 0,
+      source: 'contract:constant-width',
+    };
+  }
+
+  const slice = injected ?? APPROVED_BRIDGE_TRANSITIONS[`${outerCarriageway}->${innerCarriageway}`];
+  if (!slice) {
+    return {
+      ok: false,
+      code: 'missing_approved_slice',
+      reason: `缺少 ${outerCarriageway}→${innerCarriageway} 的已批准引道切片契约，街区图拒绝自行猜测过渡公式`,
+    };
+  }
+  if (!slice.ok) {
+    return { ok: false, code: slice.code, reason: slice.reason };
+  }
+  if (
+    slice.outerCarriageway !== outerCarriageway ||
+    slice.innerCarriageway !== innerCarriageway ||
+    slice.widthsFromOpening.length !== slice.requiredApproach
+  ) {
+    return {
+      ok: false,
+      code: 'missing_approved_slice',
+      reason: `注入的引道切片与 ${outerCarriageway}→${innerCarriageway} 参数不一致`,
+    };
+  }
+  if (approachLength < slice.requiredApproach) {
+    return {
+      ok: false,
+      code: 'short_approach',
+      reason: `可用引道 ${approachLength} 小于所需过渡长度 ${slice.requiredApproach}`,
+    };
+  }
+  for (let i = 1; i < slice.widthsFromOpening.length; i++) {
+    if (slice.widthsFromOpening[i]! < slice.widthsFromOpening[i - 1]!) {
+      return {
+        ok: false,
+        code: 'missing_approved_slice',
+        reason: '注入的引道切片宽度非单调递增',
+      };
+    }
+  }
+  // Never stretch the approved transition beyond requiredApproach; hold outerCarriageway past it.
+  const tail = new Array(approachLength - slice.requiredApproach).fill(outerCarriageway);
+  return {
+    ok: true,
+    widths: [...slice.widthsFromOpening, ...tail],
+    requiredApproach: slice.requiredApproach,
+    source: slice.source,
+  };
+}
+
+/** Compatibility helper delegating directly to the approved slice consumer (no duplicated formula). */
 export function fitBridgeTransitionWidths(
   outerCarriageway: number,
   innerCarriageway: number,
   approachLength: number,
+  injected?: ApprovedBridgeTransition,
 ): number[] | null {
-  if (approachLength < 4 || innerCarriageway <= 0 || outerCarriageway < innerCarriageway) {
-    return null;
-  }
-  if (outerCarriageway === 9 && innerCarriageway === 7 && approachLength === 8) {
-    return [...EXPECTED_BRIDGE_TRANSITION];
-  }
-  const diff = outerCarriageway - innerCarriageway;
-  if (diff % 2 !== 0) return null;
-  const halfDelta = diff / 2;
-  const minRequired = halfDelta * 4;
-  if (approachLength < minRequired) return null;
-  const widths: number[] = [];
-  for (let i = 0; i < approachLength; i++) {
-    const ratio = (i + 1) / approachLength;
-    const step = Math.min(halfDelta, Math.floor(ratio * (halfDelta + 1)));
-    widths.push(innerCarriageway + step * 2);
-  }
-  widths[0] = innerCarriageway;
-  widths[approachLength - 1] = outerCarriageway;
-  return widths;
+  const res = consumeApprovedBridgeTransition(
+    outerCarriageway,
+    innerCarriageway,
+    approachLength,
+    injected,
+  );
+  return res.ok ? res.widths : null;
 }
 
 export function rollbackToSnapshot(
@@ -549,11 +646,13 @@ export function runDistrictGraph(
 
   // Node 3: bridge_transition (D05)
   const bridgeConflicts: DistrictConflict[] = [];
-  const bridgeWidths = fitBridgeTransitionWidths(
+  const transition = consumeApprovedBridgeTransition(
     input.bridge.outerCarriageway,
     input.bridge.innerCarriageway,
     input.bridge.approachLength,
+    input.bridge.approvedTransition,
   );
+  const bridgeWidths = transition.ok ? transition.widths : null;
   const bridgeRead = sortCoords([
     input.bridge.deckMin,
     input.bridge.deckMax,
@@ -561,14 +660,17 @@ export function runDistrictGraph(
     ...input.bridge.towerPosts,
   ]);
   const bridgeChanged: Vec3[] = [];
-  if (!bridgeWidths) {
+  if (!transition.ok) {
     bridgeConflicts.push({
       code: 'infeasible_bridge_approach',
       nodeId: 'bridge_transition',
-      segment: `approach_length=${input.bridge.approachLength}`,
-      message: `引道长度 ${input.bridge.approachLength} 不足以完成 ${input.bridge.outerCarriageway}→${input.bridge.innerCarriageway}→${input.bridge.outerCarriageway} 对称过渡`,
+      segment: `${transition.code}:approach_length=${input.bridge.approachLength}`,
+      message: transition.reason,
       coords: [input.bridge.deckMin, input.bridge.deckMax],
-      suggestion: '至少保留 8 格引道或放宽桥梁内净宽。',
+      suggestion:
+        transition.code === 'half_block_shift'
+          ? '调整桥洞净宽与车行道宽度差值为偶数。'
+          : '保留所需过渡长度或注入已批准引道切片。',
     });
   } else {
     // Check bridge clearance above water and preserve sidewalks + locked lamp.
@@ -615,12 +717,12 @@ export function runDistrictGraph(
           nodeId: 'bridge_transition',
         });
       }
-      for (let i = 0; i < bridgeWidths.length; i++) {
+      for (let i = 0; i < transition.widths.length; i++) {
         const pos: Vec3 = [0, input.bridge.deckMin[1], input.bridge.deckMin[2] + i];
         bridgeChanged.push(pos);
         proposed.push({
           pos,
-          block: `owf:deck_width_${bridgeWidths[i]}`,
+          block: `owf:deck_width_${transition.widths[i]}`,
           owner: 'generator',
           assetId: `${input.bridge.assetId}:approach-${i}`,
           nodeId: 'bridge_transition',

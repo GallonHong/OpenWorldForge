@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  APPROVED_BRIDGE_TRANSITIONS,
   EXPECTED_BRIDGE_TRANSITION,
   cellKey,
+  consumeApprovedBridgeTransition,
   createRiverbendDistrictFixture,
   diffDistrictRuns,
+  fitBridgeTransitionWidths,
   resolvePreviewResult,
   rollbackToSnapshot,
   runDistrictGraph,
@@ -151,5 +154,45 @@ describe('district-graph (P1-28)', () => {
     expect(oob.ok).toBe(false);
     expect(oob.rolledBack).toBe(true);
     expect(oob.conflicts.some((c) => c.code === 'write_out_of_bounds')).toBe(true);
+  });
+
+  it('consumes approved bridge transition slices for 9->7, 11->7, parity rejection, short approach, and extended approach without stretching', () => {
+    // 9 -> 7 over 8 blocks.
+    expect(fitBridgeTransitionWidths(9, 7, 8)).toEqual([7, 7, 7, 9, 9, 9, 9, 9]);
+    // 11 -> 7 over 8 blocks (matches approved Rust Transition::fit/at review).
+    expect(fitBridgeTransitionWidths(11, 7, 8)).toEqual([7, 9, 9, 9, 9, 11, 11, 11]);
+    // Extended approach (12 blocks) holds outer width after requiredApproach=8 without stretching.
+    expect(fitBridgeTransitionWidths(9, 7, 12)).toEqual([7, 7, 7, 9, 9, 9, 9, 9, 9, 9, 9, 9]);
+    expect(fitBridgeTransitionWidths(11, 7, 10)).toEqual([7, 9, 9, 9, 9, 11, 11, 11, 11, 11]);
+    // Odd parity -> half_block_shift.
+    const odd = consumeApprovedBridgeTransition(10, 7, 8);
+    expect(odd.ok).toBe(false);
+    if (!odd.ok) expect(odd.code).toBe('half_block_shift');
+    // Short approach -> short_approach.
+    const short = consumeApprovedBridgeTransition(11, 7, 6);
+    expect(short.ok).toBe(false);
+    if (!short.ok) expect(short.code).toBe('short_approach');
+    // Unapproved pair without injected slice -> missing_approved_slice (never invents taper math).
+    const unapproved = consumeApprovedBridgeTransition(13, 7, 8);
+    expect(unapproved.ok).toBe(false);
+    if (!unapproved.ok) expect(unapproved.code).toBe('missing_approved_slice');
+
+    // Graph run using injected approved 11->7 slice keeps whole/shuffled/cleared runs identical.
+    const input11 = createRiverbendDistrictFixture({
+      bridge: {
+        ...createRiverbendDistrictFixture().bridge,
+        outerCarriageway: 11,
+        innerCarriageway: 7,
+        approachLength: 8,
+        approvedTransition: APPROVED_BRIDGE_TRANSITIONS['11->7'],
+      },
+    });
+    const whole = runDistrictGraph(input11, { mode: 'whole' });
+    const shuffled = runDistrictGraph(input11, { mode: 'partition_shuffled' });
+    const cleared = runDistrictGraph(input11, { mode: 'cleared_cache' });
+    expect(whole.ok).toBe(true);
+    expect(whole.bridgeTransitionWidths).toEqual([7, 9, 9, 9, 9, 11, 11, 11]);
+    expect(diffDistrictRuns(whole, shuffled).identical).toBe(true);
+    expect(diffDistrictRuns(whole, cleared).identical).toBe(true);
   });
 });

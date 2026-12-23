@@ -15,3 +15,9 @@
 ## 未验证项（待 Windows Codex 接入）
 
 - Rust 世界引擎集成、正式版本化 IPC、主入口 `main.tsx` 挂载、Windows WebView2 E2E 与 Minecraft 实机验证。
+
+## 第 2 版返工 · 消费已批准引道切片契约（移除重复过渡算法与硬编码）
+
+- 复现前现象（`bb500c1`）：`fitBridgeTransitionWidths(11,7,8)` 返回 `[7,7,9,9,9,11,11,11]`（与已批准 `[7,9,9,9,9,11,11,11]` 不一致）；延长引道 `9→7@12` 会继续拉伸过渡段；且 `9→7` 存在硬编码特判。
+- 修复内容：删除重复过渡公式与生产样本硬编码，改由 `consumeApprovedBridgeTransition` 消费已批准引道切片契约（`APPROVED_BRIDGE_TRANSITIONS` 静态夹具或显式注入的 `bridge.approvedTransition`）；校验奇偶偏移（`half_block_shift`）、短引道（`short_approach`）、未批准组合（`missing_approved_slice`）以及延长引道超出 `requiredApproach` 后保持外宽不拉伸。
+- 新增回归：`9→7`、`11→7`、延长引道 `12`/`10`、奇偶冲突、短引道、未批准组合，以及 `11→7` 下整区/乱序/清缓存重算一致。

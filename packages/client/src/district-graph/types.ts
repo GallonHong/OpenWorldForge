@@ -67,6 +67,26 @@ export interface PlotSpec {
   facadeWidth: number;
 }
 
+export type ApprovedBridgeTransition =
+  | {
+      readonly ok: true;
+      readonly outerCarriageway: number;
+      readonly innerCarriageway: number;
+      readonly requiredApproach: number;
+      readonly widthsFromOpening: readonly number[];
+      readonly source: string;
+    }
+  | {
+      readonly ok: false;
+      readonly code: 'half_block_shift' | 'short_approach' | 'missing_approved_slice';
+      readonly outerCarriageway: number;
+      readonly innerCarriageway: number;
+      readonly requiredApproach?: number;
+      readonly availableApproach?: number;
+      readonly reason: string;
+      readonly source: string;
+    };
+
 export interface BridgeSpec {
   assetId: string;
   deckMin: Vec3;
@@ -78,6 +98,8 @@ export interface BridgeSpec {
   outerCarriageway: number;
   innerCarriageway: number;
   approachLength: number;
+  /** Approved transition slice injected from the road/bridge contract (no duplicated taper formula). */
+  approvedTransition?: ApprovedBridgeTransition;
   lockedLampPos: Vec3;
   lockedLampStyle: string;
   towerPosts: readonly Vec3[];
