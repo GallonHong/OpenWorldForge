@@ -2,6 +2,7 @@
 pub mod block;
 pub mod grid;
 pub mod palette;
+pub mod roads;
 pub mod terrain;
 pub mod tools;
 
