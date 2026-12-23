@@ -1217,6 +1217,42 @@ test.describe('P1-16 terrain acceptance', () => {
       expect(count).toBe(1);
     });
   });
+  test('desktop edits a ridge outside the world origin and keeps the new parameters after reopening', async ({}, info) => {
+    await withDesktop(info.outputPath('ridge-params'), async (page) => {
+      const world = page.getByLabel('选择世界文件');
+      await world.setInputFiles(await makeField(41, 33, 200, -180));
+      await openTerrain(page);
+      await panel(page).getByLabel('图层或山脊名称').fill('河岸');
+      await op(page, '新建山脊').click();
+      await op(page, '应用').click();
+      await op(page, '编辑参数 河岸').click();
+      const params = panel(page).getByRole('region', { name: '已选地形参数' });
+      await expect(params.getByLabel('起点 X')).toHaveValue('212');
+      await params.getByLabel('起点 X').fill('214');
+      await params.getByLabel('参数半径').fill('4.5');
+      await params.getByLabel('参数强度').fill('0.85');
+      await op(page, '更新参数').click();
+      await op(page, '应用').click();
+      await expect(panel(page)).toContainText('r2');
+      await params.getByLabel('位移 ΔX').fill('-3');
+      await params.getByLabel('位移 ΔZ').fill('4');
+      await op(page, '应用位移').click();
+      await op(page, '应用').click();
+      await expect(panel(page)).toContainText('r3');
+      const project = await save(page, '另存工程');
+      await leave(page);
+      await world.setInputFiles(project.file);
+      await expect(button(page, '导出蓝图')).toBeEnabled();
+      if (!(await panel(page).isVisible())) await button(page, '地形').click();
+      await op(page, '编辑参数 河岸').click();
+      await expect(params.getByLabel('起点 X')).toHaveValue('211');
+      await expect(params.getByLabel('起点 Z')).toHaveValue('-162');
+      await expect(params.getByLabel('参数半径')).toHaveValue('4.5');
+      await expect(params.getByLabel('参数强度')).toHaveValue('0.85');
+      await leave(page);
+      if ((await readFile(project.file)).equals(project.bytes)) await unlink(project.file);
+    });
+  });
   test('desktop ridge can move past an untouched manual porch', async ({}, info) => {
     await withDesktop(info.outputPath('porch'), async (page) => {
       await page.getByLabel('选择世界文件').setInputFiles(await makeField(112, 24, -56, -12));
@@ -1238,7 +1274,16 @@ test.describe('P1-16 terrain acceptance', () => {
         '--style',
         'harbor_stone',
       ]);
-      await page.getByLabel('选择蓝图素材文件').setInputFiles(blueprint);
+      await page.getByLabel('切换视角').selectOption('top');
+      await button(page, '素材库').click();
+      const library = page.getByLabel('本地素材库');
+      await library.getByLabel('添加素材到素材库').setInputFiles(blueprint);
+      const card = library.getByRole('option').filter({ hasText: 'porch' });
+      await expect(card).toBeInViewport({ ratio: 0.95 });
+      await card.dragTo(page.locator('canvas'));
+      await button(page, '取消预览').click();
+      await expect(page.getByText('工作副本 · r0')).toBeVisible();
+      if (await library.isVisible()) await button(page, '素材库').click();
       await expect(page.getByLabel('已导入素材列表')).toContainText('3×2×5');
       for (const [i, v] of ['-17', '64', '-1'].entries()) {
         const field = page.getByLabel('放置目标' + 'XYZ'[i]);
@@ -1248,17 +1293,21 @@ test.describe('P1-16 terrain acceptance', () => {
       await button(page, '预览放置').click();
       await button(page, '应用修改').click();
       await expect(page.getByText('未保存 · r1')).toBeVisible();
+      await button(page, '撤销').click();
+      await expect(page.getByText('未保存 · r2')).toBeVisible();
+      await button(page, '重做').click();
+      await expect(page.getByText('未保存 · r3')).toBeVisible();
       await openTerrain(page);
       await panel(page).getByLabel('图层或山脊名称').fill('东坡');
       await op(page, '新建山脊').click();
       await op(page, '应用').click();
-      await expect(panel(page)).toContainText('r2');
+      await expect(panel(page)).toContainText('r4');
       await op(page, '西移32格 东坡').click();
       await expect(op(page, '应用').or(page.getByRole('alert')).first()).toBeVisible();
       expect(await page.getByRole('alert').allTextContents()).toEqual([]);
       await expect(op(page, '应用')).toBeVisible();
       await op(page, '应用').click();
-      await expect(panel(page)).toContainText('r3');
+      await expect(panel(page)).toContainText('r5');
       const result = await save(page, '导出蓝图');
       const actual = await decodeSchematic(result.bytes);
       const porch = await decodeSchematic(await readFile(blueprint));
