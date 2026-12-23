@@ -513,10 +513,10 @@ export async function decodeBedrockLevelDb(dbBuffers, nbtify, options = {}) {
     const base = name.replaceAll('\\', '/').replace(/^db\//, '');
     if (/\.(ldb|sst)$/i.test(base)) {
       tableFiles.push(base);
-      allRecords.push(...parseLevelDbTable(buf, limits));
+      for (const record of parseLevelDbTable(buf, limits)) allRecords.push(record);
     } else if (/\.log$/i.test(base)) {
       logFiles.push(base);
-      allRecords.push(...parseLevelDbLog(buf));
+      for (const record of parseLevelDbLog(buf)) allRecords.push(record);
     }
   }
 

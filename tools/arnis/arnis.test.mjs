@@ -418,6 +418,9 @@ test('semantic readback decodes synthetic Java .mca world and Bedrock .mcworld',
     assert.equal(jv.totals.chunks, 1);
     assert.equal(jv.totals.nonAirBlocks, 257);
     assert.equal(jv.features.water, 1);
+    const digestOnly = await verifyJavaWorld(javaDir, { canonicalDigest: true });
+    assert.equal(digestOnly.canonicalDigest, jv.canonicalDigest);
+    assert.equal(digestOnly.collectedBlocks, undefined);
     assert.deepEqual(jv.columnSample.columns.ground, [0, 0, 0, 0]);
     assert.deepEqual(jv.columnSample.columns.water, [1, null, null, null]);
 
@@ -734,6 +737,22 @@ test('diff.mjs distinguishes swap, state diff, timestamp-only, upstream change a
     'upstream_input_diff',
   );
 
+  assert.equal(
+    diffBlockSnapshots(
+      stA,
+      stA,
+      { timestamp: 'a', projection: 'local' },
+      { timestamp: 'b', projection: 'other' },
+    ).classification,
+    'upstream_input_diff',
+  );
+  assert.equal(
+    diffBlockSnapshots(
+      [[1, 2, 3, 'minecraft:test', { v: 1 }]],
+      [[1, 2, 3, 'minecraft:test', { v: '1' }]],
+    ).classification,
+    'state_diff',
+  );
   const sanitized = sanitizeManifest({
     finalArtifactPath: '/Users/alice/tmp/out/world',
     note: 'win C:\\Users\\bob\\world',
@@ -765,5 +784,24 @@ test('bridge-audit.mjs detects intrusive gray paving under bridge and respects p
   assert.ok(report.repairCandidatePlan.cancellable);
   assert.ok(
     !report.repairCandidatePlan.operations.some((op) => op.min[0] === 221 && op.min[2] === 230),
+  );
+});
+
+test('Tower Bridge sampling separates the two profiles and reports blocked headroom', () => {
+  const blocks = [
+    { x: 228, y: -17, z: 226, layer: 0, id: 'minecraft:light_blue_concrete' },
+    { x: 228, y: -16, z: 226, layer: 0, id: 'minecraft:light_blue_concrete' },
+    { x: 215, y: -17, z: 221, layer: 0, id: 'minecraft:stone' },
+    { x: 215, y: -16, z: 221, layer: 1, id: 'minecraft:water' },
+  ];
+  const report = auditTowerBridgeProfiles(blocks, { profile: 'bedrock-122', axialHalf: 0 });
+  assert.equal(report.axialProfile.eastWalkway.solid, 1);
+  assert.equal(report.axialProfile.eastWalkway.twoAirAbove, 0);
+  assert.deepEqual(report.surfaceSamples.eastWalkway.heights, { '-16': 1 });
+  assert.deepEqual(report.surfaceSamples.deck.missing, [[222, -52, 224]]);
+  assert.equal(report.axialProfile.westWalkway.twoAirAbove, 1);
+  assert.equal(
+    auditTowerBridgeProfiles(blocks, { axialHalf: 0 }).axialProfile.eastWalkway.solid,
+    0,
   );
 });

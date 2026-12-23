@@ -2,7 +2,7 @@
 // Never mutates worlds, piers, roads, or protected regions.
 import { TOWER_BRIDGE_SPEC } from './upstream.mjs';
 
-const WATER_RE = /water/i;
+const WATER_RE = /^(minecraft:)?(flowing_)?water$/i;
 const AIR_RE = /^(minecraft:)?(air|cave_air|void_air|structure_void)$/i;
 const GRAY_PAVING_RE =
   /(light_gray_concrete|gray_concrete|polished_andesite|smooth_stone|stone_bricks|cobblestone|andesite|gravel|gray_concrete_powder)/i;
@@ -73,7 +73,12 @@ export function auditTowerBridgeProfiles(blocks, options = {}) {
   const angleDeg = options.angleDeg ?? TOWER_BRIDGE_SPEC.referenceGeometry.axisDegrees;
   const waterY = options.waterY ?? -62;
   const deckY = options.deckY ?? -52;
-  const walkwayY = options.walkwayY ?? -22;
+  // Fixed 445 x 450 reference worlds have distinct drawings. These are samples,
+  // not a geometric alignment algorithm for arbitrary imports.
+  const dmr = options.profile === 'bedrock-122';
+  const walkwayY = options.walkwayY ?? (dmr ? -17 : -22);
+  const west = options.westOffset ?? -8;
+  const east = options.eastOffset ?? (dmr ? 6 : 4);
   const axialHalf = options.axialHalf ?? 22;
   const transverseAxial = options.transverseAxial ?? 6;
   const transverseHalf = options.transverseHalf ?? 18;
@@ -87,16 +92,16 @@ export function auditTowerBridgeProfiles(blocks, options = {}) {
 
   const lookup = buildBlockLookup(blocks);
   const axialProfile = {
-    deck: { solid: 0, total: 0, gaps: [] },
-    westWalkway: { solid: 0, total: 0, gaps: [] },
-    eastWalkway: { solid: 0, total: 0, gaps: [] },
+    deck: { solid: 0, total: 0, twoAirAbove: 0, gaps: [] },
+    westWalkway: { solid: 0, total: 0, twoAirAbove: 0, gaps: [] },
+    eastWalkway: { solid: 0, total: 0, twoAirAbove: 0, gaps: [] },
   };
 
   for (let s = -axialHalf; s <= axialHalf; s++) {
     const checks = [
       ['deck', 0, deckY],
-      ['westWalkway', -8, walkwayY],
-      ['eastWalkway', 4, walkwayY],
+      ['westWalkway', west, walkwayY],
+      ['eastWalkway', east, walkwayY],
     ];
     for (const [key, lat, y] of checks) {
       const [x, z] = projectCoord(centerX, centerZ, s, lat, angleDeg);
@@ -104,12 +109,40 @@ export function auditTowerBridgeProfiles(blocks, options = {}) {
       axialProfile[key].total += 1;
       if (!isAir(id) && !isWater(id)) {
         axialProfile[key].solid += 1;
+        if (isAir(lookup.get(`${x},${y + 1},${z}`)) && isAir(lookup.get(`${x},${y + 2},${z}`)))
+          axialProfile[key].twoAirAbove += 1;
       } else {
         axialProfile[key].gaps.push([x, y, z]);
       }
     }
   }
 
+  // A solid voxel may be in a beam. Report where a two-cell air gap actually
+  // begins above that beam, without calling a rooftop a verified pedestrian path.
+  const surfaceSamples = {};
+  for (const [name, offset, base] of [
+    ['deck', 0, deckY],
+    ['westWalkway', west, walkwayY],
+    ['eastWalkway', east, walkwayY],
+  ]) {
+    const heights = {};
+    const missing = [];
+    for (let d = -axialHalf; d <= axialHalf; d++) {
+      const [x, z] = projectCoord(centerX, centerZ, d, offset, angleDeg);
+      let found = false;
+      for (let y = base; y <= base + 4; y++) {
+        const support = lookup.get(`${x},${y},${z}`);
+        if (isAir(support) || isWater(support)) continue;
+        if (measureAirClearanceAbove(lookup, x, y, z, 2) === 2) {
+          heights[y] = (heights[y] ?? 0) + 1;
+          found = true;
+          break;
+        }
+      }
+      if (!found) missing.push([x, base, z]);
+    }
+    surfaceSamples[name] = { heights, missing };
+  }
   const transverse = [];
   let minClearance = Infinity;
   let waterCount = 0;
@@ -151,8 +184,8 @@ export function auditTowerBridgeProfiles(blocks, options = {}) {
       pavingIntrusions.push({ at: [x, waterY, z], id, neighborWater: neighbors, reason });
       if (inProtected) {
         skippedProtected.push({ at: [x, waterY, z], reason: '位于保护区内，跳过修正候选' });
-      } else if (ROAD_MARKER_RE.test(id) && neighbors < 3) {
-        skippedProtected.push({ at: [x, waterY, z], reason: '可能为有效路面且水体证据不足，保留' });
+      } else if (ROAD_MARKER_RE.test(id)) {
+        skippedProtected.push({ at: [x, waterY, z], reason: '可能为有效路面，保留并交由人工复核' });
       } else {
         repairCandidates.push({
           min: [x, waterY, z],
@@ -167,8 +200,20 @@ export function auditTowerBridgeProfiles(blocks, options = {}) {
   }
 
   return {
-    frame: { centerX, centerZ, angleDeg, waterY, deckY, walkwayY, transverseAxial },
+    frame: {
+      centerX,
+      centerZ,
+      angleDeg,
+      waterY,
+      deckY,
+      walkwayY,
+      westOffset: west,
+      eastOffset: east,
+      transverseAxial,
+    },
+    note: '固定坐标剖面。twoAirAbove 仅统计上方两格未见实体的点，不保证整条路线可通行。',
     axialProfile,
+    surfaceSamples,
     transverseSummary: {
       samples: transverse.length,
       waterCount,

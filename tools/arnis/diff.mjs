@@ -6,7 +6,7 @@ export function canonicalizeBlockState(id, states = {}) {
   const entries = Object.entries(states ?? {})
     .filter(([, v]) => v !== undefined)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([k, v]) => `${k}=${String(v)}`);
+    .map(([k, v]) => JSON.stringify([k, v]));
   return entries.length > 0 ? `${id}[${entries.join(',')}]` : String(id);
 }
 
@@ -118,7 +118,7 @@ export function diffBlockSnapshots(beforeBlocks, afterBlocks, metaBefore = {}, m
   const countsEqual = sameCounts(a.idCounts, b.idCounts);
 
   let classification = 'identical';
-  if (upstreamInputChanged && totalDiffs > 0) {
+  if (upstreamInputChanged) {
     classification = 'upstream_input_diff';
   } else if (totalDiffs === 0 && timestampChanged) {
     classification = 'timestamp_only';
@@ -126,8 +126,6 @@ export function diffBlockSnapshots(beforeBlocks, afterBlocks, metaBefore = {}, m
     classification = 'state_diff';
   } else if (totalDiffs > 0 && countsEqual && stateDiffs.length === 0) {
     classification = 'same_count_swap';
-  } else if (upstreamInputChanged) {
-    classification = 'upstream_input_diff';
   } else if (totalDiffs > 0) {
     classification = 'content_diff';
   }

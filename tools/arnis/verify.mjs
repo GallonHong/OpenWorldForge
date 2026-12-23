@@ -323,7 +323,7 @@ export async function verifyJavaWorld(worldDir, options = {}) {
   let maxZ = -Infinity;
 
   const wantColumns = Boolean(options.extractColumns);
-  const wantBlocks = Boolean(options.collectBlocks);
+  const wantBlocks = Boolean(options.collectBlocks || options.canonicalDigest);
   for (const name of regionFiles) {
     const full = join(regionDir, name);
     const buf = readFileSync(full);
@@ -411,7 +411,7 @@ export async function verifyJavaWorld(worldDir, options = {}) {
     fileDigests,
     outputDigest,
     columnSample,
-    collectedBlocks: wantBlocks ? collectedBlocks : undefined,
+    collectedBlocks: options.collectBlocks ? collectedBlocks : undefined,
     canonicalDigest:
       wantBlocks || wantColumns ? computeCanonicalBlockDigest(collectedBlocks) : undefined,
   };
