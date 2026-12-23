@@ -5,13 +5,16 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { gzipSync, deflateSync } from 'node:zlib';
+import { gzipSync, deflateSync, deflateRawSync } from 'node:zlib';
+import { decodeBedrockSubChunk, parseLevelDbTable } from './bedrock-db.mjs';
+import { auditTowerBridgeProfiles } from './bridge-audit.mjs';
 import {
   columnIndex,
   CONTRACT_SAMPLE,
   extractTerrainColumnsFromBlocks,
   validateTerrainColumns,
 } from './columns.mjs';
+import { diffBlockSnapshots, sanitizeManifest } from './diff.mjs';
 import { createPlan, executePlan } from './runner.mjs';
 import { buildSyntheticRiverSample, buildTowerBridgeOfflineSample } from './sample.mjs';
 import { assessTowerBridge, TOWER_BRIDGE_SPEC } from './upstream.mjs';
@@ -469,11 +472,298 @@ test('semantic readback decodes synthetic Java .mca world and Bedrock .mcworld',
     writeFileSync(mcworldPath, mcworldBytes);
 
     const bv = await verifyBedrockWorld(mcworldPath, { cliStarted: true });
-    assert.equal(bv.ok, true);
-    assert.equal(bv.evidence.semantic_readback, true);
+    assert.equal(bv.ok, false, 'dummy truncated .ldb must not pass full block readback');
+    assert.equal(bv.evidence.metadata_readable, true);
+    assert.equal(bv.evidence.blocks_readable, false);
+    assert.equal(bv.evidence.semantic_readback, false);
     assert.equal(bv.levelNameTxt, 'SyntheticBedrock');
     assert.equal(bv.levelDat.levelName, 'SyntheticBedrock');
     assert.deepEqual(bv.levelDat.spawn, [4, 64, -2]);
     assert.equal(bv.subchunkDecoded, false);
+    assert.match(bv.dbDecodeError, /截断/);
   });
+});
+
+function encodeVarint(n) {
+  let v = BigInt(n);
+  const bytes = [];
+  while (v >= 0x80n) {
+    bytes.push(Number((v & 0x7fn) | 0x80n));
+    v >>= 7n;
+  }
+  bytes.push(Number(v));
+  return Buffer.from(bytes);
+}
+
+function buildSingleBlockSstable(entries, compressionType = 4) {
+  const encodeBlock = (kvs) => {
+    const parts = [];
+    for (const { key, value } of kvs) {
+      parts.push(encodeVarint(0), encodeVarint(key.length), encodeVarint(value.length), key, value);
+    }
+    const restarts = Buffer.alloc(8); // restart[0]=0, numRestarts=1
+    restarts.writeUInt32LE(0, 0);
+    restarts.writeUInt32LE(1, 4);
+    parts.push(restarts);
+    return Buffer.concat(parts);
+  };
+  const wrapBlock = (plain, type) => {
+    const body =
+      type === 0
+        ? plain
+        : type === 2
+          ? deflateSync(plain)
+          : type === 4
+            ? deflateRawSync(plain)
+            : plain;
+    const trailer = Buffer.alloc(5);
+    trailer[0] = type;
+    return Buffer.concat([body, trailer]);
+  };
+  const dataRaw = encodeBlock(entries);
+  const dataWrapped = wrapBlock(dataRaw, compressionType);
+  const dataHandle = Buffer.concat([encodeVarint(0), encodeVarint(dataWrapped.length - 5)]);
+  const indexRaw = encodeBlock([{ key: Buffer.from('z'), value: dataHandle }]);
+  const indexWrapped = wrapBlock(indexRaw, 0);
+  const indexOffset = dataWrapped.length;
+  const metaHandle = Buffer.concat([
+    encodeVarint(indexOffset + indexWrapped.length),
+    encodeVarint(0),
+  ]);
+  const indexHandle = Buffer.concat([
+    encodeVarint(indexOffset),
+    encodeVarint(indexWrapped.length - 5),
+  ]);
+  const footer = Buffer.alloc(48);
+  metaHandle.copy(footer, 0);
+  indexHandle.copy(footer, metaHandle.length);
+  footer.writeBigUInt64LE(0xdb4775248b80fb57n, 40);
+  return Buffer.concat([dataWrapped, indexWrapped, footer]);
+}
+
+function buildInternalKey(userKey, seq = 1n, valueType = 1) {
+  const trailer = Buffer.alloc(8);
+  trailer.writeBigUInt64LE((seq << 8n) | BigInt(valueType), 0);
+  return Buffer.concat([userKey, trailer]);
+}
+
+test('Bedrock SubChunk v9 negative-Y dual-layer decoding and corrupt input rejections', async () => {
+  const nbt = await import(NBTIFY_ENTRY.href);
+  const zip = await import(ZIPJS_ENTRY.href);
+
+  // Build SubChunk v9 at (-1, -4, -1) with 2 layers:
+  // layer 0: air(0), oak_stairs[weirdo_direction=2](1), stone(2) — 2 bits/block (16/word -> 256 words)
+  // layer 1: air(0), water[liquid_depth=0](1) — 1 bit/block (32/word -> 128 words)
+  const airNbt = Buffer.from(
+    await nbt.write(
+      { name: 'minecraft:air', states: {}, version: new nbt.Int32(18168865) },
+      { endian: 'little', compression: null, bedrockLevel: false },
+    ),
+  );
+  const stairsNbt = Buffer.from(
+    await nbt.write(
+      {
+        name: 'minecraft:oak_stairs',
+        states: { weirdo_direction: new nbt.Int32(2) },
+        version: new nbt.Int32(18168865),
+      },
+      { endian: 'little', compression: null, bedrockLevel: false },
+    ),
+  );
+  const stoneNbt = Buffer.from(
+    await nbt.write(
+      { name: 'minecraft:stone', states: {}, version: new nbt.Int32(18168865) },
+      { endian: 'little', compression: null, bedrockLevel: false },
+    ),
+  );
+  const waterNbt = Buffer.from(
+    await nbt.write(
+      {
+        name: 'minecraft:water',
+        states: { liquid_depth: new nbt.Int32(0) },
+        version: new nbt.Int32(18168865),
+      },
+      { endian: 'little', compression: null, bedrockLevel: false },
+    ),
+  );
+
+  // Layer 0 words: place stairs at (x=1, z=2, y=3) -> bedrockIdx = 1*256 + 2*16 + 3 = 291; stone at (0,0,0) -> 0
+  const l0Words = Buffer.alloc(256 * 4);
+  const set2 = (idx, val) => {
+    const w = Math.floor(idx / 16);
+    const shift = (idx % 16) * 2;
+    l0Words.writeUInt32LE((l0Words.readUInt32LE(w * 4) | (val << shift)) >>> 0, w * 4);
+  };
+  set2(0, 2);
+  set2(291, 1);
+  const l0Count = Buffer.alloc(4);
+  l0Count.writeUInt32LE(3, 0);
+
+  // Layer 1 words: waterlogged at (1,2,3) -> 291
+  const l1Words = Buffer.alloc(128 * 4);
+  {
+    const w = Math.floor(291 / 32);
+    const shift = 291 % 32;
+    l1Words.writeUInt32LE((l1Words.readUInt32LE(w * 4) | (1 << shift)) >>> 0, w * 4);
+  }
+  const l1Count = Buffer.alloc(4);
+  l1Count.writeUInt32LE(2, 0);
+
+  const subchunk = Buffer.concat([
+    Buffer.from([9, 2, -4 & 0xff]),
+    Buffer.from([2 << 1]),
+    l0Words,
+    l0Count,
+    airNbt,
+    stairsNbt,
+    stoneNbt,
+    Buffer.from([1 << 1]),
+    l1Words,
+    l1Count,
+    airNbt,
+    waterNbt,
+  ]);
+
+  const key = Buffer.alloc(10);
+  key.writeInt32LE(-1, 0);
+  key.writeInt32LE(-1, 4);
+  key[8] = 47;
+  key.writeInt8(-4, 9);
+  const ldb = buildSingleBlockSstable([{ key: buildInternalKey(key), value: subchunk }], 4);
+
+  // Unsupported compression type (Snappy=1) must fail loudly.
+  const snappyLdb = buildSingleBlockSstable([{ key: buildInternalKey(key), value: subchunk }], 1);
+  assert.throws(() => parseLevelDbTable(snappyLdb), /不支持的 LevelDB 块压缩类型/);
+
+  // Corrupted/truncated SubChunk and runtime palette flag must reject.
+  await assert.rejects(
+    () => decodeBedrockSubChunk(Buffer.from([9]), { chunkX: 0, chunkZ: 0, sectionY: 0 }, nbt),
+    /截断/,
+  );
+  await assert.rejects(
+    () =>
+      decodeBedrockSubChunk(Buffer.from([9, 1, 0, 1]), { chunkX: 0, chunkZ: 0, sectionY: 0 }, nbt),
+    /运行时 ID/,
+  );
+
+  await withTempDir(async (dir) => {
+    const payload = Buffer.from(
+      await nbt.write(
+        { LevelName: 'NegYWorld', StorageVersion: new nbt.Int32(10) },
+        { endian: 'little', compression: null, bedrockLevel: false },
+      ),
+    );
+    const hdr = Buffer.alloc(8);
+    hdr.writeUInt32LE(10, 0);
+    hdr.writeUInt32LE(payload.length, 4);
+
+    const w = new zip.ZipWriter(new zip.Uint8ArrayWriter());
+    await w.add('levelname.txt', new zip.TextReader('NegYWorld'));
+    await w.add('level.dat', new zip.Uint8ArrayReader(Buffer.concat([hdr, payload])));
+    await w.add('db/CURRENT', new zip.TextReader('MANIFEST-000001\n'));
+    await w.add('db/000001.ldb', new zip.Uint8ArrayReader(ldb));
+    const goodPath = join(dir, 'neg-y.mcworld');
+    writeFileSync(goodPath, await w.close());
+
+    const res = await verifyBedrockWorld(goodPath, { collectBlocks: true, canonicalDigest: true });
+    assert.equal(res.ok, true);
+    assert.equal(res.evidence.metadata_readable, true);
+    assert.equal(res.evidence.blocks_readable, true);
+    assert.equal(res.subchunkDecoded, true);
+    assert.equal(res.totals.signedMinY, -64);
+    assert.equal(res.totals.nonAirBlocks, 2);
+    assert.equal(res.totals.extraLayerBlocks, 1);
+    const stairs = res.blocks.find((b) => b.id === 'minecraft:oak_stairs');
+    assert.deepEqual(
+      [stairs.x, stairs.y, stairs.z, stairs.states.weirdo_direction],
+      [-15, -61, -14, 2],
+    );
+    const water = res.blocks.find((b) => b.layer === 1);
+    assert.deepEqual([water.x, water.y, water.z, water.id], [-15, -61, -14, 'minecraft:water']);
+
+    // Corrupt ZIP
+    const badZip = join(dir, 'corrupt.mcworld');
+    writeFileSync(badZip, Buffer.from('not-a-zip'));
+    assert.equal((await verifyBedrockWorld(badZip)).ok, false);
+
+    // Missing db/
+    const noDb = new zip.ZipWriter(new zip.Uint8ArrayWriter());
+    await noDb.add('levelname.txt', new zip.TextReader('NoDb'));
+    await noDb.add('level.dat', new zip.Uint8ArrayReader(Buffer.concat([hdr, payload])));
+    const noDbPath = join(dir, 'nodb.mcworld');
+    writeFileSync(noDbPath, await noDb.close());
+    const noDbRes = await verifyBedrockWorld(noDbPath);
+    assert.equal(noDbRes.ok, false);
+    assert.match(noDbRes.dbDecodeError, /CURRENT/);
+
+    // Zip-slip traversal
+    const slip = new zip.ZipWriter(new zip.Uint8ArrayWriter());
+    await slip.add('../evil.txt', new zip.TextReader('bad'));
+    const slipPath = join(dir, 'slip.mcworld');
+    writeFileSync(slipPath, await slip.close());
+    assert.match((await verifyBedrockWorld(slipPath)).error, /路径穿越|Unsafe filename/);
+
+    // Expanded size budget exceeded
+    const tightRes = await verifyBedrockWorld(goodPath, { limits: { maxTotalExpandedBytes: 16 } });
+    assert.equal(tightRes.ok, false);
+    assert.match(tightRes.error, /预算/);
+  });
+});
+
+test('diff.mjs distinguishes swap, state diff, timestamp-only, upstream change and strips local paths', () => {
+  const swapA = [
+    [0, 0, 0, 'minecraft:stone', {}],
+    [1, 0, 0, 'minecraft:glass', {}],
+  ];
+  const swapB = [
+    [0, 0, 0, 'minecraft:glass', {}],
+    [1, 0, 0, 'minecraft:stone', {}],
+  ];
+  assert.equal(diffBlockSnapshots(swapA, swapB).classification, 'same_count_swap');
+
+  const stA = [[0, 0, 0, 'minecraft:oak_stairs', { facing: 'north' }]];
+  const stB = [[0, 0, 0, 'minecraft:oak_stairs', { facing: 'east' }]];
+  assert.equal(diffBlockSnapshots(stA, stB).classification, 'state_diff');
+
+  assert.equal(
+    diffBlockSnapshots(stA, stA, { timestamp: 't1' }, { timestamp: 't2' }).classification,
+    'timestamp_only',
+  );
+  assert.equal(
+    diffBlockSnapshots(stA, stB, { inputSha256: 'a' }, { inputSha256: 'b' }).classification,
+    'upstream_input_diff',
+  );
+
+  const sanitized = sanitizeManifest({
+    finalArtifactPath: '/Users/alice/tmp/out/world',
+    note: 'win C:\\Users\\bob\\world',
+  });
+  assert.ok(!JSON.stringify(sanitized).includes('alice'));
+  assert.ok(!JSON.stringify(sanitized).includes('bob'));
+});
+
+test('bridge-audit.mjs detects intrusive gray paving under bridge and respects protected boxes', () => {
+  const blocks = [];
+  // River plane at y=-62 across a small patch around (220, 229) (axial=6, lat=0)
+  for (let x = 200; x <= 245; x++) {
+    for (let z = 200; z <= 250; z++) {
+      blocks.push([x, -62, z, 'minecraft:water']);
+    }
+  }
+  // Intrusive gray paving at (220, -62, 230) surrounded by water (eligible candidate)
+  const replaceIdx = blocks.findIndex(([x, , z]) => x === 220 && z === 230);
+  if (replaceIdx >= 0) blocks[replaceIdx] = [220, -62, 230, 'minecraft:light_gray_concrete'];
+  // Protected gray paving at (221, -62, 230)
+  const protIdx = blocks.findIndex(([x, , z]) => x === 221 && z === 230);
+  if (protIdx >= 0) blocks[protIdx] = [221, -62, 230, 'minecraft:light_gray_concrete'];
+
+  const report = auditTowerBridgeProfiles(blocks, {
+    protectedBoxes: [{ min: [221, -62, 230], max: [221, -62, 230] }],
+  });
+  assert.ok(report.transverseSummary.waterCount > 20);
+  assert.ok(report.pavingIntrusions.length >= 1);
+  assert.ok(report.repairCandidatePlan.cancellable);
+  assert.ok(
+    !report.repairCandidatePlan.operations.some((op) => op.min[0] === 221 && op.min[2] === 230),
+  );
 });

@@ -2,12 +2,14 @@
 // Default subcommand is read-only `plan`. Actual execution requires explicit `--execute`.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { auditTowerBridgeProfiles } from './bridge-audit.mjs';
 import { CONTRACT_SAMPLE, validateTerrainColumns } from './columns.mjs';
+import { diffBlockSnapshots, sanitizeManifest } from './diff.mjs';
 import { createPlan, executePlan, probeBinary } from './runner.mjs';
 import { buildSyntheticRiverSample, buildTowerBridgeOfflineSample } from './sample.mjs';
 import { ARNIS_UPSTREAM, assessTowerBridge, TOWER_BRIDGE_SPEC } from './upstream.mjs';
 import { assertSafeOutputPath, assertSafePath, parseStrictArgs, sha256Hex } from './validate.mjs';
-import { verifyOutputTarget } from './verify.mjs';
+import { verifyJavaWorld, verifyOutputTarget } from './verify.mjs';
 
 const HELP = `OpenWorldForge Arnis CLI (P1-14, Node 24 stdlib)
 
@@ -170,10 +172,46 @@ async function main() {
       execute: true,
     });
     if (values.manifestOut) {
-      writeNewFile(values.manifestOut, JSON.stringify(result, null, 2) + '\n');
+      writeNewFile(values.manifestOut, JSON.stringify(sanitizeManifest(result), null, 2) + '\n');
     }
     console.log(JSON.stringify(result, null, 2));
     if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (sub === 'diff') {
+    if (positionals.length < 2) {
+      throw new Error('diff 子命令需要两个方块快照 JSON 或 Java 世界目录参数');
+    }
+    const readSnap = async (raw) => {
+      const p = assertSafePath(raw, '对比目标');
+      if (!existsSync(p)) throw new Error(`目标不存在：${p}`);
+      if (p.toLowerCase().endsWith('.json')) {
+        const parsed = JSON.parse(readFileSync(p, 'utf8'));
+        return { blocks: parsed.blocks ?? parsed, meta: parsed.meta ?? {} };
+      }
+      const res = await verifyJavaWorld(p, { collectBlocks: true });
+      return {
+        blocks: res.collectedBlocks ?? [],
+        meta: { inputSha256: res.fileDigests?.['level.dat'] },
+      };
+    };
+    const [a, b] = await Promise.all([readSnap(positionals[0]), readSnap(positionals[1])]);
+    const diff = diffBlockSnapshots(a.blocks, b.blocks, a.meta, b.meta);
+    console.log(JSON.stringify(diff, null, 2));
+    return;
+  }
+
+  if (sub === 'bridge-audit') {
+    const targetArg = positionals[0];
+    if (!targetArg) throw new Error('bridge-audit 子命令需要 Java 世界目录或方块 JSON');
+    const targetPath = assertSafePath(targetArg, '塔桥核验路径');
+    if (!existsSync(targetPath)) throw new Error(`核验目标不存在：${targetPath}`);
+    const blocks = targetPath.toLowerCase().endsWith('.json')
+      ? JSON.parse(readFileSync(targetPath, 'utf8'))
+      : ((await verifyJavaWorld(targetPath, { collectBlocks: true })).collectedBlocks ?? []);
+    const report = auditTowerBridgeProfiles(Array.isArray(blocks) ? blocks : (blocks.blocks ?? []));
+    console.log(JSON.stringify(report, null, 2));
     return;
   }
 
@@ -205,7 +243,9 @@ async function main() {
     return;
   }
 
-  throw new Error(`未知子命令：${sub}（支持：plan、sample、run、verify、probe）`);
+  throw new Error(
+    `未知子命令：${sub}（支持：plan、sample、run、verify、probe、diff、bridge-audit）`,
+  );
 }
 
 main().catch((err) => {
