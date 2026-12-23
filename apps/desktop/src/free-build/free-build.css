@@ -1,0 +1,46 @@
+.fb-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fb-hotbar {
+  display: grid;
+  grid-template-columns: repeat(9, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.fb-slot {
+  height: 28px;
+  border-radius: 3px;
+  border: 1px solid var(--ui-rule);
+  background: var(--ui-field);
+  color: var(--ui-text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.fb-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.fb-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.fb-item {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 6px;
+  border: 1px solid var(--ui-rule);
+  border-radius: 4px;
+  background: var(--ui-raised);
+}
