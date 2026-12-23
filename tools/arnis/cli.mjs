@@ -198,7 +198,7 @@ async function main() {
       extractColumns: Boolean(values.extractColumns),
     });
     if (values.preset === 'tower-bridge') {
-      res.landmarkReport = assessTowerBridge({ use3d: false, hasModel122: false });
+      res.landmarkReport = assessTowerBridge();
     }
     console.log(JSON.stringify(res, null, 2));
     if (!res.ok) process.exitCode = 1;

@@ -94,33 +94,61 @@ export const TOWER_BRIDGE_SPEC = Object.freeze({
  * Never claim landmark restoration when 3DMR 122 is missing or skipped.
  */
 export function assessTowerBridge({
-  use3d = false,
-  hasModel122 = false,
+  use3d,
+  hasModel122,
+  placementLog = '',
   verifiedComponents = {},
 } = {}) {
-  const modelStatus = !use3d
-    ? 'skipped_no_3d_flag'
-    : hasModel122
-      ? 'present'
-      : 'skipped_missing_3dmr_122';
-  const landmarkRestored = modelStatus === 'present';
+  // Pinned Arnis can select its own drawing instead of the OSM-linked 3DMR model.
+  const entry = /^\s*Placed Tower Bridge \(([1-9]\d*) blocks\) from its building entry:/m.exec(
+    placementLog,
+  );
+  const dmr = /^\s*3DMR 122 — "Tower Bridge" by .+ \(license .+\)\s*$/m.test(placementLog);
+  const source =
+    use3d === false
+      ? null
+      : entry
+        ? 'arnis_building_entry'
+        : dmr || hasModel122 === true
+          ? '3dmr_122'
+          : null;
+  const modelStatus =
+    use3d === false
+      ? 'skipped_no_3d_flag'
+      : source !== null
+        ? 'present'
+        : hasModel122 === false
+          ? 'skipped_missing_3dmr_122'
+          : 'unverified';
+  const landmarkRestored =
+    modelStatus === 'present' &&
+    TOWER_BRIDGE_SPEC.components.every((key) => verifiedComponents[key] === 'verified');
   const items = TOWER_BRIDGE_SPEC.components.map((key) => {
     const provided = verifiedComponents[key];
     return {
       component: key,
       status:
-        provided ?? (landmarkRestored ? 'pending_verification' : 'not_restored_generic_osm_only'),
+        provided ??
+        (modelStatus.startsWith('skipped_')
+          ? 'not_restored_generic_osm_only'
+          : 'pending_verification'),
     };
   });
   return {
     spec: TOWER_BRIDGE_SPEC,
     modelRef: TOWER_BRIDGE_MODEL_REF,
     modelId: TOWER_BRIDGE_SPEC.threeDmrId,
+    placementSource: source,
+    entryBlocks: source === 'arnis_building_entry' ? Number(entry[1]) : null,
     modelStatus,
     landmarkRestored,
     warning: landmarkRestored
       ? null
-      : '3DMR 122 模型未加载或被跳过（离线 / --no-3d）。禁止以通用 OSM 桥梁替代后宣称塔桥地标已还原。',
+      : modelStatus === 'present'
+        ? '已有专用模型证据，桥体分项仍需存档回读。'
+        : modelStatus === 'unverified'
+          ? '暂无专用模型的放置证据。'
+          : '未确认专用模型，不能据此确认塔桥已还原。',
     components: items,
   };
 }

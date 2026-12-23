@@ -346,7 +346,8 @@ export async function verifyJavaWorld(worldDir, options = {}) {
       maxZ = Math.max(maxZ, summary.bounds.max[2]);
     }
     if (wantColumns) {
-      collectedBlocks.push(...summary.blocks);
+      // A single city region can exceed V8's function argument limit.
+      for (const block of summary.blocks) collectedBlocks.push(block);
       for (const key of summary.loadedColumns) loadedColumns.add(key);
     }
   }

@@ -200,6 +200,37 @@ test('Tower Bridge plan checks 1m and 768m budgets and never fakes missing 3DMR 
     assert.ok(smallPlan.input.stats.wikidata.includes('Q83125'));
     assert.ok(smallPlan.input.stats.threeDmrIds.includes('122'));
 
+    const entry = assessTowerBridge({
+      use3d: true,
+      placementLog: '  Placed Tower Bridge (80430 blocks) from its building entry: example',
+    });
+    assert.equal(entry.placementSource, 'arnis_building_entry');
+    assert.equal(entry.entryBlocks, 80430);
+    assert.equal(entry.landmarkRestored, false);
+    assert.equal(
+      assessTowerBridge({ use3d: true, placementLog: 'Fetching 1 3DMR model...' }).placementSource,
+      null,
+    );
+    assert.equal(
+      assessTowerBridge({
+        use3d: true,
+        placementLog: '    3DMR 122 — "Tower Bridge" by fixture (license 0)',
+      }).placementSource,
+      '3dmr_122',
+    );
+    const pending = assessTowerBridge({ use3d: true, hasModel122: true });
+    assert.equal(pending.landmarkRestored, false);
+    assert.equal(assessTowerBridge().modelStatus, 'unverified');
+    assert.equal(
+      assessTowerBridge({
+        use3d: true,
+        hasModel122: true,
+        verifiedComponents: Object.fromEntries(
+          TOWER_BRIDGE_SPEC.components.map((k) => [k, 'verified']),
+        ),
+      }).landmarkRestored,
+      true,
+    );
     const b768 = TOWER_BRIDGE_SPEC.eval768Bbox;
     const largePlan = createPlan({
       bbox: `${b768.minLat},${b768.minLng},${b768.maxLat},${b768.maxLng}`,
@@ -386,6 +417,30 @@ test('semantic readback decodes synthetic Java .mca world and Bedrock .mcworld',
     assert.equal(jv.features.water, 1);
     assert.deepEqual(jv.columnSample.columns.ground, [0, 0, 0, 0]);
     assert.deepEqual(jv.columnSample.columns.water, [1, null, null, null]);
+
+    // Exercise more than 130k non-air cells in one region without spreading an array into a call.
+    const dense = await nbt.write(
+      {
+        xPos: new nbt.Int32(0),
+        zPos: new nbt.Int32(0),
+        sections: Array.from({ length: 36 }, (_, i) => ({
+          Y: new nbt.Int8(i - 4),
+          block_states: { palette: [{ Name: 'minecraft:stone' }] },
+        })),
+      },
+      { endian: 'big', compression: null, bedrockLevel: false },
+    );
+    const zipped = deflateSync(dense);
+    assert.ok(zipped.length + 5 <= 4096);
+    const region = Buffer.alloc(12288);
+    region.writeUInt32BE(513, 0);
+    region.writeUInt32BE(zipped.length + 1, 8192);
+    region[8196] = 2;
+    zipped.copy(region, 8197);
+    writeFileSync(join(javaDir, 'region', 'r.0.0.mca'), region);
+    const large = await verifyJavaWorld(javaDir, { extractColumns: true });
+    assert.equal(large.totals.nonAirBlocks, 36 * 4096);
+    assert.equal(large.columnSample.columns.ground[0], 511);
 
     // 2. Build synthetic Bedrock .mcworld archive
     const bedrockPayload = await nbt.write(

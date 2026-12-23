@@ -76,7 +76,7 @@ export function createPlan(options) {
 
   const landmarkReport =
     options.preset === 'tower-bridge' || inputInfo?.stats?.wikidata?.includes('Q83125')
-      ? assessTowerBridge({ use3d, hasModel122: Boolean(options.hasModel122) })
+      ? assessTowerBridge({ use3d })
       : null;
 
   const deterministicSpec = {
@@ -467,7 +467,11 @@ export async function executePlan(
       toolVersion: probe?.version ?? null,
       planDigest: plan.planDigest,
       outputDigest: verification?.outputDigest ?? null,
-      landmarkReport: plan.landmarkReport,
+      // Only the placement log is evidence of the generator using this model.
+      // Standalone file verification cannot infer that from the palette alone.
+      landmarkReport: plan.landmarkReport
+        ? assessTowerBridge({ use3d: plan.deterministicSpec.use3d, placementLog: proc.stdout })
+        : null,
     };
 
     return {
