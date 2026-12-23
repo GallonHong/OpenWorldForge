@@ -1,4 +1,4 @@
-# 同学数据准备执行手册：`.mcstructure` 清洗、分桶与 GPT 标注
+# 数据准备执行手册：`.mcstructure` 清洗、分桶与 GPT 标注
 
 这份指南用于准备 **OpenWorldForge** 的首批 3D 建筑数据。遵循 **「一份数据、两种用途」** 目标：
 
