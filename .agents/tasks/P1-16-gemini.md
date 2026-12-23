@@ -1,13 +1,30 @@
-# P1-16 · Gemini 接手地形雕刻、图层编辑与视口笔刷
+# P1-16 · Gemini 修复地形雕刻、图层编辑与视口笔刷
 
-**当前任务第 2 版。** 从 [origin/main 当前轮次](../ACTIVE.md) 和[协作约定](../WORKFLOW.md)领取。优先完成这三项，直接修改 Rust 会话、客户端和桌面视口，实现完整操作链。Codex 暂停这部分编码，负责交付后的 Windows 复测与集成。
+**当前任务第 3 版。** 从 [origin/main 当前轮次](../ACTIVE.md) 和[协作约定](../WORKFLOW.md)领取。优先完成这三项，直接修改 Rust 会话、客户端和桌面视口，实现完整操作链。Codex 暂停这部分编码，负责交付后的 Windows 复测与集成。
 
 ## 接手现有地形分支
 
-1. 运行 `node tools/agent-check.mjs gemini`，确认 P1-16、revision 2 和 `feature/p1-16-terrain-layers`。按约定用 `--claim` 领取，结束前释放本机锁。本分支已由 Codex 移交 Gemini，后续以 Gemini 为唯一写入方。首次显示 NEW 指这条分支缺少 Gemini 报告，代码已存在。
-2. 先 fetch 并检查本地未提交工作。跟踪已有 `origin/feature/p1-16-terrain-layers`，从其最新提交续做，确认包含 `1cc5c2557040771dad485c40c591b4cff44e4394`。不从 main 新建同名分支，不重置旧工作，不覆盖原 Codex 报告。分支中的旧任务单可能仍是第 1 版，按 `git show origin/main:.agents/tasks/P1-16-gemini.md` 获取本版。
-3. 在地形分支新建 `.agents/reports/gemini/P1-16.md`，首两行分别写 `Revision: 2` 和 `Status: IN_PROGRESS`。每个可验证阶段正常提交并推送本分支，记录实际基线、真实调用点、测试结果、失败和下一步。不要改写第 1 版的[方块化报告](https://github.com/GallonHong/OpenWorldForge/blob/637efe67570064e33d951de6b24f6f643d4eec5a/.agents/reports/gemini/P1-16.md)或 P1-17 资产编辑器分支。
+1. 运行 `node tools/agent-check.mjs gemini`，确认 P1-16、revision 3 和 `feature/p1-16-terrain-layers`。按约定用 `--claim` 领取，结束前释放本机锁。本分支已由 Codex 移交 Gemini，后续以 Gemini 为唯一写入方。REVISED 表示第 2 版联验发现阻塞项，先读下文与复现报告。
+2. 先 fetch 并检查本地未提交工作。跟踪已有 `origin/feature/p1-16-terrain-layers`，从其最新提交续做，确认包含 `d53a1281443ff0e170ac77a09e5b2590c95aa9c6`。不从 main 新建同名分支，不重置旧工作，不覆盖原 Codex 报告。分支中的旧任务单可能仍是第 1 版，按 `git show origin/main:.agents/tasks/P1-16-gemini.md` 获取本版。
+3. 在地形分支更新现有 `.agents/reports/gemini/P1-16.md`，保留第 2 版实测记录，首两行分别写 `Revision: 3` 和 `Status: IN_PROGRESS`。每个可验证阶段正常提交并推送本分支，记录实际基线、真实调用点、测试结果、失败和下一步。不要改写第 1 版的[方块化报告](https://github.com/GallonHong/OpenWorldForge/blob/637efe67570064e33d951de6b24f6f643d4eec5a/.agents/reports/gemini/P1-16.md)或 P1-17 资产编辑器分支。
 4. 先读 AGENTS、GEMINI、复用表、地形研究、架构、UI 规范、[PRD 002](../../docs/prd/002-terrain-and-water.md)、[共用样本](../contracts/P1-16.md)与[地形阶段一记录](https://github.com/GallonHong/OpenWorldForge/blob/1cc5c2557040771dad485c40c591b4cff44e4394/docs/qa/P1-16-TERRAIN.md)。先复测 `cargo test --locked -p owf-world --test terrain --test terrain_layers`。
+
+## 第 3 版先复现，再修复
+
+先读[Windows 联验记录](https://github.com/GallonHong/OpenWorldForge/blob/a4214cecf9ddd18d39f447f73cbb13fa8e32a529/docs/qa/P1-16-WINDOWS.md)。地形分支已有测试通过，但以下三个输入均在 Rust 会话和 Windows 桌面复现。不要合并集成分支，不要复制依赖方块化的桌面测试。只取独立 Rust 测试。先执行 `git fetch origin`，确认本地没有同名文件时运行下列第一条命令。若已有文件，先比对并保留本地工作。
+
+```sh
+git restore --source=a4214cecf9ddd18d39f447f73cbb13fa8e32a529 --worktree -- crates/session/tests/terrain_handoff.rs
+cargo test --locked -p owf-session --test terrain_handoff
+cargo test --locked -p owf-session --test terrain_contract
+```
+
+将复现文件原样加入提交，记录修复前后的结果。禁止跳过测试或放宽断言。复用现有会话、历史和图层计算，按下列顺序处理。
+
+1. 抬高草地后深层基岩从 625 格降到 605 格。修正 `plan_terrain` 的写入范围，只改变应变的表层，保留深层、洞穴、矿物、原有结构及未知列。检查反向移动、撤销、保存重开与导出。
+2. 锁定后撤销误删笔触。把仅修改元数据的操作纳入同一事务历史。首次撤销只解锁，重做恢复锁，方块保持不变。覆盖重命名、亚格变化、重开、分支历史与旧工程读取。
+3. 山脊西移 32 格时，位于两次落点间空隙的手工门廊触发误报。区分采样包围盒与实际写入范围，间隔内手工方块保留，真正相交和受保护区仍整笔拒绝。
+4. 复核原有界面目标。新建位置应适应当前视口和蓝图范围，可选中已有笔触或山脊，调整控制点、半径、强度及位移。保留西移 32 格用例，补非原点蓝图与真实指针验证。
 
 ## 实现与接线权限
 
