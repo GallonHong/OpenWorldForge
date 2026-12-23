@@ -3,7 +3,7 @@ body {
 }
 main {
   display: grid;
-  grid-template-rows: 36px 44px minmax(0, 1fr) 28px;
+  grid-template-rows: 36px 44px minmax(0, 1fr) auto 28px;
   height: 100dvh;
   overflow: hidden;
 }
@@ -337,6 +337,7 @@ canvas {
   border: 1px solid #ffffff20;
 }
 footer {
+  grid-row: 5;
   font-size: var(--ui-small);
   color: var(--ui-muted);
   border-top: 1px solid var(--ui-edge);
