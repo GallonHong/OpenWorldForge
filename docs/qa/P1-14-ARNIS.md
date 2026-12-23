@@ -7,7 +7,7 @@
 
 ## 1. 上游核查与差异记录
 
-- **固定上游**：`louis-e/arnis` `00ca325cf42482c992eb1d1af2af701b695987d3`（`v3.6.0`，`Apache-2.0`，仓库外浅克隆于 `/Users/gallonhong/Desktop/openworldforge/owf-arnis-ref` 并执行 `cargo build --release --no-default-features`，耗时 `2m 22s`，未提交二进制产物）。
+- **固定上游**：`louis-e/arnis` `00ca325cf42482c992eb1d1af2af701b695987d3`（`v3.6.0`，`Apache-2.0`，仓库外浅克隆于 `<external>/owf-arnis-ref` 并执行 `cargo build --release --no-default-features`，耗时 `2m 22s`，未提交二进制产物）。
 - **塔桥对照**：`ysimonx/3dmr-landmarks` `3ac553079f0c3dfa5572566e074b687f7ef81c4e`（`world/tbr_modele.py`），仅作朝向（`22.65°`）、高程（桥墩 `-4..9 m`、主塔 `8.8..47 m`/塔尖 `65 m`、桥面 `8.6..9.6 m`、高位人行道 `42..46 m`、悬索 `14..44 m`）与材质对照，未复制脚本或模型。
 - **直接复用**：相对路径只读动态引入工作区已有 `packages/client/node_modules/nbtify/dist/index.js` 与 `packages/client/node_modules/@zip.js/zip.js/index.js`；未另写 NBT 引擎，未修改 `package.json`。
 - **实际二进制参数探测（`probe`）发现的差异**：
@@ -72,3 +72,9 @@ node tools/arnis/cli.mjs probe --bin ../owf-arnis-ref/target/release/arnis
 2. Bedrock `.mcworld` 已完成 ZIP、`levelname.txt`、`level.dat` 与 `db/` 文件存在性回读，尚未接入完整 LevelDB 子区块方块解码。
 3. 伦敦塔桥 `3DMR 122` 未联网拉取，因此 `landmarkRestored` 严格保持 `false`。
 4. 未在 Minecraft Java / Bedrock 客户端实机打开生成存档；Windows 端测试与 CI 由 Codex（GPT）负责。
+
+## Windows 独立复测
+
+在 Gemini 提交 `4c72b0b` 上运行 `node --test tools/arnis/arnis.test.mjs`，首次 7/8 通过。Windows 无法直接运行测试里的 POSIX 脚本，同步启动失败又触发了未初始化的定时器引用。现使用 Node 作为跨平台模拟进程，原样传递 Arnis 参数和中文路径。运行器在启动前初始化清理状态，取消信号也覆盖版本探测。回读不通过时保留失败证据，只清理临时目录。既有目标只能移除仍为空的目录。
+
+复测 8/8 通过。覆盖同步失败、预先取消、运行中取消、进程超时、覆盖保护、无效产物不发布、合成 Java 区域与基岩存档回读。未在 Windows 运行真实 Arnis 二进制或加载塔桥模型。Mac 上的真实工具记录与本次模拟进程验证分开计数。

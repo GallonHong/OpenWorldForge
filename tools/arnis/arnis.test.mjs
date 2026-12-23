@@ -1,15 +1,7 @@
 // Automated tests for P1-14 tools/arnis (Node 24 node:test).
 // Mock subprocess tests are explicitly separated from real Arnis binary execution.
 import assert from 'node:assert/strict';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -246,66 +238,64 @@ test('mock subprocess runner: requires --execute, handles spaces/Chinese, failur
     // Must refuse implicit execution.
     await assert.rejects(() => executePlan(plan, { bin: 'echo', execute: false }), /拒绝隐式执行/);
 
-    // Mock script: exit 1 (failure leaves outputDir uncreated).
-    const failBin = join(dir, 'mock-fail.sh');
-    writeFileSync(failBin, '#!/bin/sh\necho "mock failure" >&2\nexit 1\n');
-    chmodSync(failBin, 0o755);
-    const failRes = await executePlan(plan, { bin: failBin, execute: true, skipProbe: true });
+    // Run a local Node fixture with the actual CLI arguments, without a shell on either OS.
+    const fixture = join(dir, '模拟 工具.mjs');
+    const argLog = join(dir, 'argv.txt');
+    writeFileSync(
+      fixture,
+      `
+      import {mkdirSync, writeFileSync} from 'node:fs';
+      import {join} from 'node:path';
+      const [mode,log,...args]=process.argv.slice(2);
+      if(mode==='fail') process.exit(1);
+      if(mode==='slow') setTimeout(()=>{},10000);
+      else {
+        writeFileSync(log, JSON.stringify(args));
+        const out=join(args[args.indexOf('--output-dir')+1],'Arnis World');
+        mkdirSync(out,{recursive:true});
+        writeFileSync(join(out,'level.dat'),'');
+      }
+    `,
+    );
+    const runMock = (mode, options = {}) =>
+      executePlan(
+        { ...plan, argv: [fixture, mode, argLog, ...plan.argv] },
+        { bin: process.execPath, execute: true, skipProbe: true, ...options },
+      );
+    const badBin = await runMock('fail', { bin: 'invalid\0name' });
+    assert.equal(badBin.evidence.cli_started, false);
+    assert.ok(badBin.process.spawnError);
+    const early = await runMock('slow', { signal: AbortSignal.abort(), skipProbe: false });
+    assert.equal(early.probe.available, false);
+    assert.equal(early.evidence.cli_started, false);
+    assert.equal(early.process.cancelled, true);
+    const failRes = await runMock('fail');
     assert.equal(failRes.ok, false);
     assert.equal(failRes.evidence.cli_started, true);
+    assert.equal(failRes.process.code, 1);
     assert.equal(failRes.evidence.files_found, false);
     assert.equal(existsSync(outDir), false);
 
-    // Mock script: sleep longer than timeout.
-    const slowBin = join(dir, 'mock-slow.sh');
-    writeFileSync(slowBin, '#!/bin/sh\nsleep 10\n');
-    chmodSync(slowBin, 0o755);
-    const slowRes = await executePlan(plan, { bin: slowBin, execute: true, skipProbe: true });
+    const slowRes = await runMock('slow');
     assert.equal(slowRes.ok, false);
     assert.equal(slowRes.process.timedOut, true);
     assert.equal(existsSync(outDir), false);
 
-    // Mock script: cancelled via AbortSignal.
-    const ac = new AbortController();
-    setTimeout(() => ac.abort(), 120);
-    const cancelRes = await executePlan(plan, {
-      bin: slowBin,
-      execute: true,
-      skipProbe: true,
-      signal: ac.signal,
-    });
+    const cancelRes = await runMock('slow', { signal: AbortSignal.timeout(120) });
     assert.equal(cancelRes.ok, false);
     assert.equal(cancelRes.process.cancelled, true);
     assert.equal(existsSync(outDir), false);
 
-    // Mock script: records argv cleanly (no shell splitting) and checks overwrite guard.
-    const argLog = join(dir, 'argv.txt');
-    const okBin = join(dir, 'mock-ok.sh');
-    writeFileSync(
-      okBin,
-      `#!/bin/sh
-printf "%s\\n" "$@" > "${argLog}"
-OUT=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --output-dir) OUT="$2"; shift 2 ;;
-    *) shift ;;
-  esac
-done
-mkdir -p "$OUT/Arnis World"
-touch "$OUT/Arnis World/level.dat"
-`,
-    );
-    chmodSync(okBin, 0o755);
-    const mockRes = await executePlan(plan, {
-      bin: okBin,
-      execute: true,
-      skipProbe: true,
-      verify: false,
-    });
+    const invalid = await runMock('ok');
+    assert.equal(invalid.ok, false);
+    assert.equal(invalid.stage, 'verification');
+    assert.equal(existsSync(outDir), false);
+    const mockRes = await runMock('ok', { verify: false });
     assert.equal(mockRes.ok, true);
     assert.equal(mockRes.evidence.files_found, true);
-    const logged = readFileSync(argLog, 'utf8').trim().split('\n');
+    await assert.rejects(() => runMock('ok'), /拒绝覆盖/);
+    assert.ok(existsSync(join(outDir, 'Arnis World', 'level.dat')));
+    const logged = JSON.parse(readFileSync(argLog, 'utf8'));
     assert.ok(logged.includes(osmFile), 'path with Chinese/spaces stayed a single argv element');
     assert.ok(
       logged.includes('--christmas') && logged.includes('off'),

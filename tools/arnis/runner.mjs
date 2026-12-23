@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdtempSync,
   readdirSync,
+  rmdirSync,
   rmSync,
   renameSync,
   statSync,
@@ -169,6 +170,7 @@ function runSubprocess(bin, argv, { cwd, timeoutMs, signal, env, maxOutputBytes 
     let cancelled = false;
     let spawnError = null;
     let settled = false;
+    let timer, onAbort, child;
 
     const finish = (code, exitSignal) => {
       if (settled) return;
@@ -177,7 +179,7 @@ function runSubprocess(bin, argv, { cwd, timeoutMs, signal, env, maxOutputBytes 
       if (signal && onAbort) signal.removeEventListener('abort', onAbort);
       const finishedAt = new Date().toISOString();
       resolvePromise({
-        started: spawnError === null,
+        started: child?.pid !== undefined && spawnError === null,
         code,
         signal: exitSignal ?? null,
         timedOut,
@@ -216,12 +218,12 @@ function runSubprocess(bin, argv, { cwd, timeoutMs, signal, env, maxOutputBytes 
       }
     };
 
-    let child;
     try {
       child = spawn(bin, argv, {
         cwd,
         env: env ?? process.env,
         shell: false,
+        windowsHide: true,
         detached: useProcessGroup,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -231,7 +233,7 @@ function runSubprocess(bin, argv, { cwd, timeoutMs, signal, env, maxOutputBytes 
       return;
     }
 
-    const onAbort = () => {
+    onAbort = () => {
       cancelled = true;
       terminateTree('SIGTERM');
       setTimeout(() => {
@@ -240,7 +242,7 @@ function runSubprocess(bin, argv, { cwd, timeoutMs, signal, env, maxOutputBytes 
     };
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
-    const timer =
+    timer =
       timeoutMs && timeoutMs > 0
         ? setTimeout(() => {
             timedOut = true;
@@ -273,8 +275,8 @@ function runSubprocess(bin, argv, { cwd, timeoutMs, signal, env, maxOutputBytes 
 /**
  * Probe an Arnis binary's actual version and supported flags.
  */
-export async function probeBinary(bin, { timeoutMs = 15_000 } = {}) {
-  const versionRes = await runSubprocess(bin, ['--version'], { timeoutMs });
+export async function probeBinary(bin, { timeoutMs = 15_000, signal } = {}) {
+  const versionRes = await runSubprocess(bin, ['--version'], { timeoutMs, signal });
   if (!versionRes.started) {
     return {
       available: false,
@@ -284,7 +286,11 @@ export async function probeBinary(bin, { timeoutMs = 15_000 } = {}) {
       flags: [],
     };
   }
-  const helpRes = await runSubprocess(bin, ['--help'], { timeoutMs, maxOutputBytes: 256_000 });
+  const helpRes = await runSubprocess(bin, ['--help'], {
+    timeoutMs,
+    signal,
+    maxOutputBytes: 256_000,
+  });
   const helpText = `${helpRes.stdout}\n${helpRes.stderr}`;
   const flagMatches = [...new Set(helpText.match(/--[a-z][a-z0-9-]*/g) ?? [])].sort();
   return {
@@ -308,7 +314,7 @@ function moveDirectorySafe(src, dest) {
     renameSync(src, dest);
   } catch (err) {
     if (err.code === 'EXDEV') {
-      cpSync(src, dest, { recursive: true, errorOnExist: true });
+      cpSync(src, dest, { recursive: true, force: false, errorOnExist: true });
       rmSync(src, { recursive: true, force: true });
     } else {
       throw err;
@@ -357,7 +363,7 @@ export async function executePlan(
     forbidExisting: true,
   });
 
-  const probe = skipProbe ? null : await probeBinary(bin);
+  const probe = skipProbe ? null : await probeBinary(bin, { signal });
   const stagingRoot = mkdtempSync(join(tmpdir(), 'owf-arnis-stage-'));
   const stagingOut = join(stagingRoot, 'out');
   const argv = plan.argv.map((item) =>
@@ -428,13 +434,29 @@ export async function executePlan(
         cliStarted: true,
         extractColumns: plan.deterministicSpec.format === 'java',
       });
+      if (!verification.ok) {
+        return {
+          ok: false,
+          stage: 'verification',
+          error: verification.error ?? '生成世界未通过回读',
+          evidence: verification.evidence,
+          probe,
+          argv,
+          process: proc,
+          planDigest: plan.planDigest,
+          deterministicSpec: plan.deterministicSpec,
+          runtime: proc.runtime,
+          verification,
+        };
+      }
     }
 
     // Re-check overwrite protection right before committing from staging to final outputDir.
     assertSafeOutputPath(finalOutputDir, { allowEmptyDir: true, forbidExisting: true });
     mkdirSync(dirname(finalOutputDir), { recursive: true });
     if (existsSync(finalOutputDir)) {
-      rmSync(finalOutputDir, { recursive: true });
+      // Refuse a directory that gained any content since the last check.
+      rmdirSync(finalOutputDir);
     }
     moveDirectorySafe(stagingOut, finalOutputDir);
     const relName = artifactPath.slice(stagingOut.length + 1);
