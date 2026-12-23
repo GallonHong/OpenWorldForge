@@ -15,6 +15,7 @@ export class WorldTileCoordinator {
   private readonly cache = new Map<string, ChunkTileRecord>();
   private readonly bookmarks: WorldBookmark[] = [];
   private cachePeak = 0;
+  private evictions = 0;
   private discardedStale = 0;
   private cancelledCount = 0;
 
@@ -37,6 +38,17 @@ export class WorldTileCoordinator {
 
   getCachePeak(): number {
     return this.cachePeak;
+  }
+
+  getEvictionCount(): number {
+    return this.evictions;
+  }
+
+  forceEvictAll(): number {
+    const count = this.cache.size;
+    this.cache.clear();
+    this.evictions += count;
+    return count;
   }
 
   getDiscardedStaleCount(): number {
@@ -103,6 +115,7 @@ export class WorldTileCoordinator {
     while (this.cache.size > this.cacheBudget) {
       const oldest = this.cache.keys().next().value!;
       this.cache.delete(oldest);
+      this.evictions += 1;
     }
     this.cachePeak = Math.max(this.cachePeak, this.cache.size);
     return { accepted: true, record };

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   chunkCenterToWorld,
   locateWorldCoord,
+  measureOverviewRoundTrip,
+  runCoordinatorMicroBenchmark,
   runOverviewBenchmark,
   WorldTileCoordinator,
 } from './index';
@@ -84,12 +86,58 @@ describe('world-browser (P1-25)', () => {
     expect(coord.getTile(0, 0)).toBeUndefined();
   });
 
-  it('benchmarks 1024^2 vs 4096^2 under identical cache budget', () => {
-    const b1024 = runOverviewBenchmark(1024, 6, 48);
+  it('benchmarks 1024^2 vs 4096^2 with genuine LRU eviction and marks unwired metrics unmeasured', () => {
+    const b1024 = runCoordinatorMicroBenchmark(1024, 6, 48);
     const b4096 = runOverviewBenchmark(4096, 6, 48);
+    expect(b1024.benchmarkKind).toBe('coordinator_microbenchmark');
+    expect(b4096.benchmarkKind).toBe('coordinator_microbenchmark');
     expect(b1024.readOnly).toBe(true);
     expect(b4096.readOnly).toBe(true);
-    expect(b1024.cachePeakTiles).toBeLessThanOrEqual(48);
-    expect(b4096.cachePeakTiles).toBeLessThanOrEqual(48);
+    expect(b1024.cachePeakTiles).toBe(48);
+    expect(b4096.cachePeakTiles).toBe(48);
+    expect(b4096.endpointDistanceBlocks).toBe(2048);
+    expect(b4096.evictionCount).toBeGreaterThan(0);
+    expect(b4096.tripLatenciesMs).toHaveLength(10);
+    expect(b4096.firstPickableMs).toBeNull();
+    expect(b4096.diskReadMs).toBeNull();
+    expect(b4096.unmeasuredMetrics).toEqual(
+      expect.arrayContaining(['diskReadMs', 'realViewportPickableMs', 'firstPickableMs']),
+    );
+  });
+
+  it('supports injectable loaders, pickable receipts, forced eviction, and cancellation across 2048-block round trips', async () => {
+    const report = await measureOverviewRoundTrip({
+      worldSideBlocks: 4096,
+      viewSideChunks: 6,
+      cacheBudgetTiles: 48,
+      endpointDistanceBlocks: 2048,
+      roundTrips: 10,
+      forceEvictBetweenTrips: true,
+      loadTile: async () => ({ status: 'loaded', diskReadMs: 0.25 }),
+      onViewportPickable: async () => 1.5,
+    });
+    expect(report.benchmarkKind).toBe('injectable_roundtrip');
+    expect(report.cancelled).toBe(false);
+    expect(report.completedTrips).toBe(10);
+    expect(report.endpointDistanceBlocks).toBe(2048);
+    expect(report.evictionCount).toBeGreaterThan(0);
+    expect(report.cachePeakTiles).toBeLessThanOrEqual(48);
+    expect(report.diskReadMs).toBeGreaterThan(0);
+    expect(report.realViewportPickableMs).toBeGreaterThan(0);
+    expect(report.firstPickableMs).toBe(1.5);
+    expect(report.unmeasuredMetrics).toEqual([]);
+
+    const cancelled = await measureOverviewRoundTrip({
+      worldSideBlocks: 4096,
+      viewSideChunks: 6,
+      cacheBudgetTiles: 48,
+      roundTrips: 10,
+      cancelAfterTrips: 3,
+    });
+    expect(cancelled.cancelled).toBe(true);
+    expect(cancelled.completedTrips).toBe(3);
+    expect(cancelled.unmeasuredMetrics).toEqual(
+      expect.arrayContaining(['diskReadMs', 'realViewportPickableMs']),
+    );
   });
 });

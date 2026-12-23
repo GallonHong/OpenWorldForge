@@ -19,3 +19,11 @@
 ## 3. 尚未验证项
 
 - 真实超大型世界目录、Rust 分区索引与桌面主入口接线、Windows WebView2 E2E 交由 Codex。
+
+## 4. 第 2 版返工 · 真实 LRU 淘汰、2048 格往返与可注入回执测量
+
+- 复现前现象（`945236b`）：`runOverviewBenchmark(4096,6,48)` 仅写入 46 块（峰值 46 < 48 零淘汰），`firstPickableMs` 未等待可拾取回执，`roundTrip10Ms` 非两点 10 次往返。
+- 修复内容：
+  - `WorldTileCoordinator` 增加 `evictions` 计数、`getEvictionCount()` 与 `forceEvictAll()`。
+  - 重命名明确协调器微基准 `runCoordinatorMicroBenchmark`（`runOverviewBenchmark` 作兼容别名），在相距 2048 格的两端 A↔B（`2×36=72 > 48`）往返 10 次触发真实淘汰，记录 `tripLatenciesMs`、`p95TripMs`、`evictionCount`，未接线的 `diskReadMs`/`realViewportPickableMs`/`firstPickableMs` 显式返回 `null` 并列于 `unmeasuredMetrics`。
+  - 新增异步测量入口 `measureOverviewRoundTrip`，支持注入 `loadTile`、`onViewportPickable`、`forceEvictBetweenTrips` 与 `cancelAfterTrips`。

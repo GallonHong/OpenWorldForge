@@ -45,11 +45,52 @@ export interface TileLoadResult {
 }
 
 export interface OverviewBenchmarkMetrics {
+  readonly benchmarkKind: 'coordinator_microbenchmark';
   readonly worldSideBlocks: number;
   readonly viewSideChunks: number;
   readonly cacheBudgetTiles: number;
-  readonly firstPickableMs: number;
+  readonly endpointDistanceBlocks: number;
+  readonly roundTrips: number;
+  readonly firstPickableMs: number | null;
+  readonly simulatedFirstViewMs: number;
   readonly roundTrip10Ms: number;
+  readonly diskReadMs: number | null;
+  readonly realViewportPickableMs: number | null;
   readonly cachePeakTiles: number;
+  readonly evictionCount: number;
+  readonly tripLatenciesMs: readonly number[];
+  readonly p95TripMs: number;
+  readonly unmeasuredMetrics: readonly string[];
   readonly readOnly: true;
+}
+
+export interface RoundTripMeasureOptions {
+  readonly worldSideBlocks: number;
+  readonly viewSideChunks?: number;
+  readonly cacheBudgetTiles?: number;
+  readonly roundTrips?: number;
+  readonly endpointDistanceBlocks?: number;
+  readonly cancelAfterTrips?: number;
+  readonly forceEvictBetweenTrips?: boolean;
+  readonly loadTile?: (
+    chunkX: number,
+    chunkZ: number,
+    signal: AbortSignal,
+  ) => Promise<{
+    status: ChunkTileStatus;
+    diskReadMs?: number;
+    diagnostic?: string;
+  }>;
+  readonly onViewportPickable?: (
+    endpoint: 'A' | 'B',
+    tripIndex: number,
+    visibleCount: number,
+  ) => Promise<number>;
+}
+
+export interface RoundTripMeasureReport extends Omit<OverviewBenchmarkMetrics, 'benchmarkKind'> {
+  readonly benchmarkKind: 'injectable_roundtrip';
+  readonly cancelled: boolean;
+  readonly completedTrips: number;
+  readonly simulatedCoordinatorMs: number;
 }
