@@ -59,7 +59,7 @@ pub(super) fn brush(state: &BlockState) -> Brush {
             .collect(),
     }
 }
-fn cost(b: &Brush) -> Result<usize> {
+pub(super) fn cost(b: &Brush) -> Result<usize> {
     Ok(serde_json::to_vec(b).map_err(|_| "方块属性无效")?.len() + b.properties.len() * 80)
 }
 

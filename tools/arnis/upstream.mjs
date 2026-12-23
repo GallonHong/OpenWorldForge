@@ -61,6 +61,13 @@ export const TOWER_BRIDGE_SPEC = Object.freeze({
     maxLng: -0.07345,
     label: '1 格/米小样本（约 267×263 m）',
   }),
+  eval445Bbox: Object.freeze({
+    minLat: 51.50352,
+    minLng: -0.07855,
+    maxLat: 51.50756,
+    maxLng: -0.07213,
+    label: 'Windows 实测 445×450 m 范围（覆盖双桥头）',
+  }),
   eval768Bbox: Object.freeze({
     minLat: 51.50209,
     minLng: -0.08088,

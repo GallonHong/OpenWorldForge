@@ -1,18 +1,17 @@
-# P1-15 · MCP 编辑事务、真实世界补齐与建筑规划
+# P1-16 · 地形图层与智能方块化
 
 ```text
-Round: P1-15
-Next: P1-16
-Revision: 1
+Round: P1-16
+Next: P1-17
+Parallel: P1-17 P1-18 P1-19 P1-20
+Revision: 2
 State: ACTIVE
-gemini: feature/p1-15-arnis-buildings
-codex: feature/p1-15-mcp-session
+gemini: feature/p1-16-terrain-layers
+codex: feature/p1-16-integration
 ```
 
-[P1-14 已验收](rounds/P1-14.md) · [塔桥实测](../docs/qa/P1-14-WINDOWS.md) · [协作约定](WORKFLOW.md) · [路线图](ROADMAP.md)
+[P1-15](rounds/P1-15.md) 已完成。按[协作约定](WORKFLOW.md)使用 `node tools/agent-check.mjs codex` 或 `node tools/agent-check.mjs gemini`。P1-16 继续作为当前集成轮。**第 2 版交接优先于第 1 版分工。** Gemini 是地形雕刻、图层编辑和视口笔刷的唯一实现负责人，直接续做现有地形分支 `1cc5c25`，不要从 main 重建。Codex 已停止地形实现，等 Gemini 交付后负责审查、Windows 复测与集成。
 
-从含本任务的最新 origin/main 起步，记录实际 SHA。按角色运行 `node tools/agent-check.mjs codex` 或 `node tools/agent-check.mjs gemini`，写入前领取本机锁。
+[Gemini 地形接手任务](./tasks/P1-16-gemini.md) · [Codex 验收任务](./tasks/P1-16-codex.md) · [河湾样本](./contracts/P1-16.md)
 
-- [Codex](tasks/P1-15-codex.md) 负责 Rust 会话与 MCP 的一致性、失败恢复和最终联调。
-- [Gemini](tasks/P1-15-gemini.md) 先做基岩子区块、桥下铺面、塔桥证据和重放差异，再做 AI 建筑规划器与返工样本。任务可分阶段交付。
-- [共用契约](contracts/P1-15.md)规定第一扇窗户的受限改建。双方各自完成报告且对应 CI 通过后，可按 `--next` 独立领取[已授权的 P1-16](rounds/P1-16.md)。不提前切换另一角色，不自动启动 P1-17。
+已授权并行开发 [P1-17 资产实例](rounds/P1-17.md)、[P1-18 道路样式](rounds/P1-18.md)、[P1-19 桥梁接驳](rounds/P1-19.md)、[P1-20 街区联动](rounds/P1-20.md)。按[并行领取规则](WORKFLOW.md)读取主线分工，复用[共同小桥](contracts/SMART-BRIDGE.md)。Gemini 下次检查优先处理 P1-16 第 2 版，保留已交付的方块化 `637efe6` 和资产编辑器 `8e7516b`。P1-17 至 P1-20 的分工不变。集成按轮次顺序，不自动开启 P1-21。

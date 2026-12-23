@@ -2,7 +2,9 @@
 // Default subcommand is read-only `plan`. Actual execution requires explicit `--execute`.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { auditTowerBridgeProfiles } from './bridge-audit.mjs';
 import { CONTRACT_SAMPLE, validateTerrainColumns } from './columns.mjs';
+import { diffBlockSnapshots, sanitizeManifest } from './diff.mjs';
 import { createPlan, executePlan, probeBinary } from './runner.mjs';
 import { buildSyntheticRiverSample, buildTowerBridgeOfflineSample } from './sample.mjs';
 import { ARNIS_UPSTREAM, assessTowerBridge, TOWER_BRIDGE_SPEC } from './upstream.mjs';
@@ -16,6 +18,8 @@ const HELP = `OpenWorldForge Arnis CLI (P1-14, Node 24 stdlib)
   node tools/arnis/cli.mjs sample [选项]     生成确定性原创离线 .osm / Overpass JSON 样本
   node tools/arnis/cli.mjs run [选项]        运行外部 Arnis（必须显式传 --execute）
   node tools/arnis/cli.mjs verify <路径>     核验 Java 世界目录、Bedrock .mcworld 或地形列 JSON
+  node tools/arnis/cli.mjs bridge-audit <路径>  抽查固定塔桥 445×450 的 Java 世界、基岩 .mcworld 或快照 JSON
+  node tools/arnis/cli.mjs diff <之前> <之后>   比较两份世界或方块快照
   node tools/arnis/cli.mjs probe --bin <路径> 探测 Arnis 版本与参数能力
 
 常用选项:
@@ -36,6 +40,7 @@ const HELP = `OpenWorldForge Arnis CLI (P1-14, Node 24 stdlib)
   --execute               显式允许启动外部 Arnis 进程
   --timeout-ms <ms>       超时毫秒数（1000..1800000）
   --manifest-out <file>   写入机器可读清单 JSON（拒绝覆盖）
+  --canonical-digest      verify 时按坐标、图层和方块状态计算摘要
   --extract-columns       Java 回读时提取 P1-14 地形列样本
   --json-format           sample 子命令输出 Overpass JSON（默认 .osm XML）
 `;
@@ -59,6 +64,7 @@ const COMMON_SCHEMA = {
   '--execute': { key: 'execute', type: 'boolean' },
   '--timeout-ms': { key: 'timeoutMs', type: 'string' },
   '--manifest-out': { key: 'manifestOut', type: 'string' },
+  '--canonical-digest': { key: 'canonicalDigest', type: 'boolean' },
   '--extract-columns': { key: 'extractColumns', type: 'boolean' },
   '--out': { key: 'out', type: 'string' },
   '--json-format': { key: 'jsonFormat', type: 'boolean' },
@@ -151,7 +157,7 @@ async function main() {
   if (sub === 'plan') {
     const plan = createPlan(buildPlanOptions(values));
     if (values.manifestOut) {
-      writeNewFile(values.manifestOut, JSON.stringify(plan, null, 2) + '\n');
+      writeNewFile(values.manifestOut, JSON.stringify(sanitizeManifest(plan), null, 2) + '\n');
     }
     console.log(JSON.stringify(plan, null, 2));
     return;
@@ -170,10 +176,56 @@ async function main() {
       execute: true,
     });
     if (values.manifestOut) {
-      writeNewFile(values.manifestOut, JSON.stringify(result, null, 2) + '\n');
+      writeNewFile(values.manifestOut, JSON.stringify(sanitizeManifest(result), null, 2) + '\n');
     }
     console.log(JSON.stringify(result, null, 2));
     if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (sub === 'diff') {
+    if (positionals.length < 2) {
+      throw new Error('diff 子命令需要两个世界或方块快照 JSON 参数');
+    }
+    const readSnap = async (raw) => {
+      const p = assertSafePath(raw, '对比目标');
+      if (!existsSync(p)) throw new Error(`目标不存在：${p}`);
+      if (p.toLowerCase().endsWith('.json')) {
+        const parsed = JSON.parse(readFileSync(p, 'utf8'));
+        const blocks = Array.isArray(parsed) ? parsed : (parsed.blocks ?? parsed.collectedBlocks);
+        if (!Array.isArray(blocks)) throw new Error('缺少方块快照');
+        return { blocks, meta: parsed.meta ?? {} };
+      }
+      const res = await verifyOutputTarget(p, undefined, { collectBlocks: true });
+      if (!res.ok) throw new Error(res.dbDecodeError ?? res.error ?? '世界回读失败');
+      // level.dat contains runtime metadata. It is not a digest of the OSM input.
+      return { blocks: res.collectedBlocks ?? res.blocks, meta: {} };
+    };
+    const [a, b] = await Promise.all([readSnap(positionals[0]), readSnap(positionals[1])]);
+    const diff = diffBlockSnapshots(a.blocks, b.blocks, a.meta, b.meta);
+    console.log(JSON.stringify(diff, null, 2));
+    return;
+  }
+
+  if (sub === 'bridge-audit') {
+    const targetArg = positionals[0];
+    if (!targetArg)
+      throw new Error('bridge-audit 子命令需要 Java 世界目录、基岩 .mcworld 或方块 JSON');
+    const targetPath = assertSafePath(targetArg, '塔桥核验路径');
+    if (!existsSync(targetPath)) throw new Error(`核验目标不存在：${targetPath}`);
+    const snapshot = targetPath.toLowerCase().endsWith('.json')
+      ? JSON.parse(readFileSync(targetPath, 'utf8'))
+      : await verifyOutputTarget(targetPath, values.format, { collectBlocks: true });
+    if (snapshot.ok === false)
+      throw new Error(snapshot.dbDecodeError ?? snapshot.error ?? '世界回读失败');
+    const blocks = Array.isArray(snapshot)
+      ? snapshot
+      : (snapshot.collectedBlocks ?? snapshot.blocks);
+    if (!Array.isArray(blocks) || !blocks.length) throw new Error('没有可校验的方块');
+    const report = auditTowerBridgeProfiles(blocks, {
+      profile: (values.format ?? snapshot.format) === 'bedrock' ? 'bedrock-122' : 'java-entry',
+    });
+    console.log(JSON.stringify(report, null, 2));
     return;
   }
 
@@ -196,6 +248,7 @@ async function main() {
     }
     const res = await verifyOutputTarget(targetPath, values.format, {
       extractColumns: Boolean(values.extractColumns),
+      canonicalDigest: Boolean(values.canonicalDigest),
     });
     if (values.preset === 'tower-bridge') {
       res.landmarkReport = assessTowerBridge();
@@ -205,7 +258,9 @@ async function main() {
     return;
   }
 
-  throw new Error(`未知子命令：${sub}（支持：plan、sample、run、verify、probe）`);
+  throw new Error(
+    `未知子命令：${sub}（支持：plan、sample、run、verify、probe、diff、bridge-audit）`,
+  );
 }
 
 main().catch((err) => {

@@ -6,6 +6,8 @@ import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gunzipSync, inflateSync } from 'node:zlib';
 import { extractTerrainColumnsFromBlocks } from './columns.mjs';
+import { decodeBedrockLevelDb, DEFAULT_MCWORLD_LIMITS } from './bedrock-db.mjs';
+import { canonicalizeBlockState, computeCanonicalBlockDigest } from './diff.mjs';
 import { sha256Hex } from './validate.mjs';
 
 const NBTIFY_ENTRY = new URL(
@@ -73,22 +75,27 @@ export function unpackSectionBlocks(section, chunkX, chunkZ, options = {}) {
   if (!blockStates || !Array.isArray(blockStates.palette) || blockStates.palette.length === 0) {
     return [];
   }
-  const palette = blockStates.palette.map((entry) =>
-    typeof entry === 'string' ? entry : String(entry?.Name ?? 'minecraft:air'),
-  );
-  if (palette.length === 1 && isAirId(palette[0])) return [];
+  const palette = blockStates.palette.map((entry) => {
+    if (typeof entry === 'string') return { id: entry, states: {} };
+    const id = String(entry?.Name ?? 'minecraft:air');
+    const rawProps =
+      entry?.Properties && typeof entry.Properties === 'object' ? entry.Properties : {};
+    return { id, states: rawProps };
+  });
+  if (palette.length === 1 && isAirId(palette[0].id)) return [];
 
   const blocks = [];
   const onlyNonAir = options.onlyNonAir ?? true;
   if (palette.length === 1) {
-    const id = palette[0];
-    if (onlyNonAir && isAirId(id)) return [];
+    const entry = palette[0];
+    if (onlyNonAir && isAirId(entry.id)) return [];
     for (let i = 0; i < 4096; i++) {
       blocks.push([
         chunkX * 16 + (i & 15),
         sectionY * 16 + ((i >> 8) & 15),
         chunkZ * 16 + ((i >> 4) & 15),
-        id,
+        entry.id,
+        entry.states,
       ]);
     }
     return blocks;
@@ -112,16 +119,17 @@ export function unpackSectionBlocks(section, chunkX, chunkZ, options = {}) {
     const bitOffset = BigInt((i % perWord) * bits);
     const word = BigInt.asUintN(64, toBigInt(rawData[wordIdx]));
     const palIdx = Number((word >> bitOffset) & mask);
-    const id = palette[palIdx];
-    if (id === undefined) {
+    const entry = palette[palIdx];
+    if (entry === undefined) {
       throw new Error(`区块 (${chunkX}, ${chunkZ}) 子区块 Y=${sectionY} 调色板索引越界：${palIdx}`);
     }
-    if (onlyNonAir && isAirId(id)) continue;
+    if (onlyNonAir && isAirId(entry.id)) continue;
     blocks.push([
       chunkX * 16 + (i & 15),
       sectionY * 16 + ((i >> 8) & 15),
       chunkZ * 16 + ((i >> 4) & 15),
-      id,
+      entry.id,
+      entry.states,
     ]);
   }
   return blocks;
@@ -315,12 +323,13 @@ export async function verifyJavaWorld(worldDir, options = {}) {
   let maxZ = -Infinity;
 
   const wantColumns = Boolean(options.extractColumns);
+  const wantBlocks = Boolean(options.collectBlocks || options.canonicalDigest);
   for (const name of regionFiles) {
     const full = join(regionDir, name);
     const buf = readFileSync(full);
     fileDigests[`region/${name}`] = sha256Hex(buf);
     const summary = await decodeMcaBuffer(buf, name, {
-      collectBlocks: wantColumns,
+      collectBlocks: wantColumns || wantBlocks,
       maxChunks: options.maxChunksPerRegion ?? 1024,
     });
     regionSummaries.push({
@@ -345,7 +354,7 @@ export async function verifyJavaWorld(worldDir, options = {}) {
       maxY = Math.max(maxY, summary.bounds.max[1]);
       maxZ = Math.max(maxZ, summary.bounds.max[2]);
     }
-    if (wantColumns) {
+    if (wantColumns || wantBlocks) {
       // A single city region can exceed V8's function argument limit.
       for (const block of summary.blocks) collectedBlocks.push(block);
       for (const key of summary.loadedColumns) loadedColumns.add(key);
@@ -353,6 +362,9 @@ export async function verifyJavaWorld(worldDir, options = {}) {
   }
 
   evidence.semantic_readback = totalChunks > 0 && totalNonAir > 0;
+  evidence.metadata_readable = Boolean(levelInfo.levelName || levelInfo.dataVersion !== null);
+  evidence.blocks_readable = evidence.semantic_readback;
+  evidence.landmark_verified = false;
   const paletteCounts = Object.fromEntries(
     [...combinedPalette.entries()].sort((a, b) => b[1] - a[1]),
   );
@@ -399,21 +411,27 @@ export async function verifyJavaWorld(worldDir, options = {}) {
     fileDigests,
     outputDigest,
     columnSample,
+    collectedBlocks: options.collectBlocks ? collectedBlocks : undefined,
+    canonicalDigest:
+      wantBlocks || wantColumns ? computeCanonicalBlockDigest(collectedBlocks) : undefined,
   };
 }
 
 /**
- * Verify a Bedrock Edition .mcworld archive.
- * Reads ZIP entries, levelname.txt, and little-endian level.dat NBT via workspace packages.
- * Honestly reports that full LevelDB subchunk voxel decoding is not yet wired into this CLI.
+ * Verify a Bedrock Edition .mcworld archive with full read-only LevelDB SubChunk v8/v9 decoding.
+ * Enforces ZIP entry count and expanded size budgets and rejects path traversal.
  */
 export async function verifyBedrockWorld(mcworldPath, options = {}) {
   const nbt = await loadNbtify();
   const zip = await loadZipJs();
+  const limits = { ...DEFAULT_MCWORLD_LIMITS, ...(options.limits ?? {}) };
   const evidence = {
     cli_started: Boolean(options.cliStarted),
     files_found: false,
     semantic_readback: false,
+    metadata_readable: false,
+    blocks_readable: false,
+    landmark_verified: false,
   };
 
   if (!existsSync(mcworldPath) || !statSync(mcworldPath).isFile()) {
@@ -429,27 +447,58 @@ export async function verifyBedrockWorld(mcworldPath, options = {}) {
   const fileSha256 = sha256Hex(bytes);
   evidence.files_found = true;
 
-  const reader = new zip.ZipReader(new zip.Uint8ArrayReader(new Uint8Array(bytes)));
   let entries = [];
   let levelNameTxt = null;
   let levelDatBytes = null;
   const dbFiles = [];
+  const dbBuffers = {};
+  let expandedBytes = 0;
+
+  let reader;
   try {
+    reader = new zip.ZipReader(new zip.Uint8ArrayReader(new Uint8Array(bytes)));
     entries = await reader.getEntries();
+    if (entries.length > limits.maxZipEntries) {
+      throw new Error(`ZIP 条目数 ${entries.length} 超过预算 ${limits.maxZipEntries}`);
+    }
     for (const entry of entries) {
       const name = entry.filename.replaceAll('\\', '/');
-      if (name === 'levelname.txt' && !entry.directory) {
+      if (name.includes('\0') || name.split('/').includes('..') || name.startsWith('/')) {
+        throw new Error(`ZIP 包含非法路径穿越条目：${name}`);
+      }
+      if (entry.directory) continue;
+      if (entry.uncompressedSize > limits.maxEntryBytes) {
+        throw new Error(`ZIP 条目 ${name} 解压大小 ${entry.uncompressedSize} 超过上限`);
+      }
+      if (name === 'levelname.txt' || name === 'level.dat' || name.startsWith('db/')) {
         const raw = await entry.getData(new zip.Uint8ArrayWriter());
-        levelNameTxt = Buffer.from(raw).toString('utf8').trim();
-      } else if (name === 'level.dat' && !entry.directory) {
-        const raw = await entry.getData(new zip.Uint8ArrayWriter());
-        levelDatBytes = Buffer.from(raw);
-      } else if (name.startsWith('db/') && !entry.directory) {
-        dbFiles.push(name);
+        expandedBytes += raw.byteLength;
+        if (expandedBytes > limits.maxTotalExpandedBytes) {
+          throw new Error(`ZIP 展开总大小超过预算 ${limits.maxTotalExpandedBytes} 字节`);
+        }
+        const buf = Buffer.from(raw);
+        if (name === 'levelname.txt') levelNameTxt = buf.toString('utf8').trim();
+        else if (name === 'level.dat') levelDatBytes = buf;
+        else if (name.startsWith('db/')) {
+          dbFiles.push(name);
+          if (/\.(ldb|sst|log)$/i.test(name)) {
+            dbBuffers[name] = buf;
+          }
+        }
       }
     }
+  } catch (err) {
+    return {
+      ok: false,
+      format: 'bedrock',
+      mcworldPath,
+      bytes: bytes.byteLength,
+      sha256: fileSha256,
+      evidence,
+      error: `ZIP 读取失败：${err.message}`,
+    };
   } finally {
-    await reader.close();
+    if (reader) await reader.close().catch(() => {});
   }
 
   let levelDat = null;
@@ -458,6 +507,9 @@ export async function verifyBedrockWorld(mcworldPath, options = {}) {
     try {
       const storageHeaderVersion = levelDatBytes.readUInt32LE(0);
       const declaredLength = levelDatBytes.readUInt32LE(4);
+      if (8 + declaredLength > levelDatBytes.byteLength) {
+        throw new Error(`level.dat 声明长度 ${declaredLength} 超出实际字节`);
+      }
       const payload = levelDatBytes.subarray(8, 8 + declaredLength);
       const parsed = unwrapCompound(
         await nbt.read(new Uint8Array(payload), {
@@ -481,6 +533,7 @@ export async function verifyBedrockWorld(mcworldPath, options = {}) {
               ]
             : null,
       };
+      evidence.metadata_readable = true;
     } catch (err) {
       levelError = err.message;
     }
@@ -492,7 +545,31 @@ export async function verifyBedrockWorld(mcworldPath, options = {}) {
   const hasManifest = dbFiles.some((f) => /^db\/MANIFEST-\d+/.test(f));
   const ldbCount = dbFiles.filter((f) => /\.(ldb|sst|log)$/i.test(f)).length;
 
-  evidence.semantic_readback = Boolean(levelDat && hasCurrent && ldbCount > 0);
+  let decodedDb = null;
+  let dbDecodeError = null;
+  const wantBlocks = Boolean(
+    options.collectBlocks || options.canonicalDigest || options.extractColumns,
+  );
+  if (hasCurrent && ldbCount > 0) {
+    try {
+      decodedDb = await decodeBedrockLevelDb(dbBuffers, nbt, {
+        limits,
+        collectBlocks: wantBlocks,
+      });
+      if (decodedDb.subchunksDecoded > 0) {
+        evidence.blocks_readable = true;
+      }
+    } catch (err) {
+      dbDecodeError = err.message;
+    }
+  } else {
+    dbDecodeError = !hasCurrent ? '缺少 db/CURRENT' : '缺少 db/*.ldb 或 *.log 数据文件';
+  }
+
+  evidence.semantic_readback = Boolean(evidence.metadata_readable && evidence.blocks_readable);
+  const canonicalDigest =
+    decodedDb && options.canonicalDigest ? computeCanonicalBlockDigest(decodedDb.blocks) : null;
+  const paletteCounts = decodedDb?.paletteCounts ?? {};
   const outputDigest = sha256Hex(
     JSON.stringify({
       format: 'bedrock',
@@ -500,6 +577,9 @@ export async function verifyBedrockWorld(mcworldPath, options = {}) {
       hasCurrent,
       hasManifest,
       ldbCount,
+      subchunksDecoded: decodedDb?.subchunksDecoded ?? 0,
+      nonAirBlocks: decodedDb?.nonAirBlocks ?? 0,
+      paletteCounts,
     }),
   );
 
@@ -511,6 +591,7 @@ export async function verifyBedrockWorld(mcworldPath, options = {}) {
     sha256: fileSha256,
     evidence,
     zipEntryCount: entries.length,
+    expandedBytes,
     levelNameTxt,
     levelDat,
     levelError,
@@ -521,8 +602,24 @@ export async function verifyBedrockWorld(mcworldPath, options = {}) {
       tableOrLogFiles: ldbCount,
       files: dbFiles.slice(0, 32),
     },
-    subchunkDecoded: false,
-    note: '已完成 ZIP 结构、levelname.txt、level.dat 小端 NBT 与 LevelDB 文件存在性回读；当前 Node CLI 尚未接入完整 LevelDB 子区块解码器。',
+    subchunkDecoded: evidence.blocks_readable,
+    dbDecodeError,
+    totals: decodedDb
+      ? {
+          chunks: decodedDb.chunksDecoded,
+          subchunks: decodedDb.subchunksDecoded,
+          nonAirBlocks: decodedDb.nonAirBlocks,
+          extraLayerBlocks: decodedDb.extraLayerBlocks,
+          signedMinY: decodedDb.signedMinY,
+          uniqueBlockIds: Object.keys(paletteCounts).length,
+          bounds: decodedDb.bounds,
+        }
+      : null,
+    features: decodedDb ? summarizePaletteFeatures(paletteCounts) : null,
+    topBlocks: Object.entries(paletteCounts).slice(0, 20),
+    warnings: decodedDb?.warnings ?? [],
+    blocks: options.collectBlocks && decodedDb ? decodedDb.blocks : undefined,
+    canonicalDigest,
     outputDigest,
   };
 }

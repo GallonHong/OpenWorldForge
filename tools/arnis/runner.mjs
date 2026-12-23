@@ -461,6 +461,10 @@ export async function executePlan(
     moveDirectorySafe(stagingOut, finalOutputDir);
     const relName = artifactPath.slice(stagingOut.length + 1);
     finalArtifactPath = resolve(finalOutputDir, relName);
+    if (verification) {
+      if (verification.format === 'java') verification.worldDir = finalArtifactPath;
+      else verification.mcworldPath = finalArtifactPath;
+    }
 
     const deterministicManifest = {
       ...plan.deterministicSpec,

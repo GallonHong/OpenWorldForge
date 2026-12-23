@@ -86,7 +86,36 @@ export function nextAssignment(active, previousStatus, nextText) {
   return next;
 }
 
-function check(role, action, token, next) {
+// Independent work must be explicitly listed by the active manifest. Keep
+// --next's completed-handoff requirement for ordinary sequential rounds.
+export function parallelAssignment(active, id, readRound) {
+  if (!/^P\d+-\d+$/.test(id)) throw new Error('Invalid parallel round');
+  const allowed = field(active, 'Parallel').split(/\s+/);
+  if (!allowed.includes(id) || new Set(allowed).size !== allowed.length)
+    throw new Error('Round not explicitly authorized');
+  let current = assignment(active);
+  let text = active;
+  const visited = new Set([current.round]);
+  for (const name of allowed) {
+    if (
+      current.state !== 'ACTIVE' ||
+      !/^P\d+-\d+$/.test(name) ||
+      field(text, 'Next') !== name ||
+      visited.has(name)
+    )
+      throw new Error('Inactive or broken parallel chain');
+    visited.add(name);
+    text = readRound(name);
+    const job = assignment(text);
+    if (job.round !== name || field(text, 'After') !== current.round)
+      throw new Error('Unexpected parallel round');
+    if (name === id) return job;
+    current = job;
+  }
+  throw new Error('Missing parallel assignment');
+}
+
+function check(role, action, token, next, parallel) {
   if (!['gemini', 'codex'].includes(role) || ![undefined, '--claim', '--release'].includes(action))
     throw new Error('Usage: node tools/agent-check.mjs gemini|codex [--claim | --release TOKEN]');
   const lock = resolve(git('rev-parse', '--git-common-dir'), 'owf-' + role + '.lock');
@@ -130,6 +159,11 @@ function check(role, action, token, next) {
         : null;
     return { branch, task, report, head, status: progress(contents, revision) };
   }
+  if (parallel !== undefined && job.state === 'ACTIVE') {
+    job = parallelAssignment(active, parallel, (id) =>
+      git('show', main + ':.agents/rounds/' + id + '.md'),
+    );
+  }
   if (next && job.state === 'ACTIVE') {
     const id = field(active, 'Next');
     if (!/^P\d+-\d+$/.test(id)) throw new Error('Invalid next round');
@@ -155,10 +189,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const args = process.argv.slice(2);
     const next = args[1] === '--next';
+    let parallel;
     if (next) args.splice(1, 1);
+    else if (args[1] === '--parallel') {
+      if (!args[2] || !/^P\d+-\d+$/.test(args[2])) throw new Error('Expected --parallel P1-N');
+      parallel = args[2];
+      args.splice(1, 2);
+    }
     if (args.length !== (args[1] === '--release' ? 3 : args[1] === '--claim' ? 2 : 1))
-      throw new Error('Expected ROLE [--next] [--claim | --release TOKEN]');
-    console.log(JSON.stringify(check(args[0], args[1], args[2], next), null, 2));
+      throw new Error('Expected ROLE [--next | --parallel P1-N] [--claim | --release TOKEN]');
+    console.log(JSON.stringify(check(args[0], args[1], args[2], next, parallel), null, 2));
   } catch (error) {
     console.error('Handoff stopped:', error.message);
     process.exitCode = 1;

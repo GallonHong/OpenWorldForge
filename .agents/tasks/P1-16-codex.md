@@ -1,8 +1,8 @@
-# P1-16 · Codex 负责非破坏性地形与雕刻
+# P1-16 · Codex 负责交付后的审查、Windows 复测与集成
 
-分支 `feature/p1-16-terrain-layers`，报告 `.agents/reports/codex/P1-16.md`。按[轮次](../rounds/P1-16.md)与[样本](../contracts/P1-16.md)执行。先读 AGENTS、复用表、地形专题、PRD 002、UI 规范、P1-14 terrain.rs 与工具。不依赖未合入分支。允许地形核心、会话接入、地形工具、视口及桌面地形面板、必要契约/样本与 `docs/qa/P1-16-TERRAIN.md`。Gemini 独立负责转换管线。共享界面和最终集成由 Codex 负责。
+**第 2 版。** 地形雕刻、图层编辑、视口笔刷及对应共享入口已全部移交 [Gemini](P1-16-gemini.md)。Codex 不在地形分支续写，不启动第二套实现。此前的[阶段一报告](https://github.com/GallonHong/OpenWorldForge/blob/1cc5c2557040771dad485c40c591b4cff44e4394/.agents/reports/codex/P1-16.md)只记录已交付基础。
 
-1. 复用 HeightTile 外圈采样与页序、现有历史和保护区。建立基底、山脊、定高、抬高/降低、平滑图层，保存连续高度，单独处理水位、未知列与边界。
-2. 引入有界笔刷与可移动控制点，区分对象和世界笔触。仅重算新旧覆盖范围与滤波外圈，取消或超预算不发布半个分区。
-3. 先做可重放的核心验证，再接入视口预览、半径/强度/衰减、确认与撤销。复用现有拾取、快捷键、面板和会话。工程扩展要有版本、旧工程兼容与失败回滚。
-4. 通过 T01–T04 并回读生成蓝图，复测分区反序、保护区、取消、保存重开、重复雕刻、笔触随动和重做。阶段提交附数值与耗时。最终跑 pnpm check、网页、构建和桌面测试。
+1. 按[协作约定](../WORKFLOW.md)读取 `node tools/agent-check.mjs codex`。若 peer 尚未交付第 2 版，暂不创建 `feature/p1-16-integration`，不写空报告，不重领地形编码。保留其他已授权轮次的独立分工。
+2. Gemini 第 2 版报告 READY_FOR_REVIEW 且对应检查通过后，在 `feature/p1-16-integration` 从最新 origin/main 进行独立审查。核对地形分支包含阶段一 `1cc5c25`，并保留 `feature/p1-16-voxel-import` 的方块化交付 `637efe6`。核实分支尖端、许可、共享入口、测试和回退。需返工交由 Gemini 在原分支修复。
+3. 独立集成时保留两版同名报告。方块化第 1 版报告另存为 `.agents/reports/gemini/P1-16-voxel.md`，原路径保留地形第 2 版。Codex 第 1 版报告另存为 `.agents/reports/codex/P1-16-terrain-core.md`，本轮验收报告用 `.agents/reports/codex/P1-16.md`、Revision 2。不得用旧报告覆盖新进度。
+4. 按 [PRD 002](../../docs/prd/002-terrain-and-water.md) T01–T04 和[河湾样本](../contracts/P1-16.md)复核，运行地形及转换专项、`pnpm check`、`pnpm test:e2e`、`pnpm build`、`pnpm test:desktop`。验证手工门廊、撤销、保存重开和蓝图回读。主线发布遵守既有集成条件，保留后续授权。
