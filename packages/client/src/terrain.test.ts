@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { buildBrushTerrainAction, WebTerrainSession } from './terrain';
+import {
+  buildBrushTerrainAction,
+  computeDefaultTerrainPlacement,
+  WebTerrainSession,
+} from './terrain';
 
 describe('terrain client helpers & WebTerrainSession (P1-16 Rev 2)', () => {
   it('supports movable ridge object, object vs world space, detach vs remove, and lock checks', () => {
@@ -166,5 +170,68 @@ describe('terrain client helpers & WebTerrainSession (P1-16 Rev 2)', () => {
     s.apply({ op: 'reorderStroke', id: 2, to_index: 0 });
     s.commit();
     expect(s.snapshot().doc.layers.map((l) => l.name)).toEqual(['第二层', '第一层']);
+  });
+
+  it('records metadata-only lock and rename edits in history so undo preserves strokes', () => {
+    const s = new WebTerrainSession();
+    s.apply({
+      op: 'addStroke',
+      name: '抬高笔触',
+      start: [0, 0],
+      end: [0, 0],
+      radius: 3,
+      strength: 0.75,
+      falloff: 'smooth',
+      blend: { mode: 'offset', amount: 2 },
+      space: { kind: 'world' },
+    });
+    s.commit();
+
+    s.apply({ op: 'updateStroke', id: 1, name: '主坡' });
+    s.apply({ op: 'setLock', target: { kind: 'layer', id: 1 }, locked: true });
+    expect(s.snapshot().doc.layers[0]?.locked).toBe(true);
+    expect(s.snapshot().doc.layers[0]?.name).toBe('主坡');
+
+    const undoLock = s.undo();
+    expect(undoLock.doc.layers).toHaveLength(1);
+    expect(undoLock.doc.layers[0]?.locked).toBe(false);
+    expect(undoLock.doc.layers[0]?.name).toBe('主坡');
+
+    const undoRename = s.undo();
+    expect(undoRename.doc.layers).toHaveLength(1);
+    expect(undoRename.doc.layers[0]?.name).toBe('抬高笔触');
+
+    const redoRename = s.redo();
+    expect(redoRename.doc.layers[0]?.name).toBe('主坡');
+    const redoLock = s.redo();
+    expect(redoLock.doc.layers[0]?.locked).toBe(true);
+
+    // Branch after undo drops old redo lock state.
+    s.undo();
+    s.apply({ op: 'updateStroke', id: 1, name: '新分支' });
+    expect(s.snapshot().redo).toBe(false);
+    expect(s.snapshot().doc.layers[0]?.locked).toBe(false);
+    expect(s.snapshot().doc.layers[0]?.name).toBe('新分支');
+  });
+
+  it('computes default ridge and flatten placements for origin and non-origin blueprints', () => {
+    // Matches makeField(112, 24, -56, -12) with Y=60..75 and flattenTarget=66.
+    const centered = computeDefaultTerrainPlacement({ min: [-56, 60, -12], max: [55, 75, 11] }, 66);
+    expect(centered.center).toEqual([0, 0]);
+    expect(centered.ridgeStart).toEqual([-8, -2]);
+    expect(centered.ridgeEnd).toEqual([8, 2]);
+    expect(centered.ridgeTargetY).toBe(74);
+    expect(centered.suggestedFlattenY).toBe(66);
+
+    // Non-origin blueprint [200, 100, -180]..[231, 115, -149].
+    const remote = computeDefaultTerrainPlacement(
+      { min: [200, 100, -180], max: [231, 115, -149] },
+      66,
+    );
+    expect(remote.center).toEqual([216, -164]);
+    expect(remote.ridgeStart).toEqual([209, -166]);
+    expect(remote.ridgeEnd).toEqual([223, -162]);
+    expect(remote.suggestedFlattenY).toBe(106);
+    expect(remote.ridgeTargetY).toBe(101);
   });
 });

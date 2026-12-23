@@ -61,3 +61,42 @@ Windows 上原地形 5 项、新图层 4 项均通过，专项测试套件分别
 - `pnpm check`（Prettier、`tsc --noEmit`、Vitest 含 `terrain.test.ts`、`build:web`）：通过。
 - Playwright Web E2E（本机使用已有 `chromium_headless_shell-1254` 运行 `tests/web.spec.ts`）：**13/13 全部通过（31.2s）**，覆盖 `KeyT`、真实指针拖动、Esc 取消、应用/撤销/重做、中文命名/临时隐藏/锁定与 `1280×800` / `780×520` 布局零报错。
 - **尚未在 macOS 验证（交由 Windows 端 Codex 独立复测）**：Windows WebView2 发布构建与桌面端 E2E（`pnpm build`、`pnpm test:desktop`）、与 `feature/p1-16-voxel-import`（`d72036b`）合并后的山脊移动与门廊联验、以及 Minecraft 原生客户端实机加载。
+
+## 第 3 版返工修复 · 三个阻塞回归与界面参数编辑复核
+
+基线：`feature/p1-16-terrain-layers` @ `d53a1281443ff0e170ac77a09e5b2590c95aa9c6`，任务来源：`origin/main:.agents/tasks/P1-16-gemini.md`（Revision 3），复现源：`a4214cecf9ddd18d39f447f73cbb13fa8e32a529:crates/session/tests/terrain_handoff.rs`（**原样纳入提交，未改动任何断言**）。
+
+### 1. 修复前复现结果（`d53a128`）
+
+- `cargo test --locked -p owf-session --test terrain_handoff`：**0 passed; 3 failed**
+  1. `raising_ground_preserves_the_deep_bedrock_floor`：`left: 13, right: 0`（抬高 Y=63 草地时误将 13 格 Y=60 基岩替换为石头）。
+  2. `undo_lock_keeps_the_stroke_and_redo_restores_the_lock`：`left: 0, right: 1`（锁定未入历史，撤销锁定直接回退前一条笔触）。
+  3. `moving_a_ridge_across_a_gap_keeps_manual_blocks_outside_both_footprints`：`Err("地形修改涉及手工建筑或实体格，已保留手工地物")`（采样包围盒跨过空隙，误判 `[-17, 64, -1]` 手工金块）。
+
+### 2. 根因修复
+
+1. **只更新真正应变化的表层与恢复列（`crates/session/src/editing/terrain.rs`）**：
+   - `plan_terrain` 改为对比 `ops_before` 与 `ops_after` 各自采样的目标表面：完全未变的列（圆角外、空隙、平滑只读外圈）直接跳过，既不回写基底也不误报手工冲突。
+   - 仅计算列内最小垂直区间 `[y_lo, y_hi]`：抬高时保留 `y < base_g` 的深层基岩、洞穴、矿物与地下结构，以及 `y > new_g` 的原有空气/树冠；降低时仅移除 `new_g < y <= base_g` 并保留基岩；恢复到基底表面时逐格还原 `base_state`。
+   - 新增 `is_natural_subsoil`，避免误把基岩、矿物或结构方块选作填充土层。
+2. **元数据操作纳入同一事务历史（`crates/session/src/editing/terrain.rs`、`crates/session/src/editing.rs`、`packages/client/src/terrain.ts`）**：
+   - `TerrainStep.patch` 改为 `#[serde(default, skip_serializing_if = "Option::is_none")] Option<tools::Patch>`，兼容旧版无 `terrain` 字段 `OWE1` 与第 2 版必有 `patch` 的 `OWE1`。
+   - `Action::Terrain` 的 `MetadataOnly` 路径在文档变化时记录 `patch: None` 的 `TerrainStep` 并推进 `cursor`/`revision`（`effect.cells` 为空，零重网格、不误触保护区）。Undo/Redo 元数据步仅切换锁定/重命名/亚格状态，方块差异不变，并完整支持分支历史与 `.owfedit` 保存重开。
+   - `WebTerrainSession` 同步将元数据变更记入历史，保持浏览器演示模式行为一致。
+3. **分离不相连的采样与写入区域（`crates/world/src/terrain/layers.rs`）**：
+   - 保留原有 `affected_xz_bounds`，新增 `changed_xz_regions(ops_before, ops_after)`：按最长公共前缀/后缀定位变化操作，对下游平滑滤镜按交集传播外扩，仅合并相交或相邻（≤1 格）矩形，绝不跨越空隙合并。
+4. **复核界面目标（`packages/client/src/terrain.ts`、`apps/desktop/src/TerrainPanel.tsx`、`terrain.css`、`main.tsx`）**：
+   - 新增 `computeDefaultTerrainPlacement(worldBounds, flattenTarget)`：新建山脊与世界空间图层自动适配当前视口/蓝图中心与高度范围（保持 `makeField(112,24,-56,-12)` 默认 `[-8,-2]..[8,2], Y=74` 不变，非原点蓝图自动落入蓝图范围）；切换世界时自动适配越界的定高目标 `Y`。
+   - 列表项保留全部原有无障碍名称按钮（含 `西移32格`、`锁定`、`隐藏`、`停用`、`上移`、`下移`、`删除`），新增「编辑参数」选中入口与「已选参数编辑」区域，支持调整已有山脊/笔触的起止控制点、半径、强度与自定义位移 ΔX / ΔZ。
+
+### 3. 修复后实测结果
+
+- `cargo test --locked -p owf-session --test terrain_handoff`：**3/3 全部通过**（断言文件与 `a4214ce` 逐字节一致）。
+- `cargo test --locked -p owf-world --test terrain --test terrain_layers`：**5/5 + 7/7 通过**（含 `changed_xz_regions_keeps_gap_disjoint_and_propagates_smoothing_suffix`）。
+- `cargo test --locked -p owf-session --test terrain_contract`：**7/7 通过**（新增深层基岩/洞穴/钻石矿/树叶保留与恢复、元数据历史撤销重做/分支/重开与 `0.25` 四次累加四舍五入核对、平滑只读外圈保留手工方块/直击与保护区拒绝、非原点蓝图 `[200,100,-180]` 雕塑/移动/撤销重开）。
+- `cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked`：**153 项全量通过（含 19 项 doctest）**。
+- `cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml`：通过。
+- `pnpm check`（Prettier、`tsc --noEmit`、Vitest **24 文件 / 86 项通过**含元数据历史与非原点默认落点单测、`build:web` 1.51s）：全部通过。
+- Playwright Web E2E（本机 `chromium_headless_shell-1254` 运行 `tests/web.spec.ts`）：**13/13 全部通过（31.2s）**，新增覆盖锁定→撤销保留→重做恢复锁→解锁→编辑已有山脊控制点/半径/强度→自定义位移，以及 `1280×800` / `780×520` 布局零报错。
+- `git diff --check`：通过。
+- **尚未在 macOS 验证（交由 Windows 端 Codex 独立复测）**：Windows WebView2 发布构建与桌面端 E2E（`pnpm build`、`pnpm test:desktop -g "P1-16 terrain acceptance"` 及全量 `pnpm test:desktop`）、与 `feature/p1-16-voxel-import` 集成后的门廊联验、Minecraft 原生客户端实机加载。

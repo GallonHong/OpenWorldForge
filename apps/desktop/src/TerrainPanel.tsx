@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -8,6 +8,7 @@ import {
   Mountain,
   Plus,
   Power,
+  SlidersHorizontal,
   Trash2,
   Unlock,
   Undo2,
@@ -16,14 +17,42 @@ import {
   X,
 } from 'lucide-react';
 import { Foldout, Panel, Property, SearchField, Select, ToolButton, VectorReadout } from '@owf/ui';
-import type {
-  TerrainAction,
-  TerrainBrushTool,
-  TerrainDocument,
-  TerrainFalloff,
-  TerrainSpace,
+import {
+  computeDefaultTerrainPlacement,
+  type TerrainAction,
+  type TerrainBrushTool,
+  type TerrainDocument,
+  type TerrainFalloff,
+  type TerrainLayerState,
+  type TerrainObjectState,
+  type TerrainSpace,
+  type TerrainTarget,
 } from '@owf/client';
 import './terrain.css';
+
+interface ParamDraft {
+  startX: string;
+  startZ: string;
+  endX: string;
+  endZ: string;
+  radius: string;
+  strength: string;
+  moveX: string;
+  moveZ: string;
+}
+
+function makeParamDraft(item: TerrainObjectState | TerrainLayerState): ParamDraft {
+  return {
+    startX: String(item.start[0]),
+    startZ: String(item.start[1]),
+    endX: String(item.end[0]),
+    endZ: String(item.end[1]),
+    radius: String(item.radius),
+    strength: String(item.strength),
+    moveX: '0',
+    moveZ: '0',
+  };
+}
 
 export interface TerrainPanelProps {
   sourceLabel: string;
@@ -40,6 +69,7 @@ export interface TerrainPanelProps {
   canRedo: boolean;
   busy: boolean;
   error?: string;
+  worldBounds?: { min: [number, number, number]; max: [number, number, number] };
   onToolChange: (tool: TerrainBrushTool) => void;
   onRadiusChange: (radius: number) => void;
   onStrengthChange: (strength: number) => void;
@@ -80,6 +110,7 @@ export function TerrainPanel({
   canRedo,
   busy,
   error,
+  worldBounds,
   onToolChange,
   onRadiusChange,
   onStrengthChange,
@@ -97,6 +128,107 @@ export function TerrainPanel({
   const [composing, setComposing] = useState(false);
   const [detachPolicy, setDetachPolicy] = useState<'detach' | 'remove'>('detach');
   const [renameDrafts, setRenameDrafts] = useState<Record<string, string>>({});
+  const [selectedTarget, setSelectedTarget] = useState<TerrainTarget | null>(null);
+  const [paramDraft, setParamDraft] = useState<ParamDraft | null>(null);
+
+  const selectedObject =
+    selectedTarget?.kind === 'object'
+      ? (doc.objects.find((o) => o.id === selectedTarget.id) ?? null)
+      : null;
+  const selectedLayer =
+    selectedTarget?.kind === 'layer'
+      ? (doc.layers.find((l) => l.id === selectedTarget.id) ?? null)
+      : null;
+  const selectedItem = selectedObject ?? selectedLayer;
+
+  useEffect(() => {
+    if (selectedTarget && !selectedItem) {
+      setSelectedTarget(null);
+      setParamDraft(null);
+    }
+  }, [selectedTarget, selectedItem]);
+
+  function selectForEdit(target: TerrainTarget, item: TerrainObjectState | TerrainLayerState) {
+    if (selectedTarget && selectedTarget.kind === target.kind && selectedTarget.id === target.id) {
+      setSelectedTarget(null);
+      setParamDraft(null);
+      return;
+    }
+    setSelectedTarget(target);
+    setParamDraft(makeParamDraft(item));
+  }
+
+  function applyParamUpdate() {
+    if (!selectedTarget || !selectedItem || !paramDraft || selectedItem.locked) return;
+    const startX = Number(paramDraft.startX);
+    const startZ = Number(paramDraft.startZ);
+    const endX = Number(paramDraft.endX);
+    const endZ = Number(paramDraft.endZ);
+    const nextRadius = Number(paramDraft.radius);
+    const nextStrength = Number(paramDraft.strength);
+    if (
+      ![startX, startZ, endX, endZ, nextRadius, nextStrength].every(Number.isFinite) ||
+      nextRadius <= 0 ||
+      nextStrength <= 0 ||
+      nextStrength > 1
+    ) {
+      return;
+    }
+    if (selectedTarget.kind === 'object') {
+      onAction({
+        op: 'updateObject',
+        id: selectedTarget.id,
+        start: [startX, startZ],
+        end: [endX, endZ],
+        radius: nextRadius,
+        strength: nextStrength,
+      });
+    } else {
+      onAction({
+        op: 'updateStroke',
+        id: selectedTarget.id,
+        start: [startX, startZ],
+        end: [endX, endZ],
+        radius: nextRadius,
+        strength: nextStrength,
+      });
+    }
+  }
+
+  function applyMoveDelta() {
+    if (!selectedTarget || !selectedItem || !paramDraft || selectedItem.locked) return;
+    const dx = Number(paramDraft.moveX);
+    const dz = Number(paramDraft.moveZ);
+    if (!Number.isFinite(dx) || !Number.isFinite(dz) || (dx === 0 && dz === 0)) return;
+    if (selectedTarget.kind === 'object') {
+      onAction({ op: 'moveObject', id: selectedTarget.id, delta: [dx, dz] });
+      setParamDraft({
+        ...paramDraft,
+        startX: String(selectedItem.start[0] + dx),
+        startZ: String(selectedItem.start[1] + dz),
+        endX: String(selectedItem.end[0] + dx),
+        endZ: String(selectedItem.end[1] + dz),
+        moveX: '0',
+        moveZ: '0',
+      });
+    } else {
+      onAction({
+        op: 'updateStroke',
+        id: selectedTarget.id,
+        start: [selectedItem.start[0] + dx, selectedItem.start[1] + dz],
+        end: [selectedItem.end[0] + dx, selectedItem.end[1] + dz],
+      });
+      setParamDraft({
+        ...paramDraft,
+        startX: String(selectedItem.start[0] + dx),
+        startZ: String(selectedItem.start[1] + dz),
+        endX: String(selectedItem.end[0] + dx),
+        endZ: String(selectedItem.end[1] + dz),
+        moveX: '0',
+        moveZ: '0',
+      });
+    }
+  }
 
   const spaceValue = space.kind === 'world' ? 'world' : `object:${space.object_id}`;
   const spaceOptions: Record<string, string> = { world: '世界空间（固定坐标）' };
@@ -110,26 +242,29 @@ export function TerrainPanel({
 
   function handleAddRidge() {
     const name = newName.trim() || `山脊 ${doc.objects.length + 1}`;
+    const placement = computeDefaultTerrainPlacement(worldBounds, flattenTarget);
     onAction({
       op: 'addObject',
       name,
-      start: [-8, -2],
-      end: [8, 2],
+      start: placement.ridgeStart,
+      end: placement.ridgeEnd,
       radius: Math.max(2, radius),
       strength,
       falloff,
-      blend: { mode: 'raiseTo', target: flattenTarget + 8 },
+      blend: { mode: 'raiseTo', target: placement.ridgeTargetY },
     });
     setNewName('');
   }
 
   function handleAddLayer() {
     const name = newName.trim() || `${TOOL_LABELS[tool]}层 ${doc.layers.length + 1}`;
+    const placement = computeDefaultTerrainPlacement(worldBounds, flattenTarget);
+    const pt: [number, number] = space.kind === 'world' ? placement.center : [0, 0];
     onAction({
       op: 'addStroke',
       name,
-      start: [0, 0],
-      end: [0, 0],
+      start: pt,
+      end: pt,
       radius,
       strength,
       falloff,
@@ -139,7 +274,7 @@ export function TerrainPanel({
           : tool === 'lower'
             ? { mode: 'offset', amount: -2 }
             : tool === 'flatten'
-              ? { mode: 'set', target: flattenTarget }
+              ? { mode: 'set', target: placement.suggestedFlattenY }
               : { mode: 'smooth', kernel_radius: 2, iterations: 1 },
       space,
     });
@@ -343,6 +478,14 @@ export function TerrainPanel({
                   </div>
                   <VectorReadout values={[obj.start[0], 0, obj.start[1]]} />
                   <div className="terrain-item-actions">
+                    <ToolButton
+                      compact
+                      icon={SlidersHorizontal}
+                      label={`编辑参数 ${obj.name}`}
+                      active={selectedTarget?.kind === 'object' && selectedTarget.id === obj.id}
+                      disabled={busy || pending > 0}
+                      onClick={() => selectForEdit({ kind: 'object', id: obj.id }, obj)}
+                    />
                     <button
                       type="button"
                       className="terrain-mini-btn"
@@ -449,6 +592,14 @@ export function TerrainPanel({
                   <div className="terrain-item-actions">
                     <ToolButton
                       compact
+                      icon={SlidersHorizontal}
+                      label={`编辑参数 ${layer.name}`}
+                      active={selectedTarget?.kind === 'layer' && selectedTarget.id === layer.id}
+                      disabled={busy || pending > 0}
+                      onClick={() => selectForEdit({ kind: 'layer', id: layer.id }, layer)}
+                    />
+                    <ToolButton
+                      compact
                       icon={ArrowUp}
                       label={`上移 ${layer.name}`}
                       disabled={busy || pending > 0 || realIdx <= 0}
@@ -513,6 +664,137 @@ export function TerrainPanel({
           </ul>
         )}
       </Foldout>
+
+      {selectedItem && selectedTarget && paramDraft && (
+        <Foldout label="已选参数编辑">
+          <div className="terrain-param-editor" role="region" aria-label="已选地形参数">
+            <div className="terrain-item-meta">
+              <span>
+                {selectedTarget.kind === 'object' ? '山脊' : '笔触'}：{selectedItem.name}
+              </span>
+              {selectedItem.locked && <span>已锁定</span>}
+            </div>
+            <div className="terrain-param-grid">
+              <label className="terrain-param-field">
+                <span>起点 X</span>
+                <input
+                  type="number"
+                  className="terrain-input"
+                  aria-label="起点 X"
+                  disabled={selectedItem.locked || busy || pending > 0}
+                  value={paramDraft.startX}
+                  onChange={(e) => setParamDraft({ ...paramDraft, startX: e.target.value })}
+                />
+              </label>
+              <label className="terrain-param-field">
+                <span>起点 Z</span>
+                <input
+                  type="number"
+                  className="terrain-input"
+                  aria-label="起点 Z"
+                  disabled={selectedItem.locked || busy || pending > 0}
+                  value={paramDraft.startZ}
+                  onChange={(e) => setParamDraft({ ...paramDraft, startZ: e.target.value })}
+                />
+              </label>
+              <label className="terrain-param-field">
+                <span>终点 X</span>
+                <input
+                  type="number"
+                  className="terrain-input"
+                  aria-label="终点 X"
+                  disabled={selectedItem.locked || busy || pending > 0}
+                  value={paramDraft.endX}
+                  onChange={(e) => setParamDraft({ ...paramDraft, endX: e.target.value })}
+                />
+              </label>
+              <label className="terrain-param-field">
+                <span>终点 Z</span>
+                <input
+                  type="number"
+                  className="terrain-input"
+                  aria-label="终点 Z"
+                  disabled={selectedItem.locked || busy || pending > 0}
+                  value={paramDraft.endZ}
+                  onChange={(e) => setParamDraft({ ...paramDraft, endZ: e.target.value })}
+                />
+              </label>
+              <label className="terrain-param-field">
+                <span>半径</span>
+                <input
+                  type="number"
+                  step={0.5}
+                  min={0.5}
+                  className="terrain-input"
+                  aria-label="参数半径"
+                  disabled={selectedItem.locked || busy || pending > 0}
+                  value={paramDraft.radius}
+                  onChange={(e) => setParamDraft({ ...paramDraft, radius: e.target.value })}
+                />
+              </label>
+              <label className="terrain-param-field">
+                <span>强度</span>
+                <input
+                  type="number"
+                  step={0.05}
+                  min={0.05}
+                  max={1}
+                  className="terrain-input"
+                  aria-label="参数强度"
+                  disabled={selectedItem.locked || busy || pending > 0}
+                  value={paramDraft.strength}
+                  onChange={(e) => setParamDraft({ ...paramDraft, strength: e.target.value })}
+                />
+              </label>
+            </div>
+            <div className="terrain-btn-row">
+              <button
+                type="button"
+                className="terrain-mini-btn"
+                disabled={selectedItem.locked || busy || pending > 0}
+                onClick={applyParamUpdate}
+              >
+                更新参数
+              </button>
+            </div>
+            <div className="terrain-param-grid">
+              <label className="terrain-param-field">
+                <span>位移 ΔX</span>
+                <input
+                  type="number"
+                  className="terrain-input"
+                  aria-label="位移 ΔX"
+                  disabled={selectedItem.locked || busy || pending > 0}
+                  value={paramDraft.moveX}
+                  onChange={(e) => setParamDraft({ ...paramDraft, moveX: e.target.value })}
+                />
+              </label>
+              <label className="terrain-param-field">
+                <span>位移 ΔZ</span>
+                <input
+                  type="number"
+                  className="terrain-input"
+                  aria-label="位移 ΔZ"
+                  disabled={selectedItem.locked || busy || pending > 0}
+                  value={paramDraft.moveZ}
+                  onChange={(e) => setParamDraft({ ...paramDraft, moveZ: e.target.value })}
+                />
+              </label>
+            </div>
+            <div className="terrain-btn-row">
+              <button
+                type="button"
+                className="terrain-mini-btn"
+                disabled={selectedItem.locked || busy || pending > 0}
+                onClick={applyMoveDelta}
+              >
+                应用位移
+              </button>
+            </div>
+            {selectedItem.locked && <p className="terrain-hint">对象已锁定，解锁后可修改参数。</p>}
+          </div>
+        </Foldout>
+      )}
     </Panel>
   );
 }
