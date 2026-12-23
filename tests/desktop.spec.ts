@@ -1105,6 +1105,143 @@ test('local asset library persists across desktop restarts in one profile and pl
   });
 });
 
+test('P1-17 linked placements keep A locked while B upgrades, detaches and reopens without its library', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(100000);
+  await withDesktop(info.outputPath('links'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const load = (name: string, data: Uint8Array) => ({
+      name,
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from(data),
+    });
+    const kit = async (state: string) =>
+      load(
+        'harbor.schem',
+        await encodeSchematic(createSchematic({ width: 2, height: 1, length: 1 }), [
+          { x: 0, y: 0, z: 0, state },
+          { x: 1, y: 0, z: 0, state: 'minecraft:sea_lantern' },
+        ]),
+      );
+    const world = f('选择世界文件');
+    await world.setInputFiles(
+      load(
+        'map.schem',
+        await encodeSchematic(createSchematic({ width: 8, height: 3, length: 3 }), [
+          { x: 0, y: 0, z: 0, state: 'minecraft:stone' },
+        ]),
+      ),
+    );
+    const library = f('本地素材库');
+    const card = library.getByRole('option').filter({ hasText: 'harbor' });
+    await expect(b('导出蓝图')).toBeEnabled();
+    await b('素材库').click();
+    await f('添加素材到素材库').setInputFiles(await kit('minecraft:stone_bricks'));
+    await card.click();
+    await b('载入母版').click();
+    const set = async (name: string, v: number) => {
+      await f(name).fill(String(v));
+      await f(name).blur();
+    };
+    const apply = async (rev: number) => {
+      await b('应用修改').click();
+      await expect(page.getByText('未保存 · r' + rev, { exact: true })).toBeVisible();
+    };
+    const inst = f('选择关联实例');
+    for (const [x, rev] of [
+      [1, 1],
+      [5, 2],
+    ] as const) {
+      await set('放置目标X', x);
+      await set('放置目标Y', 1);
+      await set('放置目标Z', 1);
+      await b('关联放置').click();
+      await apply(rev);
+    }
+    await expect(inst.locator('option')).toHaveCount(2);
+    await inst.selectOption('1');
+    await b('选中实例范围').click();
+    await set('终点X', 1);
+    await f('实例构件名称').fill('主塔顶');
+    await b('标注选中范围').click();
+    await b('锁定 主塔顶').click();
+    await expect(b('解锁 主塔顶')).toBeVisible();
+    await set('终点X', 2);
+    await set('起点X', 2);
+    await f('构件用途').selectOption('lamp');
+    await f('实例构件名称').fill('岸灯');
+    await b('标注选中范围').click();
+    await b('锁定 岸灯').click();
+    await expect(b('解锁 岸灯')).toBeVisible();
+    await set('起点X', 1);
+    await set('终点X', 1);
+    await f('编辑材质').selectOption({ label: '金块' });
+    await b('预览').click();
+    await apply(7);
+    await b('素材库').click();
+    await card.click();
+    await f('上传新版本文件').setInputFiles(await kit('minecraft:glass'));
+    await expect(f('选择素材版本')).toHaveValue('2');
+    await b('载入母版').click();
+    await inst.selectOption('2');
+    await b('预览升级至 v2').click();
+    await b('取消预览').click();
+    await expect(inst.locator('option:checked')).toContainText('v1');
+    await b('预览升级至 v2').click();
+    await apply(8);
+    await expect(inst.locator('option:checked')).toContainText('v2');
+    await b('解除关联').click();
+    await expect(inst.locator('option')).toHaveCount(1);
+    await b('撤销').click();
+    await expect(inst.locator('option')).toHaveCount(2);
+    await b('素材库').click();
+    await card.click();
+    await library.getByRole('button', { name: '移除', exact: true }).click();
+    await expect(card).toHaveCount(0);
+    await b('收起').click();
+    const save = async (label: string) => {
+      await b(label).click();
+      const file = await page.locator('.saved-path').innerText();
+      expect(file).toMatch(
+        /OpenWorldForge[\\/](Projects|Exports)[\\/](world|blueprint)-\d+\.(owfedit|schem)$/,
+      );
+      await b('关闭').click();
+      return { file, bytes: await readFile(file) };
+    };
+    const project = await save('另存工程');
+    await b('返回小屋').click();
+    await world.setInputFiles(project.file);
+    await expect(inst.locator('option')).toHaveText([/#1 .*v1/, /#2 .*v2/]);
+    await inst.selectOption('1');
+    await expect(b('解锁 岸灯')).toBeVisible();
+    await expect(b('解锁 主塔顶')).toBeVisible();
+    await b('撤销').click();
+    await expect(inst.locator('option').nth(1)).toContainText('v1');
+    await b('重做').click();
+    await expect(inst.locator('option').nth(1)).toContainText('v2');
+    const exported = await save('导出蓝图');
+    const { blocks } = await decodeSchematic(exported.bytes);
+    const row = blocks
+      .filter((x) => x.y === 1)
+      .sort((a, b) => a.x - b.x)
+      .map((x) => [x.x, x.state]);
+    expect(row).toEqual([
+      [1, 'minecraft:gold_block'],
+      [2, 'minecraft:sea_lantern'],
+      [5, 'minecraft:glass'],
+      [6, 'minecraft:sea_lantern'],
+    ]);
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await b('返回小屋').click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    for (const item of [project, exported])
+      if ((await readFile(item.file)).equals(item.bytes)) await unlink(item.file);
+  });
+});
+
 test.describe('P1-16 terrain acceptance', () => {
   test.skip(process.platform !== 'win32', 'Windows desktop only');
   const makeField = async (width: number, depth: number, minX: number, minZ: number) => {

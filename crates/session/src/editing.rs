@@ -4,6 +4,7 @@ pub use asset::{AssetMeta, PlacementStats};
 mod bridge;
 pub mod building;
 mod entity;
+pub mod linked;
 pub use entity::{EntitySummary, ItemSummary};
 mod schematic;
 pub use schematic::{SchematicDelta, SchematicEntityWrite};
@@ -224,6 +225,7 @@ impl History {
             Box3i::new(a, b).map_err(|_| "保护区无效")?;
         }
         self.terrain.validate()?;
+        linked::validate_history(self)?;
         if self.steps.len() > MAX_STEPS || self.cursor > self.steps.len() {
             return Err("工程历史无效或超过 256 步");
         }
@@ -240,6 +242,10 @@ impl History {
 
 #[derive(Serialize)]
 pub struct Status {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub instances: Vec<linked::Info>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance_preview: Option<linked::Summary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clipboard: Option<[i32; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -280,6 +286,9 @@ pub enum Action {
     Preview {
         stroke: Stroke,
     },
+    Instance {
+        op: linked::Action,
+    },
     Terrain {
         op: terrain::TerrainAction,
     },
@@ -305,6 +314,7 @@ pub struct Editor {
     history: History,
     pending: Option<Step>,
     pending_asset: Option<(u64, u32)>,
+    instance_conflict: Option<[i32; 3]>,
     assets: BTreeMap<u64, asset::AssetRecord>,
     next_asset_id: u64,
     clipboard: Option<Snapshot>,
@@ -389,6 +399,7 @@ impl Editor {
             history,
             pending: None,
             pending_asset: None,
+            instance_conflict: None,
             assets: BTreeMap::new(),
             next_asset_id: 1,
             clipboard: None,
@@ -399,7 +410,12 @@ impl Editor {
         let view = editor.run(0, Action::Slice { low, high })?;
         Ok((editor, view))
     }
+    /// Diagnostic for the most recent rejected instance edit. Never part of the project.
+    pub fn instance_conflict(&self) -> Option<[i32; 3]> {
+        self.instance_conflict
+    }
     pub fn run(&mut self, token: u64, action: Action) -> Result<Preview> {
+        self.instance_conflict = None;
         if token != self.token {
             return Err("工作区已变化，请重新选择");
         }
@@ -445,6 +461,7 @@ impl Editor {
                             orientation,
                             empty,
                             allow_partial,
+                            false,
                         )?;
                         destination = Some([dest.min(), dest.max()]);
                         placement = Some(stats);
@@ -507,6 +524,24 @@ impl Editor {
                     return Err("选区超出可见高度");
                 }
                 pending = Some(Step::Brush(stroke));
+            }
+            Action::Instance { op } => {
+                let plan = self.plan_link(op)?;
+                next_pending_asset = plan.asset;
+                commit = plan.asset.is_none();
+                if !commit {
+                    destination = plan.event.info.as_ref().map(|i| i.bounds);
+                }
+                if let Some(summary) = &plan.event.summary {
+                    warning = Some(format!(
+                        "实例 #{} · v{} → v{} · 保留 {} 格",
+                        plan.event.linked_id,
+                        summary.previous,
+                        summary.version,
+                        summary.preserved.len()
+                    ));
+                }
+                pending = Some(Step::Linked(Box::new(plan.event)));
             }
             Action::Terrain { op } => {
                 let mut manual_cells = BTreeSet::new();
@@ -633,7 +668,7 @@ impl Editor {
             effect = s.apply(&mut world)?;
         }
         let changed = effect.changed;
-        if pending.is_some() && changed == 0 {
+        if pending.is_some() && changed == 0 && !matches!(&pending, Some(Step::Linked(_))) {
             return Err("没有匹配的变化");
         }
         if commit {
@@ -707,6 +742,11 @@ impl Editor {
             warning,
             placement,
             assets: self.list_assets(),
+            instances: linked::summaries(&next),
+            instance_preview: match &pending {
+                Some(Step::Linked(e)) => e.summary.clone(),
+                _ => None,
+            },
             protected: next.protected,
             terrain: pending
                 .as_ref()
@@ -717,7 +757,7 @@ impl Editor {
             revision: next.revision,
             undo: next.cursor > 0,
             redo: next.cursor < next.steps.len(),
-            pending: if pending.is_some() { changed } else { 0 },
+            pending: if pending.is_some() { changed.max(1) } else { 0 },
             dirty: next.revision != self.saved,
         });
         self.history = next;

@@ -53,6 +53,7 @@ import {
   AssetLibraryStore,
   ThumbnailQueue,
   type LibraryVersionRef,
+  type LinkedSource,
   type XYZ,
   editWorld,
   saveCopy,
@@ -179,6 +180,7 @@ function App() {
   const [dialog, setDialog] = useState<DialogName>();
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [librarySelection, setLibrarySelection] = useState<{ id: number; target: XYZ }>();
+  const masters = useRef(new Map<number, LinkedSource>());
   const libraryImports = useRef(new Map<string, number>());
   const libraryStore = useRef<AssetLibraryStore | null>(null);
   const libraryThumbs = useRef<ThumbnailQueue | null>(null);
@@ -369,12 +371,17 @@ function App() {
       setBusy(false);
     }
   }
-  async function handlePlaceFromLibrary(ref: LibraryVersionRef, dropTarget?: XYZ) {
+  async function handlePlaceFromLibrary(
+    ref: LibraryVersionRef,
+    dropTarget?: XYZ,
+    asMaster = false,
+  ) {
     const store = libraryStore.current;
     if (!edit || !world || busy || pending || !store) return;
     setBusy(true);
     setLoadError('');
     try {
+      const detail = asMaster ? await store.getVersion(ref) : undefined;
       const key = ref.assetId + '@' + ref.version;
       const cached = edit.assets?.find((a) => a.id === libraryImports.current.get(key));
       const meta = cached ?? (await importAsset(edit.token, await store.toAssetPayload(ref)));
@@ -386,7 +393,23 @@ function App() {
         });
       }
       const target = dropTarget ?? block?.at ?? boxTarget?.min ?? world.data.min;
+      if (detail) {
+        masters.current.set(meta.id, {
+          asset_id: meta.id,
+          asset_version: meta.version,
+          library_id: ref.assetId,
+          version: ref.version,
+          name: detail.entry.name,
+        });
+        setLibraryOpen(false);
+        setTerrainMode(false);
+        if (!sidebar) toggleSidebar();
+        setNotice(
+          '母版 ' + detail.entry.name + ' · v' + ref.version + ' 已载入，选择关联放置或升级实例',
+        );
+      }
       setLibrarySelection({ id: meta.id, target });
+      if (asMaster) return;
       await performEdit({
         action: 'tool',
         tool: {
@@ -440,7 +463,7 @@ function App() {
         : world.slice,
     });
     setBlock(null);
-    if (action.action === 'tool' && data.edit?.destination) {
+    if ((action.action === 'tool' || action.action === 'instance') && data.edit?.destination) {
       restoreSelection.current = { box: boxTarget, hit: block };
       const [min, max] = data.edit.destination;
       setCorners({ min, max });
@@ -457,7 +480,16 @@ function App() {
       setView('iso');
       setPoses({});
     }
-    if (action.action === 'commit') setNotice('已应用 ' + pending + ' 格 · Ctrl + Z 撤销');
+    if (action.action === 'commit')
+      setNotice(
+        edit.instance_preview
+          ? '已升级实例 #' +
+              edit.instance_preview.instance_id +
+              ' · ' +
+              edit.instance_preview.changed +
+              ' 格 · Ctrl + Z 撤销'
+          : '已应用 ' + pending + ' 格 · Ctrl + Z 撤销',
+      );
   }
   async function saveStructure() {
     if (
@@ -509,6 +541,7 @@ function App() {
   }
   function switchWorld(next?: LoadedWorld) {
     libraryImports.current.clear();
+    masters.current.clear();
     setLibrarySelection(undefined);
     restoreSelection.current = null;
     newSession((n) => n + 1);
@@ -1108,6 +1141,10 @@ function App() {
                         scenePlatform={world.data.source === 'bedrock' ? 'bedrock' : 'java'}
                         assets={edit.assets ?? []}
                         librarySelection={librarySelection}
+                        masters={masters.current}
+                        instances={edit.instances ?? []}
+                        box={range ?? (block ? { min: block.at, max: block.at } : null)}
+                        selectBox={setCorners}
                         placement={edit.placement}
                         hit={block}
                         defaultTarget={block?.at ?? boxTarget?.min ?? world.data.min}
@@ -1189,7 +1226,12 @@ function App() {
           )}
           <Compass ref={compass} />
           {pending > 0 && (
-            <ConfirmEdit count={pending} busy={busy} run={run} warning={edit?.warning} />
+            <ConfirmEdit
+              count={edit?.instance_preview?.changed ?? pending}
+              busy={busy}
+              run={run}
+              warning={edit?.warning}
+            />
           )}
           {error ? (
             <div className="notice" role="alert">
@@ -1301,6 +1343,7 @@ function App() {
         busy={busy || !!pending}
         onClose={() => setLibraryOpen(false)}
         onPlace={(ref) => void handlePlaceFromLibrary(ref)}
+        onMaster={(ref) => void handlePlaceFromLibrary(ref, undefined, true)}
         onNotice={setNotice}
       />
       <footer>
