@@ -1055,15 +1055,7 @@ test('local asset library persists across desktop restarts in one profile and pl
     await page.getByRole('alert').getByText('关闭').click();
     await page.getByLabel('切换视角').selectOption('top');
     const canvas = page.locator('canvas');
-    const rect = (await canvas.boundingBox())!;
-    const transfer = await page.evaluateHandle(() => new DataTransfer());
-    await card.dispatchEvent('dragstart', { dataTransfer: transfer });
-    await canvas.dispatchEvent('drop', {
-      dataTransfer: transfer,
-      clientX: rect.x + rect.width / 2,
-      clientY: rect.y + rect.height / 2,
-    });
-    await transfer.dispose();
+    await card.dragTo(canvas);
     await expect(btn('应用修改')).toBeVisible();
     await btn('取消预览').click();
     for (const axis of 'XYZ') await expect(page.getByLabel('放置目标' + axis)).toHaveValue('1');
