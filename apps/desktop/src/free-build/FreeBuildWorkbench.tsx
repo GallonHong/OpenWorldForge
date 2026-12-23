@@ -26,7 +26,10 @@ export function FreeBuildWorkbench({
     <Panel icon={Hammer} label="自由建造与结构导出">
       <div className="fb-panel">
         <Property label="当前选材">{activeMaterialLabel}</Property>
-        <Property label="候选预览">{`${pendingCount} 格`}</Property>
+        <Property label="本地预览（待宿主确认）">{`${pendingCount} 格`}</Property>
+        <Property label="写入状态">
+          {pendingCount > 0 ? '未确认预览 · 仅本地候选' : '等待宿主会话确认写入'}
+        </Property>
         <div className="fb-hotbar" role="group" aria-label="建造九槽快捷栏">
           {Array.from({ length: 9 }, (_, i) => (
             <button

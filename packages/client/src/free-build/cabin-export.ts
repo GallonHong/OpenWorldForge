@@ -1,7 +1,7 @@
 // Real dual-platform cabin exporter & reader:
 // - Java `.schem` via Archivox (`createSchematic`, `encodeSchematic`, `decodeSchematic`)
 // - Bedrock `.mcstructure` via `nbtify` little-endian NBT (`format_version: 1`)
-import { Int32, read, write, type CompoundTag } from 'nbtify';
+import { Int8, Int32, read, write, type CompoundTag } from 'nbtify';
 import { createSchematic, decodeSchematic, encodeSchematic } from '../archivox';
 import { FreeBuildSession } from './gesture';
 import type { CabinVoxel, DualPlatformExportReport, Point3 } from './types';
@@ -18,8 +18,11 @@ export function buildCabinSample(): CabinVoxel[] {
       for (let y = 1; y < h - 1; y++) {
         const isWall = x === 0 || x === w - 1 || z === 0 || z === l - 1;
         if (!isWall) continue;
-        // Hollow doorway at front center z=0, x=2, y=1..2
-        if (z === 0 && x === 2) continue;
+        // Explicit air doorway at front center z=0, x=2, y=1..2 (clears existing destination blocks).
+        if (z === 0 && x === 2) {
+          blocks.push({ x, y, z, state: 'minecraft:air' });
+          continue;
+        }
         // Glass windows on side walls y=2
         if ((x === 0 || x === w - 1) && z === 2 && y === 2) {
           blocks.push({ x, y, z, state: 'minecraft:glass_pane' });
@@ -60,30 +63,73 @@ const BEDROCK_DIR_TO_JAVA: Record<number, string> = {
   3: 'north',
 };
 
+const BEDROCK_SNAPSHOT_VERSION = 18087969;
+
 function toBedrockPaletteEntry(state: string): CompoundTag {
-  if (state.startsWith('minecraft:oak_stairs')) {
+  const baseName = state.split('[')[0]!;
+  if (baseName === 'minecraft:air') {
+    return {
+      name: 'minecraft:air',
+      states: {},
+      version: new Int32(BEDROCK_SNAPSHOT_VERSION),
+    };
+  }
+  if (baseName === 'minecraft:oak_planks') {
+    return {
+      name: 'minecraft:planks',
+      states: { wood_type: 'oak' },
+      version: new Int32(BEDROCK_SNAPSHOT_VERSION),
+    };
+  }
+  if (baseName === 'minecraft:stone_bricks') {
+    return {
+      name: 'minecraft:stonebrick',
+      states: { stone_brick_type: 'default' },
+      version: new Int32(BEDROCK_SNAPSHOT_VERSION),
+    };
+  }
+  if (baseName === 'minecraft:glass_pane') {
+    return {
+      name: 'minecraft:glass_pane',
+      states: {},
+      version: new Int32(BEDROCK_SNAPSHOT_VERSION),
+    };
+  }
+  if (baseName === 'minecraft:oak_stairs') {
     const facing = /facing=([a-z]+)/.exec(state)?.[1] ?? 'north';
     const half = /half=([a-z]+)/.exec(state)?.[1] ?? 'bottom';
     return {
       name: 'minecraft:oak_stairs',
       states: {
         weirdo_direction: new Int32(JAVA_FACING_TO_BEDROCK[facing] ?? 0),
-        upside_down_bit: new Int32(half === 'top' ? 1 : 0),
+        // Match bridge_data.json v18087969 boolean encoding (NBT Byte / Int8, never Int32).
+        upside_down_bit: new Int8(half === 'top' ? 1 : 0),
       },
-      version: new Int32(18087969),
+      version: new Int32(BEDROCK_SNAPSHOT_VERSION),
     };
   }
   return {
-    name: state.split('[')[0]!,
+    name: baseName,
     states: {},
-    version: new Int32(18087969),
+    version: new Int32(BEDROCK_SNAPSHOT_VERSION),
   };
 }
 
 function fromBedrockPaletteEntry(entry: CompoundTag): string {
   const name = String(entry.name ?? 'minecraft:air');
+  const states = (entry.states ?? {}) as Record<string, unknown>;
+  if (name === 'minecraft:air') return 'minecraft:air';
+  if (name === 'minecraft:planks' && String(states.wood_type ?? 'oak') === 'oak') {
+    return 'minecraft:oak_planks';
+  }
+  if (
+    name === 'minecraft:stonebrick' &&
+    String(states.stone_brick_type ?? 'default') === 'default'
+  ) {
+    return 'minecraft:stone_bricks';
+  }
+  if (name === 'minecraft:glass_pane') return 'minecraft:glass_pane';
   if (name === 'minecraft:oak_stairs') {
-    const states = (entry.states ?? {}) as Record<string, unknown>;
     const rawDir = Number(
       typeof states.weirdo_direction === 'object' && states.weirdo_direction
         ? states.weirdo_direction.valueOf()
@@ -107,13 +153,14 @@ export async function encodeCabinMcstructure(
 ): Promise<Uint8Array> {
   const [w, h, l] = size;
   const total = w * h * l;
-  const layer0 = new Int32Array(total).fill(-1); // -1 = explicit structure void/air
+  // -1 represents structure void (preserve existing destination block).
+  // Explicit `minecraft:air` entries are written into `block_palette` with non-negative indices.
+  const layer0 = new Int32Array(total).fill(-1);
   const layer1 = new Int32Array(total).fill(-1);
   const paletteIndex = new Map<string, number>();
   const blockPalette: CompoundTag[] = [];
 
   for (const v of voxels) {
-    if (v.state === 'minecraft:air') continue;
     let idx = paletteIndex.get(v.state);
     if (idx === undefined) {
       idx = blockPalette.length;
@@ -211,6 +258,13 @@ export async function verifyDualPlatformCabinExport(): Promise<DualPlatformExpor
   const mcDecoded = await decodeCabinMcstructure(mcBytes);
   const mcStairs = mcDecoded.voxels.filter((b) => b.state.startsWith('minecraft:oak_stairs['));
   const mcGlass = mcDecoded.voxels.filter((b) => b.state.startsWith('minecraft:glass_pane'));
+  const mcDoorAir =
+    mcDecoded.voxels.some(
+      (b) => b.x === 2 && b.y === 1 && b.z === 0 && b.state === 'minecraft:air',
+    ) &&
+    mcDecoded.voxels.some(
+      (b) => b.x === 2 && b.y === 2 && b.z === 0 && b.state === 'minecraft:air',
+    );
   const mcDoorSolid = mcDecoded.voxels.some(
     (b) => b.x === 2 && b.z === 0 && (b.y === 1 || b.y === 2) && b.state !== 'minecraft:air',
   );
@@ -228,6 +282,7 @@ export async function verifyDualPlatformCabinExport(): Promise<DualPlatformExpor
     !schemDoorSolid &&
     mcStairs.length === 10 &&
     mcGlass.length === 2 &&
+    mcDoorAir &&
     !mcDoorSolid &&
     mcDecoded.weirdoDirection === 0 &&
     secondProjectPlacedCount === cabin.length;
@@ -244,10 +299,10 @@ export async function verifyDualPlatformCabinExport(): Promise<DualPlatformExpor
       doorwayIsAir: !schemDoorSolid,
     },
     mcstructureReadback: {
-      ok: mcStairs.length === 10 && mcGlass.length === 2 && !mcDoorSolid,
+      ok: mcStairs.length === 10 && mcGlass.length === 2 && mcDoorAir && !mcDoorSolid,
       stairsCount: mcStairs.length,
       glassCount: mcGlass.length,
-      doorwayIsAir: !mcDoorSolid,
+      doorwayIsAir: mcDoorAir && !mcDoorSolid,
       weirdoDirection: mcDecoded.weirdoDirection,
     },
     secondProjectPlacedCount,

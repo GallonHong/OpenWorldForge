@@ -37,6 +37,31 @@ function keyOf(p: Point3): string {
   return `${p[0]},${p[1]},${p[2]}`;
 }
 
+/** 3D integer line rasterization (inclusive of both endpoints) for sparse drag samples. */
+function interpolateLine3(from: Point3, to: Point3): Point3[] {
+  const dx = Math.abs(to[0] - from[0]);
+  const dy = Math.abs(to[1] - from[1]);
+  const dz = Math.abs(to[2] - from[2]);
+  const steps = Math.max(dx, dy, dz);
+  if (steps === 0) return [to];
+  const points: Point3[] = [];
+  let prevKey = '';
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const p: Point3 = [
+      Math.round(from[0] + (to[0] - from[0]) * t),
+      Math.round(from[1] + (to[1] - from[1]) * t),
+      Math.round(from[2] + (to[2] - from[2]) * t),
+    ];
+    const k = keyOf(p);
+    if (k !== prevKey) {
+      prevKey = k;
+      points.push(p);
+    }
+  }
+  return points;
+}
+
 export class FreeBuildSession {
   private readonly blocks = new Map<string, string>();
   private readonly protectedCells = new Set<string>();
@@ -45,6 +70,7 @@ export class FreeBuildSession {
   private activeMaterial: BlockMaterial = { id: 'minecraft:stone_bricks' };
   private gestureMode: GestureMode = 'place';
   private pending: Map<string, StrokeCandidate> | null = null;
+  private lastSampled: Point3 | null = null;
   private history: Array<Array<[string, string | null]>> = [];
   private cursor = 0;
   private imeComposing = false;
@@ -131,6 +157,7 @@ export class FreeBuildSession {
   beginGesture(mode: GestureMode): boolean {
     if (this.imeComposing) return false;
     this.gestureMode = mode;
+    this.lastSampled = null;
     if (mode === 'place' || mode === 'erase') {
       this.pending = new Map();
       return true;
@@ -141,15 +168,20 @@ export class FreeBuildSession {
 
   sampleHit(at: Point3): void {
     if (!this.pending) return;
-    if (this.gestureMode === 'erase') {
-      this.pending.set(keyOf(at), { at, material: { id: 'minecraft:air' } });
-    } else if (this.gestureMode === 'place') {
-      this.pending.set(keyOf(at), { at, material: this.activeMaterial });
+    const pts = this.lastSampled ? interpolateLine3(this.lastSampled, at) : [at];
+    for (const p of pts) {
+      if (this.gestureMode === 'erase') {
+        this.pending.set(keyOf(p), { at: p, material: { id: 'minecraft:air' } });
+      } else if (this.gestureMode === 'place') {
+        this.pending.set(keyOf(p), { at: p, material: this.activeMaterial });
+      }
     }
+    this.lastSampled = at;
   }
 
   cancelGesture(reason: 'escape' | 'blur' = 'escape'): StrokeCommitResult {
     this.pending = null;
+    this.lastSampled = null;
     return {
       ok: false,
       zeroWrite: true,
@@ -184,6 +216,7 @@ export class FreeBuildSession {
     for (const c of candidates) {
       if (this.protectedCells.has(keyOf(c.at))) {
         this.pending = null;
+        this.lastSampled = null;
         return {
           ok: false,
           zeroWrite: true,
@@ -206,6 +239,7 @@ export class FreeBuildSession {
       else this.blocks.set(k, next);
     }
     this.pending = null;
+    this.lastSampled = null;
     if (diff.length > 0) {
       this.history = this.history.slice(0, this.cursor);
       this.history.push(diff);
@@ -230,16 +264,25 @@ export class FreeBuildSession {
     return diff.length;
   }
 
+  /**
+   * Places decoded structure voxels while distinguishing explicit air from omitted structure void (-1):
+   * - Explicit `minecraft:air` clears any existing block at the destination cell.
+   * - Coordinates omitted from `voxels` (encoded as -1 in `.mcstructure`) leave existing blocks untouched.
+   */
   placeImportedBlocks(
     offset: Point3,
     voxels: readonly { x: number; y: number; z: number; state: string }[],
   ): number {
-    let placed = 0;
+    let applied = 0;
     for (const v of voxels) {
-      if (v.state === 'minecraft:air') continue;
-      this.blocks.set(keyOf([offset[0] + v.x, offset[1] + v.y, offset[2] + v.z]), v.state);
-      placed += 1;
+      const k = keyOf([offset[0] + v.x, offset[1] + v.y, offset[2] + v.z]);
+      if (v.state === 'minecraft:air') {
+        this.blocks.delete(k);
+      } else {
+        this.blocks.set(k, v.state);
+      }
+      applied += 1;
     }
-    return placed;
+    return applied;
   }
 }
