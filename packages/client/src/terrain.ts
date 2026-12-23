@@ -220,6 +220,51 @@ function validateName(name: string): string {
   return t;
 }
 
+export interface TerrainPlacementDefaults {
+  center: [number, number];
+  ridgeStart: [number, number];
+  ridgeEnd: [number, number];
+  ridgeTargetY: number;
+  suggestedFlattenY: number;
+}
+
+export function computeDefaultTerrainPlacement(
+  bounds?: { min: [number, number, number]; max: [number, number, number] },
+  flattenTarget = 66,
+): TerrainPlacementDefaults {
+  if (!bounds) {
+    return {
+      center: [0, 0],
+      ridgeStart: [-8, -2],
+      ridgeEnd: [8, 2],
+      ridgeTargetY: flattenTarget + 8,
+      suggestedFlattenY: flattenTarget,
+    };
+  }
+  const { min, max } = bounds;
+  const cx = Math.round((min[0] + max[0]) / 2) || 0;
+  const cz = Math.round((min[2] + max[2]) / 2) || 0;
+  const spanX = Math.max(0, max[0] - min[0]);
+  const spanZ = Math.max(0, max[2] - min[2]);
+  const halfX = Math.min(8, Math.max(1, Math.floor(spanX / 4)));
+  const halfZ = Math.min(2, Math.max(0, Math.floor(spanZ / 4)));
+  const suggestedFlattenY =
+    flattenTarget < min[1] || flattenTarget > max[1]
+      ? Math.min(max[1] - 2, Math.max(min[1], min[1] + 6))
+      : flattenTarget;
+  const ridgeTargetY =
+    max[1] - min[1] < 2
+      ? Math.min(max[1], Math.max(min[1], flattenTarget))
+      : Math.min(max[1] - 1, Math.max(min[1] + 1, flattenTarget + 8));
+  return {
+    center: [cx, cz],
+    ridgeStart: [cx - halfX, cz - halfZ],
+    ridgeEnd: [cx + halfX, cz + halfZ],
+    ridgeTargetY,
+    suggestedFlattenY,
+  };
+}
+
 /**
  * Pure TypeScript simulation session used ONLY in Web demo mode (when Tauri Rust IPC is unavailable).
  * Explicitly mirrors `crates/session/src/editing/terrain.rs` semantics for interactive preview,
@@ -483,8 +528,13 @@ export class WebTerrainSession {
     }
 
     if (metadataOnly) {
-      this.doc = next;
-      this.revision += 1;
+      if (JSON.stringify(next) !== JSON.stringify(this.doc)) {
+        this.doc = next;
+        this.history = this.history.slice(0, this.cursor + 1);
+        this.history.push(cloneDoc(this.doc));
+        this.cursor += 1;
+        this.revision += 1;
+      }
       return this.snapshot();
     }
     this.pendingDoc = next;

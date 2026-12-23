@@ -3,7 +3,7 @@ use owf_world::{
         Surface,
         layers::{
             self, Blend, Falloff, LayerNode, LayerOp, SmoothBrush, Stroke, StrokeSpace,
-            TerrainObject, affected_xz_bounds, resolve_ops, sample_ops,
+            TerrainObject, affected_xz_bounds, changed_xz_regions, resolve_ops, sample_ops,
         },
         river_valley,
     },
@@ -353,4 +353,67 @@ fn invalid_parameters_overflow_budget_and_cancellation_never_publish_a_tile() {
         },
     );
     assert!(matches!(result, Err(ToolError::Cancelled { .. })));
+}
+
+#[test]
+fn changed_xz_regions_keeps_gap_disjoint_and_propagates_smoothing_suffix() {
+    let contains = |r: [i32; 4], [x, z]: [i32; 2]| x >= r[0] && x <= r[2] && z >= r[1] && z <= r[3];
+
+    let ridge_east = LayerOp::Stroke(
+        Stroke::new(
+            [-8, -2],
+            [8, 2],
+            3.0,
+            0.75,
+            Falloff::Smooth,
+            Blend::RaiseTo(74.0),
+        )
+        .unwrap(),
+    );
+    let ridge_west = ridge_east.translate([-32.0, 0.0]).unwrap();
+    let regions = changed_xz_regions(&[ridge_east], &[ridge_west]);
+    assert_eq!(regions.len(), 2, "disjoint ridge move must stay separated");
+    assert!(regions.iter().any(|&r| contains(r, [-40, -2])));
+    assert!(regions.iter().any(|&r| contains(r, [0, 0])));
+    assert!(
+        !regions.iter().any(|&r| contains(r, [-17, -1])),
+        "gap cell [-17, -1] must stay outside changed regions"
+    );
+
+    // Downstream smoothing filter intersecting the moved ridge expands only the intersecting region.
+    let smooth_west = LayerOp::Smooth(
+        SmoothBrush::new([-44.0, -2.0], [-28.0, 2.0], 5.0, 0.8, Falloff::Linear, 2, 1).unwrap(),
+    );
+    let distant_stamp = LayerOp::Stroke(
+        Stroke::new(
+            [40, 40],
+            [40, 40],
+            2.0,
+            1.0,
+            Falloff::Linear,
+            Blend::Offset(2.0),
+        )
+        .unwrap(),
+    );
+    let regions_with_smooth = changed_xz_regions(
+        &[ridge_east, smooth_west, distant_stamp],
+        &[ridge_west, smooth_west, distant_stamp],
+    );
+    assert_eq!(regions_with_smooth.len(), 2);
+    assert!(
+        !regions_with_smooth.iter().any(|&r| contains(r, [40, 40])),
+        "unchanged distant stamp must not be pulled into changed regions"
+    );
+    assert!(
+        !regions_with_smooth.iter().any(|&r| contains(r, [-17, -1])),
+        "gap cell must remain excluded even with smoothing suffix"
+    );
+    // Downstream smooth padding of 2 extends the west ridge's affected area inside smooth bounds.
+    let west_region = regions_with_smooth
+        .iter()
+        .copied()
+        .find(|&r| contains(r, [-40, 0]))
+        .unwrap();
+    assert!(west_region[0] <= -45 && west_region[2] >= -21);
+    assert!(changed_xz_regions(&[ridge_east], &[ridge_east]).is_empty());
 }

@@ -593,9 +593,42 @@ test('terrain mode supports brush drag preview, Esc cancel, apply/undo/redo, lay
     panel.getByRole('button', { name: '西移32格 北坡主山脊', exact: true }),
   ).toBeDisabled();
 
+  // Undo lock keeps the ridge in the list and re-enables west-shift; redo restores the lock.
+  await panel.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(panel.getByRole('list', { name: '山脊对象列表' }).locator('li')).toHaveCount(1);
+  await expect(
+    panel.getByRole('button', { name: '西移32格 北坡主山脊', exact: true }),
+  ).toBeEnabled();
+  await panel.getByRole('button', { name: '重做', exact: true }).click();
+  await expect(
+    panel.getByRole('button', { name: '西移32格 北坡主山脊', exact: true }),
+  ).toBeDisabled();
+  await panel.getByRole('button', { name: '解锁 北坡主山脊', exact: true }).click();
+  await expect(
+    panel.getByRole('button', { name: '西移32格 北坡主山脊', exact: true }),
+  ).toBeEnabled();
+
+  // Select the existing ridge, adjust control points/radius/strength, and apply custom displacement.
+  await panel.getByRole('button', { name: '编辑参数 北坡主山脊', exact: true }).click();
+  const paramRegion = panel.getByRole('region', { name: '已选地形参数' });
+  await expect(paramRegion).toBeVisible();
+  await paramRegion.getByLabel('起点 X').fill('-6');
+  await paramRegion.getByLabel('终点 X').fill('10');
+  await paramRegion.getByLabel('参数半径').fill('4.5');
+  await paramRegion.getByLabel('参数强度').fill('0.85');
+  await paramRegion.getByRole('button', { name: '更新参数', exact: true }).click();
+  await panel.getByRole('button', { name: '应用', exact: true }).click();
+  await paramRegion.getByLabel('位移 ΔX').fill('-10');
+  await paramRegion.getByLabel('位移 ΔZ').fill('4');
+  await paramRegion.getByRole('button', { name: '应用位移', exact: true }).click();
+  await panel.getByRole('button', { name: '应用', exact: true }).click();
+  await expect(paramRegion.getByLabel('起点 X')).toHaveValue('-16');
+  await expect(paramRegion.getByLabel('起点 Z')).toHaveValue('2');
+
   // Verify responsive compact viewport 780x520 stays usable with no errors.
   await page.setViewportSize({ width: 780, height: 520 });
   await expect(panel).toBeVisible();
+  await expect(paramRegion).toBeVisible();
   await expect(canvas).toBeVisible();
   expect(errors).toEqual([]);
 });

@@ -410,6 +410,103 @@ pub fn affected_xz_bounds(ops_before: &[LayerOp], ops_after: &[LayerOp]) -> Opti
     bounds
 }
 
+/// Computes disjoint, deterministically sorted XZ regions `[min_x, min_z, max_x, max_z]`
+/// that can actually change between `ops_before` and `ops_after`.
+///
+/// Unlike `affected_xz_bounds`, gaps between disjoint footprints (such as moving a ridge 32 blocks
+/// west) are NOT merged together. Downstream smoothing filters in the unchanged suffix propagate
+/// only where their bounds intersect an already-changed region.
+pub fn changed_xz_regions(ops_before: &[LayerOp], ops_after: &[LayerOp]) -> Vec<[i32; 4]> {
+    let max_prefix = ops_before.len().min(ops_after.len());
+    let mut prefix = 0;
+    while prefix < max_prefix && ops_before[prefix] == ops_after[prefix] {
+        prefix += 1;
+    }
+
+    let rem_before = ops_before.len() - prefix;
+    let rem_after = ops_after.len() - prefix;
+    let max_suffix = rem_before.min(rem_after);
+    let mut suffix = 0;
+    while suffix < max_suffix
+        && ops_before[ops_before.len() - 1 - suffix] == ops_after[ops_after.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let before_mid = &ops_before[prefix..ops_before.len() - suffix];
+    let after_mid = &ops_after[prefix..ops_after.len() - suffix];
+    let mut regions: Vec<[i32; 4]> = before_mid
+        .iter()
+        .chain(after_mid.iter())
+        .map(LayerOp::bounds_xz)
+        .collect();
+
+    if regions.is_empty() {
+        return Vec::new();
+    }
+
+    let suffix_ops = &ops_after[ops_after.len() - suffix..];
+    for op in suffix_ops {
+        if let LayerOp::Smooth(sm) = op {
+            let s = sm.bounds_xz();
+            let pad = sm.padding() as i32;
+            let mut extra = Vec::new();
+            for &r in &regions {
+                let ix0 = r[0].max(s[0]);
+                let iz0 = r[1].max(s[1]);
+                let ix1 = r[2].min(s[2]);
+                let iz1 = r[3].min(s[3]);
+                if ix0 <= ix1 && iz0 <= iz1 {
+                    extra.push([
+                        ix0.saturating_sub(pad).max(s[0]),
+                        iz0.saturating_sub(pad).max(s[1]),
+                        ix1.saturating_add(pad).min(s[2]),
+                        iz1.saturating_add(pad).min(s[3]),
+                    ]);
+                }
+            }
+            regions.extend(extra);
+        }
+    }
+
+    merge_adjacent_regions(&mut regions);
+    regions.sort_unstable();
+    regions
+}
+
+fn rects_touch_or_overlap(a: [i32; 4], b: [i32; 4]) -> bool {
+    a[0] <= b[2].saturating_add(1)
+        && b[0] <= a[2].saturating_add(1)
+        && a[1] <= b[3].saturating_add(1)
+        && b[1] <= a[3].saturating_add(1)
+}
+
+fn merge_adjacent_regions(regions: &mut Vec<[i32; 4]>) {
+    let mut merged_any = true;
+    while merged_any {
+        merged_any = false;
+        let mut i = 0;
+        while i < regions.len() {
+            let mut j = i + 1;
+            while j < regions.len() {
+                if rects_touch_or_overlap(regions[i], regions[j]) {
+                    let b = regions.swap_remove(j);
+                    regions[i] = [
+                        regions[i][0].min(b[0]),
+                        regions[i][1].min(b[1]),
+                        regions[i][2].max(b[2]),
+                        regions[i][3].max(b[3]),
+                    ];
+                    merged_any = true;
+                } else {
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
+    }
+}
+
 /// One ordered pass for stroke-only callers. Callers can inspect sub-block heights before materialization.
 pub fn height(base: i32, at: [i32; 2], layers: &[Stroke]) -> Result<f64, ToolError> {
     let mut h = f64::from(base);

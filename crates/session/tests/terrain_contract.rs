@@ -407,3 +407,586 @@ fn terrain_rejects_overwriting_manual_building_cells_and_honors_layer_locks() {
             .is_err()
     );
 }
+
+fn build_layered_ows1(
+    origin: [i32; 3],
+    size: [usize; 3],
+    mut block_at: impl FnMut(i32, i32, i32) -> u16,
+    palette: serde_json::Value,
+) -> Vec<u8> {
+    let [w, h, l] = size;
+    let total = w * h * l;
+    let header = serde_json::to_vec(&json!({
+        "format": "schem",
+        "data_version": 3465,
+        "size": size,
+        "offset": origin,
+        "palette": palette,
+        "entities": []
+    }))
+    .unwrap();
+    let mut out = Vec::with_capacity(8 + header.len() + total * 2 + 8);
+    out.extend_from_slice(b"OWS1");
+    out.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    out.extend_from_slice(&header);
+    for y in 0..h {
+        for z in 0..l {
+            for x in 0..w {
+                let id = block_at(
+                    origin[0] + x as i32,
+                    origin[1] + y as i32,
+                    origin[2] + z as i32,
+                );
+                out.extend_from_slice(&id.to_le_bytes());
+            }
+        }
+    }
+    out.extend_from_slice(&[31, 139, 8, 0]);
+    out
+}
+
+fn reopen_with_ows1(ows1: &[u8], owfedit: &[u8], size: [usize; 3]) -> Vec<u8> {
+    let header_len = u32::from_le_bytes(ows1[4..8].try_into().unwrap()) as usize;
+    let prefix_len = 8 + header_len + (size[0] * size[1] * size[2]) * 2;
+    let mut out = Vec::with_capacity(prefix_len + owfedit.len());
+    out.extend_from_slice(&ows1[..prefix_len]);
+    out.extend_from_slice(owfedit);
+    out
+}
+
+fn apply_terrain(
+    editor: &mut Editor,
+    token: u64,
+    op: TerrainAction,
+) -> owf_session::editing::Status {
+    let preview = editor.run(token, terrain_action(op)).unwrap().edit.unwrap();
+    if preview.pending == 0 {
+        return preview;
+    }
+    editor
+        .run(preview.token, Action::Commit)
+        .unwrap()
+        .edit
+        .unwrap()
+}
+
+#[test]
+fn rev3_deep_strata_caves_ores_foliage_and_restore_are_preserved() {
+    let origin = [-16, 60, -16];
+    let size = [32, 16, 32];
+    let palette = json!([
+        {"id":"minecraft:air"},
+        {"id":"minecraft:bedrock"},
+        {"id":"minecraft:diamond_ore"},
+        {"id":"minecraft:dirt"},
+        {"id":"minecraft:grass_block"},
+        {"id":"minecraft:oak_leaves"}
+    ]);
+    // Y=60 bedrock, Y=61 cave air everywhere except diamond_ore at [0,61,0],
+    // Y=62 dirt, Y=63 grass, Y=70 oak leaves above [0,_,0].
+    let ows1 = build_layered_ows1(
+        origin,
+        size,
+        |x, y, z| match y {
+            60 => 1,
+            61 => {
+                if x == 0 && z == 0 {
+                    2
+                } else {
+                    0
+                }
+            }
+            62 => 3,
+            63 => 4,
+            70 if x == 0 && z == 0 => 5,
+            _ => 0,
+        },
+        palette,
+    );
+
+    let (mut editor, init) = Editor::open(ows1.clone(), i32::MIN, i32::MAX).unwrap();
+    let st0 = init.edit.unwrap();
+
+    // Raise grass at [0, 0] by +3.
+    let st1 = apply_terrain(
+        &mut editor,
+        st0.token,
+        TerrainAction::AddStroke {
+            name: "抬高表层".into(),
+            start: [0.0, 0.0],
+            end: [0.0, 0.0],
+            radius: 3.0,
+            strength: 1.0,
+            falloff: TerrainFalloff::Smooth,
+            blend: TerrainBlend::Offset { amount: 3.0 },
+            space: TerrainSpace::World,
+        },
+    );
+    let delta1 = serde_json::to_value(editor.schematic_delta(st1.token).unwrap()).unwrap();
+    let writes1 = delta1["writes"].as_array().unwrap();
+    assert!(writes1.iter().any(|w| w[0] == 0 && w[1] == 66 && w[2] == 0));
+    assert!(
+        writes1.iter().all(|w| w[1].as_i64().unwrap() > 62),
+        "deep bedrock (60), cave/ore (61), and dirt (62) must never be modified when raising grass"
+    );
+    assert!(
+        !writes1.iter().any(|w| w[0] == 0 && w[1] == 70 && w[2] == 0),
+        "existing oak leaves above the raised hill must remain untouched"
+    );
+
+    // Lower a nearby spot [8, 0] by -2 -> removes grass/dirt above Y=61 without touching Y=60 bedrock.
+    let st2 = apply_terrain(
+        &mut editor,
+        st1.token,
+        TerrainAction::AddStroke {
+            name: "浅挖坑".into(),
+            start: [8.0, 0.0],
+            end: [8.0, 0.0],
+            radius: 2.0,
+            strength: 1.0,
+            falloff: TerrainFalloff::Linear,
+            blend: TerrainBlend::Offset { amount: -2.0 },
+            space: TerrainSpace::World,
+        },
+    );
+    let delta2 = serde_json::to_value(editor.schematic_delta(st2.token).unwrap()).unwrap();
+    let writes2 = delta2["writes"].as_array().unwrap();
+    assert!(
+        writes2.iter().all(|w| w[1].as_i64().unwrap() >= 61),
+        "shallow lower must preserve Y=60 bedrock"
+    );
+
+    // Disabling both layers restores exact base state (zero net schematic delta writes).
+    let st3 = apply_terrain(
+        &mut editor,
+        st2.token,
+        TerrainAction::UpdateStroke {
+            id: 1,
+            name: None,
+            start: None,
+            end: None,
+            radius: None,
+            strength: None,
+            falloff: None,
+            blend: None,
+            space: None,
+            enabled: Some(false),
+            hidden: None,
+        },
+    );
+    let st4 = apply_terrain(
+        &mut editor,
+        st3.token,
+        TerrainAction::UpdateStroke {
+            id: 2,
+            name: None,
+            start: None,
+            end: None,
+            radius: None,
+            strength: None,
+            falloff: None,
+            blend: None,
+            space: None,
+            enabled: Some(false),
+            hidden: None,
+        },
+    );
+    let restored_delta = serde_json::to_value(editor.schematic_delta(st4.token).unwrap()).unwrap();
+    assert!(
+        restored_delta["writes"].as_array().unwrap().is_empty(),
+        "restoring original surface must leave zero net block diffs"
+    );
+
+    // Save/reopen preserves undo/redo and strata protection.
+    let saved = editor.export(st4.token).unwrap();
+    let (mut reopened, view) =
+        Editor::open(reopen_with_ows1(&ows1, &saved, size), i32::MIN, i32::MAX).unwrap();
+    let u1 = reopened
+        .run(view.edit.unwrap().token, Action::Undo)
+        .unwrap()
+        .edit
+        .unwrap();
+    assert!(u1.terrain.layers[1].enabled);
+    let r1 = reopened.run(u1.token, Action::Redo).unwrap().edit.unwrap();
+    assert!(!r1.terrain.layers[1].enabled);
+}
+
+#[test]
+fn rev3_metadata_history_undo_redo_branching_and_reopen() {
+    let origin = [-16, 60, -16];
+    let size = [32, 16, 32];
+    let palette = json!([
+        {"id":"minecraft:air"},
+        {"id":"minecraft:bedrock"},
+        {"id":"minecraft:dirt"},
+        {"id":"minecraft:grass_block"}
+    ]);
+    let ows1 = build_layered_ows1(
+        origin,
+        size,
+        |_, y, _| match y {
+            60 => 1,
+            61 | 62 => 2,
+            63 => 3,
+            _ => 0,
+        },
+        palette,
+    );
+    let (mut editor, init) = Editor::open(ows1.clone(), i32::MIN, i32::MAX).unwrap();
+    let st0 = init.edit.unwrap();
+
+    // Four 0.25-block sub-block strokes accumulate to +1 on the 4th stroke.
+    let mut tok = st0.token;
+    for i in 1..=4 {
+        let st = apply_terrain(
+            &mut editor,
+            tok,
+            TerrainAction::AddStroke {
+                name: format!("微调{i}"),
+                start: [0.0, 0.0],
+                end: [0.0, 0.0],
+                radius: 2.0,
+                strength: 1.0,
+                falloff: TerrainFalloff::Linear,
+                blend: TerrainBlend::Offset { amount: 0.25 },
+                space: TerrainSpace::World,
+            },
+        );
+        tok = st.token;
+    }
+    let delta_after_4 = serde_json::to_value(editor.schematic_delta(tok).unwrap()).unwrap();
+    assert!(
+        delta_after_4["writes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w[0] == 0 && w[1] == 64 && w[2] == 0)
+    );
+
+    // Rename stroke 1 (metadata-only) and lock stroke 1 (metadata-only).
+    let renamed = apply_terrain(
+        &mut editor,
+        tok,
+        TerrainAction::UpdateStroke {
+            id: 1,
+            name: Some("主抬高".into()),
+            start: None,
+            end: None,
+            radius: None,
+            strength: None,
+            falloff: None,
+            blend: None,
+            space: None,
+            enabled: None,
+            hidden: None,
+        },
+    );
+    assert_eq!(renamed.terrain.layers[0].name, "主抬高");
+
+    let locked = apply_terrain(
+        &mut editor,
+        renamed.token,
+        TerrainAction::SetLock {
+            target: TerrainTarget::Layer { id: 1 },
+            locked: true,
+        },
+    );
+    assert!(locked.terrain.layers[0].locked);
+
+    // Save and reopen before undoing metadata steps.
+    let saved = editor.export(locked.token).unwrap();
+    let (mut reopened, view) =
+        Editor::open(reopen_with_ows1(&ows1, &saved, size), i32::MIN, i32::MAX).unwrap();
+    let re = view.edit.unwrap();
+    assert!(re.terrain.layers[0].locked);
+    assert_eq!(re.terrain.layers[0].name, "主抬高");
+
+    // Undo lock -> unlocks without changing name, count, or blocks.
+    let u_lock = reopened.run(re.token, Action::Undo).unwrap().edit.unwrap();
+    assert_eq!(u_lock.terrain.layers.len(), 4);
+    assert!(!u_lock.terrain.layers[0].locked);
+    assert_eq!(u_lock.terrain.layers[0].name, "主抬高");
+    assert_eq!(
+        serde_json::to_value(reopened.schematic_delta(u_lock.token).unwrap()).unwrap(),
+        delta_after_4
+    );
+
+    // Undo rename -> restores original name while keeping all 4 strokes.
+    let u_rename = reopened
+        .run(u_lock.token, Action::Undo)
+        .unwrap()
+        .edit
+        .unwrap();
+    assert_eq!(u_rename.terrain.layers.len(), 4);
+    assert_eq!(u_rename.terrain.layers[0].name, "微调1");
+
+    // Branch history after undo: new metadata edit discards old redo stack.
+    let branched = apply_terrain(
+        &mut reopened,
+        u_rename.token,
+        TerrainAction::UpdateStroke {
+            id: 1,
+            name: Some("分支名称".into()),
+            start: None,
+            end: None,
+            radius: None,
+            strength: None,
+            falloff: None,
+            blend: None,
+            space: None,
+            enabled: None,
+            hidden: None,
+        },
+    );
+    assert!(!branched.redo);
+    assert_eq!(branched.terrain.layers[0].name, "分支名称");
+    assert!(!branched.terrain.layers[0].locked);
+
+    // Undo branch edit, then undo 4th (64.00), 3rd (63.75), and 2nd (63.50 -> rounds to 64) strokes.
+    let u_branch = reopened
+        .run(branched.token, Action::Undo)
+        .unwrap()
+        .edit
+        .unwrap();
+    let u_4 = reopened
+        .run(u_branch.token, Action::Undo)
+        .unwrap()
+        .edit
+        .unwrap();
+    assert_eq!(u_4.terrain.layers.len(), 3);
+    assert!(
+        serde_json::to_value(reopened.schematic_delta(u_4.token).unwrap()).unwrap()["writes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w[0] == 0 && w[1] == 64 && w[2] == 0),
+        "0.75 total offset still rounds to +1"
+    );
+    let u_3 = reopened.run(u_4.token, Action::Undo).unwrap().edit.unwrap();
+    assert_eq!(u_3.terrain.layers.len(), 2);
+    assert!(
+        serde_json::to_value(reopened.schematic_delta(u_3.token).unwrap()).unwrap()["writes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w[0] == 0 && w[1] == 64 && w[2] == 0),
+        "0.50 total offset still rounds half away from zero to +1"
+    );
+    let u_2 = reopened.run(u_3.token, Action::Undo).unwrap().edit.unwrap();
+    assert_eq!(u_2.terrain.layers.len(), 1);
+    assert!(
+        serde_json::to_value(reopened.schematic_delta(u_2.token).unwrap()).unwrap()["writes"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "0.25 total offset rounds back to base 63 with zero net block writes"
+    );
+}
+
+#[test]
+fn rev3_smoothing_halo_keeps_manual_blocks_and_protected_or_direct_hit_still_rejects() {
+    let origin = [-56, 60, -12];
+    let size = [112, 16, 24];
+    let palette = json!([
+        {"id":"minecraft:air"},
+        {"id":"minecraft:bedrock"},
+        {"id":"minecraft:dirt"},
+        {"id":"minecraft:grass_block"}
+    ]);
+    let ows1 = build_layered_ows1(
+        origin,
+        size,
+        |_, y, _| match y {
+            60 => 1,
+            61 | 62 => 2,
+            63 => 3,
+            _ => 0,
+        },
+        palette,
+    );
+    let (mut editor, init) = Editor::open(ows1, i32::MIN, i32::MAX).unwrap();
+    let st0 = init.edit.unwrap();
+
+    // Place a manual gold block in the read-only smoothing halo outside the brush radius.
+    let p = editor
+        .run(
+            st0.token,
+            serde_json::from_value(json!({
+                "action": "preview",
+                "stroke": {
+                    "min": [-17, 64, -1],
+                    "max": [-17, 64, -1],
+                    "brush": { "id": "minecraft:gold_block" }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+        .edit
+        .unwrap();
+    let placed = editor.run(p.token, Action::Commit).unwrap().edit.unwrap();
+
+    // Add a ridge at [-8, -2]..[8, 2] and move west 32 blocks: [-17, 64, -1] is untouched.
+    let ridge = apply_terrain(
+        &mut editor,
+        placed.token,
+        TerrainAction::AddObject {
+            name: "东坡".into(),
+            start: [-8.0, -2.0],
+            end: [8.0, 2.0],
+            radius: 3.0,
+            strength: 0.75,
+            falloff: TerrainFalloff::Smooth,
+            blend: TerrainBlend::RaiseTo { target: 74.0 },
+        },
+    );
+    let moved = apply_terrain(
+        &mut editor,
+        ridge.token,
+        TerrainAction::MoveObject {
+            id: ridge.terrain.objects[0].id,
+            delta: [-32.0, 0.0],
+        },
+    );
+    assert_eq!(moved.terrain.objects[0].start, [-40.0, -2.0]);
+
+    // A smooth brush whose kernel halo (radius 2 + kernel 2) touches [-17, -1] without changing it
+    // on flat terrain stays accepted as metadata/no-op.
+    let halo_smooth = apply_terrain(
+        &mut editor,
+        moved.token,
+        TerrainAction::AddStroke {
+            name: "外圈平滑".into(),
+            start: [-13.0, -1.0],
+            end: [-13.0, -1.0],
+            radius: 2.0,
+            strength: 0.5,
+            falloff: TerrainFalloff::Linear,
+            blend: TerrainBlend::Smooth {
+                kernel_radius: 2,
+                iterations: 1,
+            },
+            space: TerrainSpace::World,
+        },
+    );
+    assert_eq!(halo_smooth.terrain.layers.len(), 1);
+
+    // Direct intersection with manual block [-17, 64, -1] MUST be rejected atomically.
+    assert!(
+        editor
+            .run(
+                halo_smooth.token,
+                terrain_action(TerrainAction::AddStroke {
+                    name: "直击金块".into(),
+                    start: [-17.0, -1.0],
+                    end: [-17.0, -1.0],
+                    radius: 2.0,
+                    strength: 1.0,
+                    falloff: TerrainFalloff::Linear,
+                    blend: TerrainBlend::RaiseTo { target: 70.0 },
+                    space: TerrainSpace::World,
+                }),
+            )
+            .is_err()
+    );
+
+    // Protected zone overlapping target MUST be rejected atomically.
+    let protected = editor
+        .run(
+            halo_smooth.token,
+            Action::Protect {
+                min: [30, 60, -2],
+                max: [34, 70, 2],
+            },
+        )
+        .unwrap()
+        .edit
+        .unwrap();
+    assert!(
+        editor
+            .run(
+                protected.token,
+                terrain_action(TerrainAction::AddStroke {
+                    name: "侵入保护区".into(),
+                    start: [32.0, 0.0],
+                    end: [32.0, 0.0],
+                    radius: 3.0,
+                    strength: 1.0,
+                    falloff: TerrainFalloff::Linear,
+                    blend: TerrainBlend::RaiseTo { target: 70.0 },
+                    space: TerrainSpace::World,
+                }),
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn rev3_non_origin_blueprint_sculpt_move_undo_and_reopen() {
+    let origin = [200, 100, -180];
+    let size = [32, 16, 32];
+    let palette = json!([
+        {"id":"minecraft:air"},
+        {"id":"minecraft:bedrock"},
+        {"id":"minecraft:dirt"},
+        {"id":"minecraft:grass_block"}
+    ]);
+    let ows1 = build_layered_ows1(
+        origin,
+        size,
+        |_, y, _| match y {
+            100 => 1,
+            101 | 102 => 2,
+            103 => 3,
+            _ => 0,
+        },
+        palette,
+    );
+    let (mut editor, init) = Editor::open(ows1.clone(), i32::MIN, i32::MAX).unwrap();
+    let st0 = init.edit.unwrap();
+
+    // Ridge placed around blueprint center [216, -164], nowhere near world origin [0, 0].
+    let ridge = apply_terrain(
+        &mut editor,
+        st0.token,
+        TerrainAction::AddObject {
+            name: "远端山脊".into(),
+            start: [212.0, -166.0],
+            end: [220.0, -162.0],
+            radius: 3.0,
+            strength: 1.0,
+            falloff: TerrainFalloff::Smooth,
+            blend: TerrainBlend::RaiseTo { target: 110.0 },
+        },
+    );
+    let moved = apply_terrain(
+        &mut editor,
+        ridge.token,
+        TerrainAction::MoveObject {
+            id: ridge.terrain.objects[0].id,
+            delta: [-4.0, 2.0],
+        },
+    );
+    assert_eq!(moved.terrain.objects[0].start, [208.0, -164.0]);
+    let delta = serde_json::to_value(editor.schematic_delta(moved.token).unwrap()).unwrap();
+    let writes = delta["writes"].as_array().unwrap();
+    assert!(
+        writes
+            .iter()
+            .any(|w| w[0] == 208 && w[1] == 110 && w[2] == -164)
+    );
+    assert!(
+        writes.iter().all(|w| w[1].as_i64().unwrap() > 100),
+        "non-origin blueprint bedrock at Y=100 must remain untouched"
+    );
+
+    let saved = editor.export(moved.token).unwrap();
+    let (mut reopened, view) =
+        Editor::open(reopen_with_ows1(&ows1, &saved, size), i32::MIN, i32::MAX).unwrap();
+    let undone = reopened
+        .run(view.edit.unwrap().token, Action::Undo)
+        .unwrap()
+        .edit
+        .unwrap();
+    assert_eq!(undone.terrain.objects[0].start, [212.0, -166.0]);
+}

@@ -526,7 +526,25 @@ impl Editor {
                     high,
                 )? {
                     terrain::TerrainPlanResult::MetadataOnly(doc) => {
-                        next.terrain = doc;
+                        if doc != self.history.terrain {
+                            let step = Step::Terrain(terrain::TerrainStep {
+                                terrain_doc: doc.clone(),
+                                patch: None,
+                            });
+                            next.steps.truncate(next.cursor);
+                            next.steps.push(step);
+                            next.cursor += 1;
+                            next.terrain = doc;
+                            next.validate()?;
+                            if serde_json::to_vec(&next)
+                                .map_err(|_| "工程序列化失败")?
+                                .len()
+                                > 2_097_152 - 128
+                            {
+                                return Err("工程记录过大，无法保存本次操作");
+                            }
+                            effect.is_terrain = true;
+                        }
                     }
                     terrain::TerrainPlanResult::Preview {
                         doc,
@@ -536,7 +554,7 @@ impl Editor {
                         destination = Some(dest);
                         pending = Some(Step::Terrain(terrain::TerrainStep {
                             terrain_doc: doc,
-                            patch,
+                            patch: Some(patch),
                         }));
                     }
                 }

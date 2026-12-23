@@ -40,6 +40,7 @@ import {
   fileInput,
   assetInput,
   buildBrushTerrainAction,
+  computeDefaultTerrainPlacement,
   createDefaultTerrainDocument,
   WebTerrainSession,
   type TerrainAction,
@@ -523,6 +524,15 @@ function App() {
     webTerrain.current = new WebTerrainSession();
     setWebTerrainSnap(webTerrain.current.snapshot());
     setTerrainError('');
+    if (next) {
+      const defaults = computeDefaultTerrainPlacement(
+        { min: next.data.min, max: next.data.max },
+        terrainFlattenTarget,
+      );
+      if (defaults.suggestedFlattenY !== terrainFlattenTarget) {
+        setTerrainFlattenTarget(defaults.suggestedFlattenY);
+      }
+    }
     choose('scene');
     showAll();
     if (!sidebar && window.innerWidth > 740) toggleSidebar();
@@ -1072,6 +1082,7 @@ function App() {
                 canRedo={edit ? edit.redo : webTerrainSnap.redo}
                 busy={busy}
                 error={terrainError || loadError}
+                worldBounds={{ min: world.data.min, max: world.data.max }}
                 onToolChange={setTerrainTool}
                 onRadiusChange={setTerrainRadius}
                 onStrengthChange={setTerrainStrength}

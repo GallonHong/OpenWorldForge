@@ -167,3 +167,23 @@
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+.terrain-param-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.terrain-param-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.terrain-param-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--ui-muted);
+}
