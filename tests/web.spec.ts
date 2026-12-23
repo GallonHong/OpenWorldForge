@@ -431,6 +431,52 @@ test('invalid or unavailable local preferences keep a usable workspace', async (
   await expect(page.getByRole('searchbox')).toBeVisible();
 });
 
+test('library drawer reserves space above the footer and resizes without hiding the viewport', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  const toggle = page.getByRole('button', { name: '素材库', exact: true });
+  const drawer = page.getByLabel('本地素材库');
+  const handle = drawer.getByRole('separator', { name: '素材库高度' });
+  const height = () => drawer.evaluate((el) => el.clientHeight);
+  const checkLayout = async () => {
+    await expect(drawer.getByText(/素材库为空/)).toBeInViewport({ ratio: 0.95 });
+    await expect(toggle).toBeInViewport({ ratio: 1 });
+    const rect = (await drawer.boundingBox())!;
+    const footer = (await page.locator('footer').boundingBox())!;
+    const canvas = (await page.locator('canvas').boundingBox())!;
+    expect(rect.y + rect.height).toBeLessThanOrEqual(footer.y + 1);
+    expect(canvas.height).toBeGreaterThan(130);
+    expect(canvas.y + canvas.height).toBeLessThanOrEqual(rect.y + 1);
+  };
+  await toggle.click();
+  await checkLayout();
+  const initial = await height();
+  const grip = (await handle.boundingBox())!;
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(600, grip.y - 90, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(height).toBeGreaterThan(initial + 80);
+  const expanded = await height();
+  await toggle.click();
+  await expect(drawer).toHaveCount(0);
+  await toggle.click();
+  expect(await height()).toBe(expanded);
+  await page.setViewportSize({ width: 780, height: 520 });
+  await checkLayout();
+  await handle.press('Home');
+  const minimum = await height();
+  await handle.press('ArrowUp');
+  await expect.poll(height).toBeGreaterThan(minimum);
+  await handle.press('End');
+  await checkLayout();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await handle.dblclick();
+  await expect.poll(height).toBe(initial);
+});
+
 test('local asset library persists across reload, isolates bad files, and handles IME/Esc layers', async ({
   page,
 }) => {
