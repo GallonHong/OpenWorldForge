@@ -7,7 +7,7 @@ use owf_world::{
         Surface,
         layers::{
             Blend, Falloff, LayerNode, LayerOp, SmoothBrush, Stroke, StrokeSpace, TerrainObject,
-            affected_xz_bounds, resolve_ops, sample_ops,
+            changed_xz_regions, resolve_ops, sample_ops,
         },
     },
     tools::{Box3i, Budget, ToolError},
@@ -342,18 +342,31 @@ pub enum TerrainAction {
 #[serde(deny_unknown_fields)]
 pub(super) struct TerrainStep {
     pub(super) terrain_doc: TerrainDocument,
-    pub(super) patch: tools::Patch,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) patch: Option<tools::Patch>,
 }
 
 impl TerrainStep {
     pub(super) fn size(&self) -> Result<usize> {
-        self.patch.size()
+        self.terrain_doc.validate()?;
+        match &self.patch {
+            Some(patch) => patch.size(),
+            None => Ok(0),
+        }
     }
 
     pub(super) fn apply(&self, world: &mut Volume) -> Result<Effect> {
-        let mut eff = self.patch.apply(world)?;
-        eff.is_terrain = true;
-        Ok(eff)
+        match &self.patch {
+            Some(patch) => {
+                let mut eff = patch.apply(world)?;
+                eff.is_terrain = true;
+                Ok(eff)
+            }
+            None => Ok(Effect {
+                is_terrain: true,
+                ..Effect::default()
+            }),
+        }
     }
 }
 
@@ -382,6 +395,24 @@ fn is_foliage_or_non_ground(id: &str) -> bool {
 
 fn is_water(id: &str) -> bool {
     matches!(id, "minecraft:water" | "minecraft:flowing_water")
+}
+
+fn is_natural_subsoil(id: &str) -> bool {
+    matches!(
+        id,
+        "minecraft:dirt"
+            | "minecraft:coarse_dirt"
+            | "minecraft:rooted_dirt"
+            | "minecraft:podzol"
+            | "minecraft:mud"
+            | "minecraft:sand"
+            | "minecraft:red_sand"
+            | "minecraft:gravel"
+            | "minecraft:clay"
+            | "minecraft:terracotta"
+            | "minecraft:sandstone"
+            | "minecraft:red_sandstone"
+    )
 }
 
 struct ColumnInfo {
@@ -438,7 +469,9 @@ fn inspect_base_column(base: &Volume, [x, z]: [i32; 2]) -> Option<ColumnInfo> {
             ground_y = Some(y);
             top_state = Some(state.clone());
         } else if sub_state.is_none() {
-            sub_state = Some(state.clone());
+            if is_natural_subsoil(state.id()) {
+                sub_state = Some(state.clone());
+            }
             break;
         }
     }
@@ -737,42 +770,30 @@ pub(super) fn plan_terrain(
         return Ok(TerrainPlanResult::MetadataOnly(next_doc));
     }
 
-    let Some(raw_bounds) = affected_xz_bounds(&ops_before, &ops_after) else {
+    let regions = changed_xz_regions(&ops_before, &ops_after);
+    if regions.is_empty() {
         return Ok(TerrainPlanResult::MetadataOnly(next_doc));
-    };
+    }
     let Some([wx0, wz0, wx1, wz1]) = world_xz_bounds(base) else {
         return Err("当前场景没有可雕刻的地形范围");
     };
 
-    let min_x = raw_bounds[0].max(wx0);
-    let min_z = raw_bounds[1].max(wz0);
-    let max_x = raw_bounds[2].min(wx1);
-    let max_z = raw_bounds[3].min(wz1);
-    if min_x > max_x || min_z > max_z {
+    let mut clipped_regions = Vec::new();
+    for raw in regions {
+        let min_x = raw[0].max(wx0);
+        let min_z = raw[1].max(wz0);
+        let max_x = raw[2].min(wx1);
+        let max_z = raw[3].min(wz1);
+        if min_x <= max_x && min_z <= max_z {
+            clipped_regions.push([min_x, min_z, max_x, max_z]);
+        }
+    }
+    if clipped_regions.is_empty() {
         return Err("地形作用范围完全位于当前场景边界之外");
     }
 
-    let width = usize::try_from(max_x.abs_diff(min_x) + 1).map_err(|_| "地形宽度溢出")?;
-    let depth = usize::try_from(max_z.abs_diff(min_z) + 1).map_err(|_| "地形深度溢出")?;
-    let smooth_pad: usize = ops_after.iter().map(LayerOp::apron_padding).sum();
-    let scanned_budget = (width + 2 * (1 + smooth_pad)) * (depth + 2 * (1 + smooth_pad));
-    let budget = Budget::new(scanned_budget.max(4096), MAX_CELLS);
-
-    let tile = sample_ops(
-        [min_x, min_z],
-        [width, depth],
-        budget,
-        &ops_after,
-        |at| Ok(inspect_base_column(base, at).map(|c| c.surface)),
-        || false,
-    )
-    .map_err(|err| match err {
-        ToolError::ScanBudgetExceeded { .. } | ToolError::OutputBudgetExceeded { .. } => {
-            "地形影响范围超出单次 65,536 格预算"
-        }
-        _ => "地形高度采样失败",
-    })?;
-
+    let smooth_pad_before: usize = ops_before.iter().map(LayerOp::apron_padding).sum();
+    let smooth_pad_after: usize = ops_after.iter().map(LayerOp::apron_padding).sum();
     let [base_y_min, base_y_max] = world_y_bounds(base);
     let water_state = BlockState::new("minecraft:water")
         .unwrap()
@@ -786,86 +807,168 @@ pub(super) fn plan_terrain(
         BlockState,
         Option<owf_formats::structure::BedrockPaletteEntry>,
     )> = Vec::new();
+    let mut visited_xz: BTreeSet<[i32; 2]> = BTreeSet::new();
     let mut dest_min = [i32::MAX; 3];
     let mut dest_max = [i32::MIN; 3];
 
-    for ([x, z], cell) in tile.page_order() {
-        let Some(target_surf) = cell.surface else {
-            continue;
+    for [min_x, min_z, max_x, max_z] in clipped_regions {
+        let width = usize::try_from(max_x.abs_diff(min_x) + 1).map_err(|_| "地形宽度溢出")?;
+        let depth = usize::try_from(max_z.abs_diff(min_z) + 1).map_err(|_| "地形深度溢出")?;
+        let budget_for = |pad: usize| {
+            let scanned = (width + 2 * (1 + pad)) * (depth + 2 * (1 + pad));
+            Budget::new(scanned.max(4096), MAX_CELLS)
         };
-        let Some(base_col) = inspect_base_column(base, [x, z]) else {
-            continue;
-        };
-        let new_g = target_surf.ground();
-        let new_w = target_surf.water();
-
-        // Respect Volume's 512-block preview span limit and active Y slice.
-        let mut cur_y_max = base_y_max.max(new_g).max(new_w.unwrap_or(new_g));
-        for y in (base_y_min..=(base_y_max + 128)).rev() {
-            if current.grid.get([x, y, z]).is_some_and(|&id| id != 0) {
-                cur_y_max = cur_y_max.max(y);
-                break;
+        let map_sample_err = |err: ToolError| match err {
+            ToolError::ScanBudgetExceeded { .. } | ToolError::OutputBudgetExceeded { .. } => {
+                "地形影响范围超出单次 65,536 格预算"
             }
-        }
-        let col_y_min = if matches!(base.source, "demo" | "java") {
-            base_y_min.min(new_g)
-        } else {
-            if new_g < base_y_min || new_g > base_y_max || new_w.is_some_and(|w| w > base_y_max) {
-                return Err("地形高度超出当前结构或蓝图垂直范围");
-            }
-            base_y_min
+            _ => "地形高度采样失败",
         };
-        let col_y_max = if matches!(base.source, "demo" | "java") {
-            cur_y_max
+
+        let tile_before = if ops_before.is_empty() {
+            None
         } else {
-            base_y_max
+            Some(
+                sample_ops(
+                    [min_x, min_z],
+                    [width, depth],
+                    budget_for(smooth_pad_before),
+                    &ops_before,
+                    |at| Ok(inspect_base_column(base, at).map(|c| c.surface)),
+                    || false,
+                )
+                .map_err(map_sample_err)?,
+            )
         };
-        if col_y_min < low || col_y_max > high {
-            return Err("选区超出可见高度");
-        }
-        if base.min[1]
-            .min(col_y_min)
-            .abs_diff(base.max[1].max(col_y_max))
-            >= 512
-        {
-            return Err("地形修改超出 512 格垂直预览跨度");
-        }
+        let tile_after = sample_ops(
+            [min_x, min_z],
+            [width, depth],
+            budget_for(smooth_pad_after),
+            &ops_after,
+            |at| Ok(inspect_base_column(base, at).map(|c| c.surface)),
+            || false,
+        )
+        .map_err(map_sample_err)?;
 
-        let unchanged_from_base =
-            new_g == base_col.surface.ground() && new_w == base_col.surface.water();
-        for y in col_y_min..=col_y_max {
-            let desired = if unchanged_from_base {
-                let base_id = base.grid.get([x, y, z]).copied().unwrap_or(0);
-                &base.states[base_id as usize]
-            } else if y <= new_g {
-                if y == new_g {
-                    &base_col.top_state
-                } else if new_g - y <= 2 && base_col.top_state.id() == "minecraft:grass_block" {
-                    &base_col.sub_state
-                } else {
-                    &stone_state
-                }
-            } else if new_w.is_some_and(|w| y <= w) {
-                &water_state
-            } else {
-                &air_state
-            };
-
-            let existing_id = current.grid.get([x, y, z]).copied().unwrap_or(0);
-            let existing_state = &current.states[existing_id as usize];
-            if existing_state == desired {
+        for ([x, z], after_cell) in tile_after.page_order() {
+            if !visited_xz.insert([x, z]) {
                 continue;
             }
-            if manual_cells.contains(&[x, y, z]) || base.entity_cells.contains(&[x, y, z]) {
-                return Err("地形修改涉及手工建筑或实体格，已保留手工地物");
+            let Some(new_surf) = after_cell.surface else {
+                continue;
+            };
+            let Some(base_col) = inspect_base_column(base, [x, z]) else {
+                continue;
+            };
+            let old_surf = tile_before
+                .as_ref()
+                .and_then(|t| t.get([x, z]))
+                .and_then(|c| c.surface)
+                .unwrap_or(base_col.surface);
+
+            // Columns whose target surface did not change (e.g., corners, gaps, read-only halos)
+            // must never be rewritten or checked for manual-block conflicts.
+            if old_surf == new_surf {
+                continue;
             }
-            for (axis, v) in [x, y, z].into_iter().enumerate() {
-                dest_min[axis] = dest_min[axis].min(v);
-                dest_max[axis] = dest_max[axis].max(v);
+
+            let base_g = base_col.surface.ground();
+            let base_w = base_col.surface.water();
+            let old_g = old_surf.ground();
+            let old_w = old_surf.water();
+            let new_g = new_surf.ground();
+            let new_w = new_surf.water();
+
+            if !matches!(base.source, "demo" | "java")
+                && (new_g < base_y_min
+                    || new_g > base_y_max
+                    || new_w.is_some_and(|w| w > base_y_max))
+            {
+                return Err("地形高度超出当前结构或蓝图垂直范围");
             }
-            writes.push(([x, y, z], desired.clone(), None));
-            if writes.len() > MAX_CELLS {
-                return Err("地形单次修改超过 65,536 格，请缩小范围");
+
+            let base_top = base_w.map_or(base_g, |w| w.max(base_g));
+            let old_top = old_w.map_or(old_g, |w| w.max(old_g));
+            let new_top = new_w.map_or(new_g, |w| w.max(new_g));
+            let y_lo = base_g.min(old_g).min(new_g);
+            let y_hi = base_top.max(old_top).max(new_top);
+
+            if y_lo < low || y_hi > high {
+                return Err("选区超出可见高度");
+            }
+            if base.min[1].min(y_lo).abs_diff(base.max[1].max(y_hi)) >= 512 {
+                return Err("地形修改超出 512 格垂直预览跨度");
+            }
+
+            let restored_to_base = new_g == base_g && new_w == base_w;
+            let is_grass_top = base_col.top_state.id() == "minecraft:grass_block";
+            for y in y_lo..=y_hi {
+                let base_id = base.grid.get([x, y, z]).copied().unwrap_or(0);
+                let base_state = &base.states[base_id as usize];
+                let desired = if restored_to_base {
+                    base_state
+                } else if new_g > base_g {
+                    if y < base_g {
+                        base_state
+                    } else if y == base_g {
+                        if is_grass_top {
+                            if new_g - y <= 2 {
+                                &base_col.sub_state
+                            } else {
+                                &stone_state
+                            }
+                        } else {
+                            base_state
+                        }
+                    } else if y <= new_g {
+                        if y == new_g {
+                            &base_col.top_state
+                        } else if new_g - y <= 2 && is_grass_top {
+                            &base_col.sub_state
+                        } else {
+                            &stone_state
+                        }
+                    } else if new_w.is_some_and(|w| y <= w) {
+                        &water_state
+                    } else {
+                        base_state
+                    }
+                } else if y < new_g {
+                    base_state
+                } else if y == new_g {
+                    if base_state.id() == "minecraft:bedrock" {
+                        base_state
+                    } else {
+                        &base_col.top_state
+                    }
+                } else if y <= base_g {
+                    if new_w.is_some_and(|w| y <= w) {
+                        &water_state
+                    } else {
+                        &air_state
+                    }
+                } else if new_w.is_some_and(|w| y <= w) {
+                    &water_state
+                } else {
+                    base_state
+                };
+
+                let existing_id = current.grid.get([x, y, z]).copied().unwrap_or(0);
+                let existing_state = &current.states[existing_id as usize];
+                if existing_state == desired {
+                    continue;
+                }
+                if manual_cells.contains(&[x, y, z]) || base.entity_cells.contains(&[x, y, z]) {
+                    return Err("地形修改涉及手工建筑或实体格，已保留手工地物");
+                }
+                for (axis, v) in [x, y, z].into_iter().enumerate() {
+                    dest_min[axis] = dest_min[axis].min(v);
+                    dest_max[axis] = dest_max[axis].max(v);
+                }
+                writes.push(([x, y, z], desired.clone(), None));
+                if writes.len() > MAX_CELLS {
+                    return Err("地形单次修改超过 65,536 格，请缩小范围");
+                }
             }
         }
     }
