@@ -286,7 +286,7 @@ function App() {
           target,
           anchor: [0, 0, 0],
           orientation: { rotation: 0, mirror: 'none', include_air: false },
-          empty: true,
+          empty: false,
         },
       }).catch((err: unknown) => {
         setLoadError(String(err));

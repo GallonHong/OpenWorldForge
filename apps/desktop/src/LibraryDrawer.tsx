@@ -125,15 +125,15 @@ export function LibraryDrawer({
     };
   }, [open, store, view, search, format, activeTag, page, refresh]);
 
+  const tagsKey = selected?.tags.join('\u0000') ?? '';
+
   useEffect(() => {
-    if (!selected) {
-      setRenameDraft('');
-      setTagsDraft('');
-      return;
-    }
-    setRenameDraft(selected.name);
-    setTagsDraft(selected.tags.join('，'));
-  }, [selected?.assetId, selected?.name, selected?.tags]);
+    setRenameDraft(selected?.name ?? '');
+  }, [selected?.assetId, selected?.name]);
+
+  useEffect(() => {
+    setTagsDraft(selected ? selected.tags.join('，') : '');
+  }, [selected?.assetId, tagsKey]);
 
   if (!open) return null;
 

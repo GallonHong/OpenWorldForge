@@ -465,13 +465,14 @@ test('local asset library persists across reload, isolates bad files, and handle
   );
 
   // Mixed batch: 2 valid + 1 invalid.
+  const cards = drawer.getByRole('listbox', { name: '素材库列表' }).getByRole('option');
   await page.getByLabel('添加素材到素材库').setInputFiles([
     { name: '河岸仓库.schem', mimeType: 'application/octet-stream', buffer: schemV1 },
     { name: '塔楼.nbt', mimeType: 'application/octet-stream', buffer: nbtBytes },
     { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('bad') },
   ]);
   await expect(drawer.getByRole('alert')).toContainText('notes.txt');
-  await expect(drawer.getByRole('option')).toHaveCount(2);
+  await expect(cards).toHaveCount(2);
 
   // Dismiss alert with Escape first (drawer stays open).
   await drawer.getByLabel('搜索素材库').focus();
@@ -480,15 +481,18 @@ test('local asset library persists across reload, isolates bad files, and handle
   await expect(drawer).toBeVisible();
 
   // Select asset, rename, add Chinese tags, favorite, upload explicit v2.
-  const firstCard = drawer.getByRole('option').filter({ hasText: '河岸仓库' });
+  const firstCard = cards.filter({ hasText: '河岸仓库' });
   await firstCard.click();
   await drawer.getByLabel('收藏 河岸仓库').click();
+  await expect(drawer.getByLabel('取消收藏 河岸仓库')).toBeVisible();
   const renameInput = drawer.getByLabel('重命名素材');
   await renameInput.fill('钟表店');
   await renameInput.blur();
+  await expect(cards.filter({ hasText: '钟表店' })).toBeVisible();
   const tagInput = drawer.getByLabel('编辑素材标签');
   await tagInput.fill('商业，街角');
   await tagInput.blur();
+  await expect(drawer.getByRole('group', { name: '标签筛选' })).toContainText('商业');
   await drawer.getByLabel('上传新版本文件').setInputFiles({
     name: 'clocktower-v2.schem',
     mimeType: 'application/octet-stream',
@@ -500,10 +504,10 @@ test('local asset library persists across reload, isolates bad files, and handle
 
   // Filter favorites & search, then test layered Esc clearing search before collapsing.
   await drawer.getByRole('tab', { name: '我的收藏' }).click();
-  await expect(drawer.getByRole('option')).toHaveCount(1);
+  await expect(cards).toHaveCount(1);
   const search = drawer.getByLabel('搜索素材库');
   await search.fill('钟表');
-  await expect(drawer.getByRole('option')).toContainText('钟表店');
+  await expect(cards).toContainText('钟表店');
   await page.keyboard.press('Escape');
   await expect(search).toHaveValue('');
   await expect(drawer).toBeVisible();
@@ -511,13 +515,13 @@ test('local asset library persists across reload, isolates bad files, and handle
   // Compact 780x520 viewport remains usable.
   await page.setViewportSize({ width: 780, height: 520 });
   await expect(drawer).toBeVisible();
-  await expect(drawer.getByRole('option')).toContainText('钟表店');
+  await expect(cards).toContainText('钟表店');
 
   // Reload page: IndexedDB persists the favorite, rename, tags, and v2 across sessions.
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.reload();
   await page.getByRole('button', { name: '素材库', exact: true }).click();
   await drawer.getByRole('tab', { name: '我的收藏' }).click();
-  await expect(drawer.getByRole('option')).toContainText('钟表店');
-  await expect(drawer.getByRole('option')).toContainText('v2');
+  await expect(cards).toContainText('钟表店');
+  await expect(cards).toContainText('v2');
 });

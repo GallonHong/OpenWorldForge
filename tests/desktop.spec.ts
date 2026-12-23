@@ -1015,10 +1015,12 @@ test('local asset library persists across desktop restarts in one profile and pl
     await expect(btn('导出蓝图')).toBeEnabled();
     await page.getByRole('button', { name: '素材库', exact: true }).click();
     const drawer = page.getByLabel('本地素材库');
+    const cards = drawer.getByRole('listbox', { name: '素材库列表' }).getByRole('option');
     await drawer.getByLabel('添加素材到素材库').setInputFiles(input('砖库.schem', assetBytes));
-    const card = drawer.getByRole('option').filter({ hasText: '砖库' });
+    const card = cards.filter({ hasText: '砖库' });
     await expect(card).toBeVisible();
     await drawer.getByLabel('收藏 砖库').click();
+    await expect(drawer.getByLabel('取消收藏 砖库')).toBeVisible();
     await expect(page.getByText('工作副本 · r0')).toBeVisible();
   });
 
@@ -1030,8 +1032,9 @@ test('local asset library persists across desktop restarts in one profile and pl
     await expect(btn('导出蓝图')).toBeEnabled();
     await page.getByRole('button', { name: '素材库', exact: true }).click();
     const drawer = page.getByLabel('本地素材库');
+    const cards = drawer.getByRole('listbox', { name: '素材库列表' }).getByRole('option');
     await drawer.getByRole('tab', { name: '我的收藏' }).click();
-    const card = drawer.getByRole('option').filter({ hasText: '砖库' });
+    const card = cards.filter({ hasText: '砖库' });
     await expect(card).toBeVisible();
     await card.click();
     await drawer.getByRole('button', { name: '放置', exact: true }).click();
@@ -1047,7 +1050,7 @@ test('local asset library persists across desktop restarts in one profile and pl
 
     // Remove library record; saved project still opens and undoes independently.
     await drawer.getByRole('button', { name: '移除', exact: true }).click();
-    await expect(drawer.getByRole('option')).toHaveCount(0);
+    await expect(cards).toHaveCount(0);
     await btn('另存工程').click();
     const project = await page.locator('.saved-path').innerText();
     await btn('关闭').click();
