@@ -13,6 +13,15 @@ import type {
 } from './types';
 
 export const MAX_PROJECT_VOLUME = 4_194_304;
+export const I32_MIN = -2_147_483_648;
+export const I32_MAX = 2_147_483_647;
+const I32_MIN_BIG = BigInt(I32_MIN);
+const I32_MAX_BIG = BigInt(I32_MAX);
+const AXES = ['X', 'Y', 'Z'] as const;
+
+function floorDiv16(n: bigint): bigint {
+  return n >= 0n ? n / 16n : -((-n + 15n) / 16n);
+}
 
 export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTemplatePreset>> =
   Object.freeze({
@@ -54,40 +63,76 @@ export function validateProjectCreate(
   if (!name) issues.push('显示名称不能为空');
   else if (existingNames.has(name)) issues.push(`已存在同名工程：${name}`);
 
-  if (![...intent.origin, ...intent.size, intent.planeY].every(Number.isInteger)) {
-    issues.push('原点、尺寸与工作平面高度必须为整数');
+  if (![...intent.origin, ...intent.size, intent.planeY].every(Number.isSafeInteger)) {
+    issues.push('原点、尺寸与工作平面高度必须为安全整数');
   }
-  if (intent.size.some((v) => v <= 0)) {
-    issues.push('三轴尺寸必须全部大于 0');
+  if (intent.size.some((v) => !Number.isSafeInteger(v) || v <= 0)) {
+    issues.push('三轴尺寸必须全部为大于 0 的安全整数');
+  }
+  for (let axis = 0; axis < 3; axis++) {
+    const label = AXES[axis]!;
+    const o = intent.origin[axis]!;
+    const s = intent.size[axis]!;
+    if (Number.isSafeInteger(o) && (o < I32_MIN || o > I32_MAX)) {
+      issues.push(`origin.${label}=${o} 超出 i32 范围 [${I32_MIN}, ${I32_MAX}]`);
+    }
+    if (Number.isSafeInteger(s) && s > I32_MAX) {
+      issues.push(`size.${label}=${s} 超出 i32 上限 ${I32_MAX}`);
+    }
+  }
+  if (Number.isSafeInteger(intent.planeY) && (intent.planeY < I32_MIN || intent.planeY > I32_MAX)) {
+    issues.push(`planeY=${intent.planeY} 超出 i32 范围 [${I32_MIN}, ${I32_MAX}]`);
   }
   if (issues.length > 0) {
     return { ok: false, writableBounds: null, estimatedCells: 0, estimatedPages: 0, issues };
   }
 
-  const max: Point3 = [
-    intent.origin[0] + intent.size[0] - 1,
-    intent.origin[1] + intent.size[1] - 1,
-    intent.origin[2] + intent.size[2] - 1,
+  const maxBig: [bigint, bigint, bigint] = [
+    BigInt(intent.origin[0]) + BigInt(intent.size[0]) - 1n,
+    BigInt(intent.origin[1]) + BigInt(intent.size[1]) - 1n,
+    BigInt(intent.origin[2]) + BigInt(intent.size[2]) - 1n,
   ];
+  for (let axis = 0; axis < 3; axis++) {
+    const label = AXES[axis]!;
+    const m = maxBig[axis]!;
+    if (m < I32_MIN_BIG || m > I32_MAX_BIG) {
+      issues.push(
+        `max.${label}=${m.toString()}（origin.${label}+size.${label}-1）超出 i32 范围 [${I32_MIN}, ${I32_MAX}]`,
+      );
+    }
+  }
+  if (issues.length > 0) {
+    return { ok: false, writableBounds: null, estimatedCells: 0, estimatedPages: 0, issues };
+  }
+
+  const max: Point3 = [Number(maxBig[0]), Number(maxBig[1]), Number(maxBig[2])];
   const writableBounds: WritableBounds = { min: intent.origin, max };
   if (intent.planeY < writableBounds.min[1] || intent.planeY > writableBounds.max[1]) {
     issues.push(
-      `工作平面 Y=${intent.planeY} 超出可写高度范围 [${writableBounds.min[1]}, ${writableBounds.max[1]}]`,
+      `工作平面 planeY=${intent.planeY} 超出可写高度范围 [${writableBounds.min[1]}, ${writableBounds.max[1]}]`,
     );
   }
 
-  const estimatedCells = intent.size[0] * intent.size[1] * intent.size[2];
-  if (estimatedCells > MAX_PROJECT_VOLUME) {
-    issues.push(`工程体积 ${estimatedCells} 格超出单次创建预算 ${MAX_PROJECT_VOLUME}`);
+  const volumeBig = BigInt(intent.size[0]) * BigInt(intent.size[1]) * BigInt(intent.size[2]);
+  if (volumeBig > BigInt(MAX_PROJECT_VOLUME)) {
+    issues.push(`工程体积 ${volumeBig.toString()} 格超出单次创建预算 ${MAX_PROJECT_VOLUME}`);
   }
-  const px = Math.floor(max[0] / 16) - Math.floor(intent.origin[0] / 16) + 1;
-  const py = Math.floor(max[1] / 16) - Math.floor(intent.origin[1] / 16) + 1;
-  const pz = Math.floor(max[2] / 16) - Math.floor(intent.origin[2] / 16) + 1;
-  const estimatedPages = px * py * pz;
+  const px = floorDiv16(maxBig[0]) - floorDiv16(BigInt(intent.origin[0])) + 1n;
+  const py = floorDiv16(maxBig[1]) - floorDiv16(BigInt(intent.origin[1])) + 1n;
+  const pz = floorDiv16(maxBig[2]) - floorDiv16(BigInt(intent.origin[2])) + 1n;
+  const pagesBig = px * py * pz;
+  if (pagesBig <= 0n || pagesBig > BigInt(Number.MAX_SAFE_INTEGER)) {
+    issues.push(`estimatedPages=${pagesBig.toString()} 超出安全整数范围`);
+  }
+
+  const estimatedCells =
+    volumeBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(volumeBig) : Number.MAX_SAFE_INTEGER;
+  const estimatedPages =
+    pagesBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(pagesBig) : Number.MAX_SAFE_INTEGER;
 
   return {
     ok: issues.length === 0,
-    writableBounds,
+    writableBounds: issues.length === 0 ? writableBounds : null,
     estimatedCells,
     estimatedPages,
     issues,

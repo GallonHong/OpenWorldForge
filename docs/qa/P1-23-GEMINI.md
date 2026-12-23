@@ -19,3 +19,9 @@
 ## 3. 尚未验证项
 
 - 主入口接线、Rust 全空工程持久化、Windows WebView2 E2E 与真实视口网格渲染交由 Codex。
+
+## 4. 第 2 版返工 · `i32` 边界与安全整数校验
+
+- 复现前现象（`86b0405`）：`origin=[2147483647,60,-16]`、`size=[32,16,32]`、`planeY=64` 时 `validateProjectCreate` 返回 `ok: true` 且 `max.X=2147483678` 超出 `i32`。
+- 修复内容：使用 `BigInt` 与 `Number.isSafeInteger` 在创建网格或返回 bounds 前校验 `origin`、`size`、含端点 `max`、`planeY`、体积与页数；越界时返回具体字段原因且 `writableBounds: null`。
+- 新增回归：原复现越界、恰好命中 `I32_MAX`/`I32_MIN`、越界 1 格、负页、不安全整数与创建失败保留旧工程。

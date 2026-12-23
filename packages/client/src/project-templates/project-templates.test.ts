@@ -114,4 +114,66 @@ describe('project-templates (P1-23)', () => {
     expect(outside.ok).toBe(false);
     expect(outside.code).toBe('out_of_bounds');
   });
+
+  it('rejects i32 overflows and unsafe integers while allowing exact i32 min/max corners and keeping existing project on failure', () => {
+    // Repro: origin X=2147483647, size X=32 -> max X=2147483678 overflows i32.
+    const overflow = validateProjectCreate({
+      ...intent,
+      origin: [2147483647, 60, -16],
+      size: [32, 16, 32],
+    });
+    expect(overflow.ok).toBe(false);
+    expect(overflow.writableBounds).toBeNull();
+    expect(overflow.issues.join(' ')).toContain('max.X');
+
+    // Exactly hitting I32_MAX (2147483647) is legal.
+    const exactMax = validateProjectCreate({
+      ...intent,
+      origin: [2147483647 - 31, 60, -16],
+      size: [32, 16, 32],
+    });
+    expect(exactMax.ok).toBe(true);
+    expect(exactMax.writableBounds?.max[0]).toBe(2147483647);
+
+    // One block past I32_MAX fails.
+    const plusOne = validateProjectCreate({
+      ...intent,
+      origin: [2147483647 - 30, 60, -16],
+      size: [32, 16, 32],
+    });
+    expect(plusOne.ok).toBe(false);
+    expect(plusOne.issues.join(' ')).toContain('max.X');
+
+    // Exactly at I32_MIN (negative page) is legal; 1 below fails.
+    const exactMin = validateProjectCreate({
+      ...intent,
+      origin: [-2147483648, 60, -16],
+      size: [32, 16, 32],
+    });
+    expect(exactMin.ok).toBe(true);
+    expect(exactMin.writableBounds?.min[0]).toBe(-2147483648);
+
+    const underMin = validateProjectCreate({
+      ...intent,
+      origin: [-2147483649, 60, -16],
+      size: [32, 16, 32],
+    });
+    expect(underMin.ok).toBe(false);
+    expect(underMin.issues.join(' ')).toContain('origin.X');
+
+    // Unsafe integer rejected.
+    const unsafe = validateProjectCreate({
+      ...intent,
+      size: [Number.MAX_SAFE_INTEGER + 1, 16, 32],
+    });
+    expect(unsafe.ok).toBe(false);
+
+    // Failed creation throws without mutating an already-open session.
+    const active = EmptyProjectSession.createBlank(intent);
+    active.setBlock([0, 64, 0], 'minecraft:stone');
+    expect(() =>
+      EmptyProjectSession.createBlank({ ...intent, origin: [2147483647, 60, -16] }),
+    ).toThrow();
+    expect(active.getBlockCount()).toBe(1);
+  });
 });
