@@ -52,16 +52,34 @@
 
 ---
 
-## 第 2 步：如果手头大多是“整栋大建筑”，怎么拆解出小部件？
+## 第 2 步：部件拆解规范与采集配比（Hero Parts 优先）
 
-`parts/`（`≤16×16×16`）是我们第一批模型的**最高优先级**。如果源素材大多是超过 32 格的大房子，先挑 **20–30 栋最精致的代表作**，在 Minecraft 基岩版里用**结构方块（Structure Block）**按下面 5 类拆出独立部件：
+`parts/`（`≤16×16×16`）是我们第一批模型的**最高优先级**。模型采用 **「共享 Dense 底座 + 5 个硬路由 Role-LoRA 专家」** 架构——各 `part_role` 标注为 **`quality_score` 4–5 分**的精品切片，将直接用来微调对应的专项专家（`wall_expert` / `window_expert` / `doorway_expert` / `roof_expert` / `prop_expert`）。
 
-1. **墙体立面段**：推荐宽 `3` 或 `5` 格，保留两侧各 `1` 格边界柱，方便后续像乐高一样无缝拼接。
-2. **窗户模块**：包含完整窗框、窗台、百叶/活板门、花盆或雨棚。
-3. **门廊 / 入口模块**：包含门洞、台阶、门檐、两侧灯笼或门柱。
-4. **屋顶单元**：斜坡段、山墙面、横向老虎窗、屋脊装饰。
-5. **独立微设施**：L 型悬挂路灯、桥梁单段、围栏畜棚、阶梯式立体农田、小摊位、水井。
+### 1. 黄金采集配比（首批 300–500 个 `parts/`）
 
+| 优先级 | 类别（`part_role`） | 占比目标 | 建议数量 | 对应 Role-LoRA 专家 |
+| --- | --- | --- | --- | --- |
+| **第一梯队：建筑立面核心** | `window` / `balcony`（窗户、花箱窗、小阳台） | ~55%（合计） | 50–80 | `window_expert` |
+| | `doorway` / `stair`（门廊、入口、外置楼梯与藤蔓拱门） | | 40–60 | `doorway_expert` |
+| | `roof` / `chimney` / `tower`（老虎窗、山墙雕花、露台檐口、烟囱、小尖塔） | | 50–80 | `roof_expert` |
+| | `wall` / `corner`（宽 `3` 或 `5` 格带 `1` 格边界柱的墙段与双列转角柱） | | 40–60 | `wall_expert` |
+| **第二梯队：聚落生活微件** | `lamp`（L 型悬挂路灯、矮灯柱、挂灯拱架、篝火台） | ~35%（合计） | 40–60 | `prop_expert` |
+| | `stall`（集市小摊、货箱木桶堆、告示牌、长椅、木推车） | | 40–60 | `prop_expert` |
+| | `well` / `gazebo` / `bridge`（水井、小凉亭、花园拱门、栈桥单段） | | 30–50 | `prop_expert` |
+| **第三梯队：生存功能微件** | `farm`（迷你温室、小型立体种植格、锻造/附魔小棚） | ~10% | 20–40 | `prop_expert` |
+
+### 2. 三条拆解铁律
+
+1. **宁少勿散**：首批 300–500 个部件里，**优先做精 8–10 个高频类别（每类 40–50 个）**，不要摊大饼搞 30 个类别每类只收 8 个。
+2. **必须保留 3–5 格厚度景深**：墙段、窗户、门廊切片一定要同时包含**外挑装饰层**（凹凸柱、活板门、花箱、阳台、吊灯）+ **墙窗主层** + **内退层**（窗台/室内暖光），**严禁**只切 1 格厚的“纸片墙”。
+3. **不要浪费时间切“纯规则几何”**：以下内容将由 OpenWorldForge 确定性程序规则直接生成，不用切给模型——
+   - 大面积纯平地板、纯直空白墙面、大面积纯直屋顶斜坡；
+   - 长直碎石渐变路、大面积标准阶梯农田网格；
+   - 纯随机草花散布、大片泥土/草皮底座、水岸地形护坡。
+
+> **源素材是大建筑时**：先挑 **20–30 栋最精致的代表作**，在游戏里用**结构方块（Structure Block）**按上表切出独立部件。
+>
 > **朝向统一技巧**：导出带明显正面的部件或建筑时，尽量让**正面统一朝向 `+Z`（南）**；如果来不及全部旋转，先在 `manifest.csv` 的 `front_axis` 列如实标注（如 `+Z` / `-Z` / `+X` / `-X`）。
 
 ---
@@ -88,7 +106,7 @@
   {
     "id": "结构编号，必须与提供的 id 完全一致",
     "category": "part | small_building | prop | terrain_feature",
-    "part_role": "wall | window | roof | doorway | corner | tower | stair | bridge | lamp | farm | house | other",
+    "part_role": "wall | corner | window | balcony | doorway | stair | roof | chimney | tower | lamp | stall | well | gazebo | bridge | farm | house | other",
     "style_tags": ["例如 medieval", "victorian", "east_asian", "survival_cozy", "rustic", "modern"],
     "roof_type": "gable | hip | flat | gambrel | pagoda | none | mixed",
     "front_facing_visible": "yes | no | uncertain",

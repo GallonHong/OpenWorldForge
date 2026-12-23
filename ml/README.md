@@ -1,30 +1,33 @@
 # OpenWorldForge · ML 与模块化部件生成实验区
 
-本目录是 OpenWorldForge 的**独立 Python / 数据实验工作区**，直接围绕 OpenWorldForge 的模块化建筑与 **Style Pack** 体系，训练轻量级单阶段 **语义槽 3D 小部件生成模型（`part-gen`）**。
+本目录是 OpenWorldForge 的**独立 Python / 数据实验工作区**，围绕 OpenWorldForge 的模块化建筑与 **Style Pack** 体系，直接训练 **「共享 Dense 3D 底座 + 硬路由 Role-LoRA 专家」** 的轻量级 `≤16³` 语义槽小部件生成模型（`part-gen`）。
 
 > **独立边界说明**：`ml/` 不修改主工程的 `apps/`、`packages/`、`crates/`、依赖锁文件或 CI 流水线。
 
 ---
 
-## 一、主线架构
+## 一、四层协作铁三角与主线架构
 
-直接走 **单主线闭环**（不做额外多阶段基线框架适配）：
+本项目的核心原则是**各干最擅长的事**——不拿 3D 模型取代 LLM，也不额外训练神经网络去做零容错的建筑拼装：
 
 ```text
-ml/data/（清洗、分桶、四视图与结构化标注）
-    ↓
-ml/part-gen/（直接训练 ≤16³ 语义槽 3D MaskGIT / 轻量 Transformer）
-    ↓
-语义结构槽 + 形状/朝向（wall_primary / roof_stair / window_pane / light_source …）
-    ↓
-OpenWorldForge 确定性 Style Pack 换肤引擎 + 模块化拼装与物理门禁
+1. 外层 LLM（如 DeepSeek / GPT）或用户   ── 总建筑师：听懂需求、规划体块（Massing）与风格搭配
+          ↓
+2. ml/part-gen/（共享 Dense 底座 + 硬路由 Role-LoRA） ── 3D 雕刻师：0.5 秒捏高细节 ≤16³ 语义部件
+   ├── 通用 Dense 3D 底座（20M–50M，学通用 3D 建筑语法与朝向）
+   └── 5 个硬路由 Role-LoRA 专家（单专家 2–5 MB）：
+       wall_expert / window_expert / doorway_expert / roof_expert / prop_expert
+          ↓
+3. 确定性拼装算法（Shape Grammar + coreBounds / overhang / sockets） ── 施工队：100% 精准对齐、0 穿模
+          ↓
+4. 确定性 Style Pack 换肤 + 后处理软装 + 物理门禁 ── 质检员：统一配色、接缝修补、拦截悬空堵门
 ```
 
-这样做的核心收益：
+这样设计的核心收益：
 
-- **小数据友好**：不用伺候 3–4 个串联神经网络，专注 `≤16³` 部件与 20–40 类语义槽，几百个高质量部件就能跑出可用结果；
-- **算力可控**：20M–50M 参数单阶段模型，直接在 Apple Silicon（M5 Max 128GB MPS）上快速训练与迭代；
-- **100% 贴合产品**：输出直接对接 OpenWorldForge 模块化拼装（`coreBounds` / `overhang`）与 Style Pack 换肤引擎，省去单独训练 Painter 模型。
+- **小数据友好**：通用底座先吃全部数据学会 3D 常识，单个 Role-LoRA 专家只需 **50–100 个 4–5 分精品**就能雕出极细局部结构，避免传统动态路由 MoE 饿死专家或路由塌缩；
+- **算力与迭代可控**：单专家仅 2–5 MB，在 Apple Silicon（M5 Max 128GB MPS）上新增/重训单个专家只需几分钟，且完全不破坏其他类别效果；
+- **100% 贴合产品**：组装全靠确定性算法保证严丝合缝，材质着色交给 Style Pack 一键换肤，省掉独立 Painter 模型与组装网络。
 
 ---
 
@@ -35,14 +38,14 @@ ml/
 ├── .gitignore                            # 忽略本地数据集、预览图、权重与 Python 缓存
 ├── README.md                             # 本文件：路线说明与合规红线
 ├── data/
-│   ├── README.md                         # 数据规范、分桶标准与两阶段验收门槛
+│   ├── README.md                         # 数据规范、Hero Parts 配比、Role-LoRA 映射与验收门槛
 │   ├── prompts/
 │   │   └── classmate-data-pipeline.md    # 可直接转发给同学的采集/清洗/标注完整指南与 GPT 提示词
 │   └── templates/
 │       ├── manifest.template.csv         # 版权与来源台账模板
 │       └── annotation.schema.json        # 结构化标注 JSON Schema（Draft 2020-12）
 └── part-gen/
-    └── README.md                         # 自研语义槽 3D 小部件生成模型设计与直接训练里程碑
+    └── README.md                         # 共享 Dense 底座 + 硬路由 Role-LoRA 设计、细节策略与拼装契约
 ```
 
 ---
