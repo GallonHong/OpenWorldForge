@@ -1,5 +1,7 @@
 # 数据准备执行手册：`.mcstructure` 清洗、分桶与 GPT 标注
 
+##PS：其他格式的mc建筑同理，可以直接转化为统一的OpenWorldForge的格式，不只局限于mcstructure
+
 这份指南用于准备 **OpenWorldForge** 的首批 3D 建筑数据。遵循 **「一份数据、两种用途」** 目标：
 
 1. **短期直接用**：直接充实 OpenWorldForge 模块化部件库与风格卡；
@@ -16,20 +18,7 @@
 
 ---
 
-## 第 0 步：先建版权与来源台账（红线，开工第一件事）
 
-开始整理文件前，先把仓库里的模板 [`../templates/manifest.template.csv`](../templates/manifest.template.csv) 复制到你的**本地数据目录**，改名为 `manifest.csv`。
-
-每放进一个 `.mcstructure`，都必须记录：
-
-- `id`：唯一编号（如 `part_0001`、`bld_0001`）
-- `source_name` / `source_url`：作者或来源页面
-- `license`：必须如实填写（如 `CC0` / `MIT` / `自建原创` / `已获授权` / `仅本地参考`）
-- `trainable`：`true`（明确可训练/可分发）或 `false`（仅本地研究，不可混入训练集）
-
-> **绝对红线**：不要把 `.mcstructure`、渲染图、填好的 `manifest.csv` 或未授权素材提交到 GitHub 仓库；只把清洗打包好的数据通过网盘/本地传给项目负责人审查。
-
----
 
 ## 第 1 步：用 GPT 编写本地 Python 清洗与四视图导出脚本
 
@@ -127,7 +116,6 @@
 
 ```text
 owf-dataset-v0/
-├── manifest.csv              # 已补齐版权、来源、朝向与质量分的总表
 ├── parts/                    # <= 16x16x16（最优先）
 ├── small_buildings/          # 17..32 格
 ├── large_buildings/          # > 32 格（仅作拆解母体）
@@ -144,7 +132,6 @@ owf-dataset-v0/
    - [ ] Tight Crop 有没有把屋檐、悬挑灯笼、活板门、楼梯扶手误裁掉；
    - [ ] 四视图是否清楚可辨，能不能一眼看出屋顶和材质差异；
    - [ ] 随机抽查 10 条 `caption_en_detailed`，确认 GPT 没有“看图瞎编”；
-   - [ ] `manifest.csv` 中每条样本的 `source_url`、`license`、`trainable` 是否填写准确且干净。
 2. **第二阶段：批量扩量（试跑通过后再开始）**
    - 第一批正式目标：**300–500 个高质量 `parts/`** + **100–200 个 `small_buildings/`**。
 
