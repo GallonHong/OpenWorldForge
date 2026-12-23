@@ -21,3 +21,19 @@
 ## 3. 尚未验证项
 
 - Rust `crates/world/src/bridges.rs` 与桌面主入口接线、Windows WebView2 测试、以及真实 Minecraft Java / 基岩客户端内步行实测。
+
+## 4. 第 2 版返工 · 核实塔桥来源证据
+
+- 基线：`feature/p1-19-bridge-inspector` @ `926e406f7fa82e965f155a102459a172e371d2cc`
+- 依据：`origin/main:.agents/tasks/P1-19-gemini.md`（Revision 2）与 `docs/qa/P1-17-20-PREINTEGRATION.md`
+- 关键改动：
+  1. `tools/bridge-inspector/arnis-compare.mjs`：
+     - 严格按 `tools/arnis/upstream.mjs` 签名调用 `assessTowerBridge({ use3d, hasModel122, placementLog, verifiedComponents })`，彻底移除先前的错误字段及硬编码 `hasPiers: true`、`hasSuspensionCables: true`。
+     - 分别为 Java（预期 `arnis_building_entry`）与 Bedrock 3DMR 122（预期 `3dmr_122`）输出 `assessment`、`attribution`（区分 `missing_log`、`skipped_no_3d`、`unverified_source`、`source_mismatch`、`matched`）与 `unverifiedComponents`；来源不匹配时 `effectiveLandmarkRestored` 强制为 `false`。
+     - 明确区分 `inputKind: 'synthetic_fixture' | 'measured_world'`，任何情况都不因方块/固体数量或固定 `true` 宣布走廊可通行（始终保持 `unknown_requires_client_walkthrough`）。
+     - 新增异步只读入口 `compareTowerBridgeTargets`，复用 `tools/arnis/verify.mjs` 的 `verifyOutputTarget`（同时兼容 Java 返回的 `collectedBlocks` 与基岩返回的 `blocks`）。
+  2. `tools/bridge-inspector/cli.mjs`：
+     - 保留 `audit-fixtures` / `demo`（标明 `synthetic_fixture`），新增 `audit-worlds` 子命令及 `--java-dir`、`--bedrock-mcworld`、`--java-log`、`--bedrock-log`、`--java-use3d`、`--bedrock-use3d` 可选参数（严格只读）。
+  3. `tools/bridge-inspector/bridge-inspector.test.mjs`：
+     - 使用自制合成 Java `.mca` 世界目录与 Bedrock `.mcworld` 归档覆盖：缺日志、两种真实来源日志格式、错误归属、部分已验证构件、端到端只读回读（校验源字节 SHA-256 零变化）及 CLI 错误参数拒绝。
+- 尚未验证项：真实塔桥存档（Java 目录与基岩 3DMR 122 归档）及桌面/客户端步行实测仍由 Windows 侧 Codex 复测。
