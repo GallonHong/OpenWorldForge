@@ -55,23 +55,176 @@ export function buildSyntheticTowerBridgeFixture(profile = 'java') {
   return blocks;
 }
 
+function normalizeLogText(raw = '') {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+}
+
+function parseRunnerJsonLog(rawText, { expectedFormat, readback } = {}) {
+  const normalized = normalizeLogText(rawText);
+  const trimmed = normalized.trim();
+  if (!trimmed) {
+    return { kind: 'empty', placementLog: '', warning: null, rejectStatus: null, digestNote: null };
+  }
+  if (!trimmed.startsWith('{')) {
+    return {
+      kind: 'plain_text',
+      placementLog: normalized,
+      warning: null,
+      rejectStatus: null,
+      digestNote: null,
+    };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return {
+      kind: 'invalid_json',
+      placementLog: '',
+      rejectStatus: 'unverified_source',
+      warning: 'JSON 日志解析失败，拒绝从中猜测来源归属。',
+      digestNote: null,
+    };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      kind: 'invalid_runner',
+      placementLog: '',
+      rejectStatus: 'unverified_source',
+      warning: 'JSON 日志不是有效的 runner 对象结构。',
+      digestNote: null,
+    };
+  }
+
+  const proc = parsed.process;
+  if (
+    parsed.ok !== true ||
+    parsed.stage !== 'completed' ||
+    !proc ||
+    typeof proc !== 'object' ||
+    Array.isArray(proc) ||
+    proc.code !== 0 ||
+    proc.timedOut === true ||
+    proc.cancelled === true ||
+    typeof proc.stdout !== 'string'
+  ) {
+    return {
+      kind: 'incomplete_runner',
+      placementLog: '',
+      rejectStatus: 'unverified_source',
+      warning: 'runner JSON 日志未完成、出错、超时、已取消或缺少 process.stdout。',
+      digestNote: null,
+    };
+  }
+
+  // Validate platform consistency across manifest, spec, and verification fields.
+  const formats = [
+    parsed.deterministicManifest?.format,
+    parsed.deterministicSpec?.format,
+    parsed.verification?.format,
+  ].filter((v) => v !== undefined && v !== null);
+  const uniqueFormats = [...new Set(formats)];
+  if (uniqueFormats.length > 1) {
+    return {
+      kind: 'conflicting_platform',
+      placementLog: '',
+      rejectStatus: 'source_mismatch',
+      warning: `runner JSON 日志内部平台字段矛盾：${uniqueFormats.join(', ')}。`,
+      digestNote: null,
+    };
+  }
+  if (uniqueFormats.length === 1 && expectedFormat && uniqueFormats[0] !== expectedFormat) {
+    return {
+      kind: 'platform_mismatch',
+      placementLog: '',
+      rejectStatus: 'source_mismatch',
+      warning: `runner JSON 日志平台不匹配：预期 ${expectedFormat}，实际为 ${uniqueFormats[0]}。`,
+      digestNote: null,
+    };
+  }
+
+  // Validate digest consistency when readback metadata is available.
+  const logOutputDigest =
+    parsed.deterministicManifest?.outputDigest ?? parsed.verification?.outputDigest ?? null;
+  const logFileSha256 = parsed.verification?.sha256 ?? null;
+  let digestNote = null;
+  if (readback) {
+    if (expectedFormat === 'bedrock') {
+      if (logFileSha256 && readback.fileSha256) {
+        if (logFileSha256 !== readback.fileSha256) {
+          return {
+            kind: 'digest_mismatch',
+            placementLog: '',
+            rejectStatus: 'unverified_source',
+            warning: '基岩 .mcworld 文件 SHA-256 与 runner 日志不一致，拒绝归属匹配。',
+            digestNote: null,
+          };
+        }
+        if (logOutputDigest && readback.outputDigest && logOutputDigest !== readback.outputDigest) {
+          digestNote =
+            '基岩归档文件 SHA-256 与日志一致；跨版本汇总 outputDigest 不同，不作为身份冲突。';
+        }
+      } else if (
+        logOutputDigest &&
+        readback.outputDigest &&
+        logOutputDigest !== readback.outputDigest
+      ) {
+        return {
+          kind: 'digest_mismatch',
+          placementLog: '',
+          rejectStatus: 'unverified_source',
+          warning: '基岩日志缺少文件 SHA-256 且 outputDigest 与现读不一致，拒绝归属匹配。',
+          digestNote: null,
+        };
+      }
+    } else if (
+      logOutputDigest &&
+      readback.outputDigest &&
+      logOutputDigest !== readback.outputDigest
+    ) {
+      return {
+        kind: 'digest_mismatch',
+        placementLog: '',
+        rejectStatus: 'unverified_source',
+        warning: 'Java 世界 outputDigest 与 runner 日志不一致，拒绝归属匹配。',
+        digestNote: null,
+      };
+    }
+  }
+
+  return {
+    kind: 'runner_json',
+    placementLog: normalizeLogText(proc.stdout),
+    warning: null,
+    rejectStatus: null,
+    digestNote,
+  };
+}
+
 function evaluatePlatformEvidence({
   expectedSource,
+  expectedFormat,
+  readback,
   use3d,
   hasModel122,
   placementLog = '',
   verifiedComponents = {},
 } = {}) {
+  const parsedLog = parseRunnerJsonLog(placementLog, { expectedFormat, readback });
+  const effectiveLog = parsedLog.placementLog;
   const assessment = assessTowerBridge({
     use3d,
     hasModel122,
-    placementLog,
+    placementLog: effectiveLog,
     verifiedComponents,
   });
   const unverifiedComponents = assessment.components
     .filter((c) => c.status !== 'verified')
     .map((c) => c.component);
-  const observedSource = assessment.placementSource;
+  const observedSource = parsedLog.rejectStatus ? null : assessment.placementSource;
 
   let status;
   let matchedExpected = false;
@@ -79,13 +232,17 @@ function evaluatePlatformEvidence({
   if (use3d === false) {
     status = 'skipped_no_3d';
     warning = '已显式禁用 3D 模型，未还原塔桥地标。';
+  } else if (parsedLog.rejectStatus) {
+    status = parsedLog.rejectStatus;
+    warning = parsedLog.warning;
   } else if (observedSource === expectedSource) {
     status = 'matched';
     matchedExpected = true;
+    warning = parsedLog.digestNote;
   } else if (observedSource !== null) {
     status = 'source_mismatch';
     warning = `来源归属不匹配：预期 ${expectedSource}，实际证据为 ${observedSource}。`;
-  } else if (!placementLog.trim() && hasModel122 === undefined) {
+  } else if (parsedLog.kind === 'empty' && hasModel122 === undefined) {
     status = 'missing_log';
     warning = '缺少 Arnis 放置日志证据，来源保持 unverified。';
   } else {
@@ -102,6 +259,7 @@ function evaluatePlatformEvidence({
       observedSource,
       status,
       matchedExpected,
+      logFormat: parsedLog.kind,
       warning,
     },
   };
@@ -125,6 +283,7 @@ function summarizeReadback(result, format) {
     ok: Boolean(result.ok),
     blockCount: rawBlocks.length,
     outputDigest: result.outputDigest ?? null,
+    fileSha256: result.sha256 ?? null,
     canonicalDigest: result.canonicalDigest ?? null,
     semanticReadback: Boolean(result.evidence?.semantic_readback),
   };
@@ -143,6 +302,8 @@ export function compareJavaAndBedrockTowerBridge(javaBlocks, bedrockBlocks, opti
         });
         const evidence = evaluatePlatformEvidence({
           expectedSource: options.javaExpectedSource ?? 'arnis_building_entry',
+          expectedFormat: 'java',
+          readback: options.javaReadback ?? null,
           use3d: options.javaUse3d,
           hasModel122: options.javaHasModel122,
           placementLog: options.javaLog ?? '',
@@ -171,6 +332,8 @@ export function compareJavaAndBedrockTowerBridge(javaBlocks, bedrockBlocks, opti
         });
         const evidence = evaluatePlatformEvidence({
           expectedSource: options.bedrockExpectedSource ?? '3dmr_122',
+          expectedFormat: 'bedrock',
+          readback: options.bedrockReadback ?? null,
           use3d: options.bedrockUse3d,
           hasModel122: options.bedrockHasModel122,
           placementLog: options.bedrockLog ?? '',

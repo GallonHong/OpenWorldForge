@@ -298,6 +298,150 @@ test('audit-worlds performs read-only Java and Bedrock verification without muta
   }
 });
 
+test('parses tools/arnis/runner.mjs JSON logs with BOM/CRLF and rejects incomplete, forged, or mismatched logs', () => {
+  const javaRunnerJson =
+    '\uFEFF' +
+    JSON.stringify({
+      ok: true,
+      stage: 'completed',
+      deterministicManifest: { format: 'java', outputDigest: 'digest-java-1' },
+      verification: { format: 'java', outputDigest: 'digest-java-1' },
+      process: {
+        started: true,
+        code: 0,
+        timedOut: false,
+        cancelled: false,
+        stdout:
+          '  Start\r\n  Placed Tower Bridge (80430 blocks) from its building entry: fixture\r\n',
+        stderr: '',
+      },
+    });
+  const bedrockRunnerJson =
+    '\uFEFF' +
+    JSON.stringify({
+      ok: true,
+      stage: 'completed',
+      deterministicManifest: { format: 'bedrock', outputDigest: 'legacy-digest' },
+      verification: {
+        format: 'bedrock',
+        sha256: 'bedrock-file-sha',
+        outputDigest: 'legacy-digest',
+      },
+      process: {
+        started: true,
+        code: 0,
+        timedOut: false,
+        cancelled: false,
+        stdout: '    3DMR 122 — "Tower Bridge" by fixture (license 0)\r\n',
+        stderr: '',
+      },
+    });
+
+  // Positive match: Java outputDigest matches; Bedrock fileSha256 matches even with cross-version outputDigest.
+  const ok = compareJavaAndBedrockTowerBridge(
+    buildSyntheticTowerBridgeFixture('java'),
+    buildSyntheticTowerBridgeFixture('bedrock-122'),
+    {
+      javaLog: javaRunnerJson,
+      javaReadback: { format: 'java', outputDigest: 'digest-java-1' },
+      bedrockLog: bedrockRunnerJson,
+      bedrockReadback: {
+        format: 'bedrock',
+        fileSha256: 'bedrock-file-sha',
+        outputDigest: 'new-digest',
+      },
+    },
+  );
+  assert.equal(ok.java.attribution.status, 'matched');
+  assert.equal(ok.java.attribution.logFormat, 'runner_json');
+  assert.equal(ok.java.assessment.landmarkRestored, false);
+  assert.equal(ok.java.walkwayInteriorStatus, 'unknown_requires_client_walkthrough');
+  assert.equal(ok.bedrock122.attribution.status, 'matched');
+  assert.equal(ok.bedrock122.attribution.logFormat, 'runner_json');
+  assert.equal(ok.bedrock122.effectiveLandmarkRestored, false);
+  assert.equal(ok.bedrock122.walkwayInteriorStatus, 'unknown_requires_client_walkthrough');
+
+  // Platform swap / wrong owner -> source_mismatch.
+  const swapped = compareJavaAndBedrockTowerBridge(
+    buildSyntheticTowerBridgeFixture('java'),
+    buildSyntheticTowerBridgeFixture('bedrock-122'),
+    { javaLog: bedrockRunnerJson, bedrockLog: javaRunnerJson },
+  );
+  assert.equal(swapped.java.attribution.status, 'source_mismatch');
+  assert.equal(swapped.bedrock122.attribution.status, 'source_mismatch');
+
+  // Incomplete / failed / timed out / arbitrary JSON with fake landmarkReport -> unverified_source.
+  const incomplete = JSON.stringify({
+    ok: false,
+    stage: 'process',
+    process: {
+      code: 1,
+      timedOut: false,
+      cancelled: false,
+      stdout: 'Placed Tower Bridge (80430 blocks) from its building entry: fixture',
+    },
+  });
+  const timedOut = JSON.stringify({
+    ok: true,
+    stage: 'completed',
+    process: {
+      code: 0,
+      timedOut: true,
+      cancelled: false,
+      stdout: '3DMR 122 — "Tower Bridge" by fixture (license 0)',
+    },
+  });
+  const arbitrary = JSON.stringify({
+    landmarkReport: { placementSource: 'arnis_building_entry', landmarkRestored: true },
+    notes: 'Placed Tower Bridge (80430 blocks) from its building entry: fixture',
+  });
+  const conflictPlatform = JSON.stringify({
+    ok: true,
+    stage: 'completed',
+    deterministicManifest: { format: 'java' },
+    verification: { format: 'bedrock' },
+    process: {
+      code: 0,
+      timedOut: false,
+      cancelled: false,
+      stdout: 'Placed Tower Bridge (80430 blocks) from its building entry: fixture',
+    },
+  });
+  const badRes = compareJavaAndBedrockTowerBridge(
+    buildSyntheticTowerBridgeFixture('java'),
+    buildSyntheticTowerBridgeFixture('bedrock-122'),
+    { javaLog: incomplete, bedrockLog: timedOut },
+  );
+  assert.equal(badRes.java.attribution.status, 'unverified_source');
+  assert.equal(badRes.bedrock122.attribution.status, 'unverified_source');
+
+  const forgedRes = compareJavaAndBedrockTowerBridge(
+    buildSyntheticTowerBridgeFixture('java'),
+    buildSyntheticTowerBridgeFixture('bedrock-122'),
+    { javaLog: arbitrary, bedrockLog: conflictPlatform },
+  );
+  assert.equal(forgedRes.java.attribution.status, 'unverified_source');
+  assert.equal(forgedRes.bedrock122.attribution.status, 'source_mismatch');
+
+  // Digest mismatch on Java outputDigest and Bedrock fileSha256.
+  const badDigest = compareJavaAndBedrockTowerBridge(
+    buildSyntheticTowerBridgeFixture('java'),
+    buildSyntheticTowerBridgeFixture('bedrock-122'),
+    {
+      javaLog: javaRunnerJson,
+      javaReadback: { format: 'java', outputDigest: 'digest-java-OTHER' },
+      bedrockLog: bedrockRunnerJson,
+      bedrockReadback: {
+        format: 'bedrock',
+        fileSha256: 'bedrock-file-OTHER',
+        outputDigest: 'legacy-digest',
+      },
+    },
+  );
+  assert.equal(badDigest.java.attribution.status, 'unverified_source');
+  assert.equal(badDigest.bedrock122.attribution.status, 'unverified_source');
+});
+
 test('bridge-inspector CLI outputs valid JSON and rejects unknown subcommands or missing flags', () => {
   const out = JSON.parse(
     execFileSync(process.execPath, [CLI, 'audit-fixtures'], { encoding: 'utf8' }),

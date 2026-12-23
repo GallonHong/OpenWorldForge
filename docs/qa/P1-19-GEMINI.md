@@ -37,3 +37,13 @@
   3. `tools/bridge-inspector/bridge-inspector.test.mjs`：
      - 使用自制合成 Java `.mca` 世界目录与 Bedrock `.mcworld` 归档覆盖：缺日志、两种真实来源日志格式、错误归属、部分已验证构件、端到端只读回读（校验源字节 SHA-256 零变化）及 CLI 错误参数拒绝。
 - 尚未验证项：真实塔桥存档（Java 目录与基岩 3DMR 122 归档）及桌面/客户端步行实测仍由 Windows 侧 Codex 复测。
+
+## 5. 第 3 版返工 · 兼容 `tools/arnis/runner.mjs` 成功 JSON 日志
+
+- 基线：`feature/p1-19-bridge-inspector` @ `987421d`
+- 依据：`origin/main:docs/qa/P1-18-28-WINDOWS-REVIEW.md`（P1-19 第 3 版）
+- 复现前现象：直接传入 `runner.mjs` 生成的完整 JSON 日志（`process.stdout` 含转义换行）时，Java 与 Bedrock 均返回 `unverified_source`。
+- 关键改动：
+  1. `tools/bridge-inspector/arnis-compare.mjs`：保留纯文本与合成夹具路径，新增 `parseRunnerJsonLog`，去除 UTF-8 BOM 并统一 CRLF，仅从成功完成的 runner JSON（`ok === true && stage === 'completed' && process.code === 0 && !timedOut && !cancelled`）的 `process.stdout` 提取放置证据；核对平台一致性与可用摘要（Java `outputDigest`、基岩 `fileSha256`，基岩同文件 SHA-256 跨版本 `outputDigest` 变化不误拒）；拒绝任意 JSON 字段猜测来源。来源匹配后仍保持构件 `unverified` 与 `walkwayInteriorStatus: 'unknown_requires_client_walkthrough'`。
+  2. `tools/bridge-inspector/bridge-inspector.test.mjs`：新增 BOM/CRLF runner JSON 正反例（正常匹配、跨版本基岩 SHA-256 兼容、平台互换/矛盾、未完成/超时、伪造 `landmarkReport`、摘要失配）。
+- 尚未验证项：Windows 本地真实塔桥存档复测、桌面主入口接线与客户端步行实测。
