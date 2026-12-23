@@ -1,0 +1,434 @@
+// Automated tests for P1-14 tools/arnis (Node 24 node:test).
+// Mock subprocess tests are explicitly separated from real Arnis binary execution.
+import assert from 'node:assert/strict';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { gzipSync, deflateSync } from 'node:zlib';
+import {
+  columnIndex,
+  CONTRACT_SAMPLE,
+  extractTerrainColumnsFromBlocks,
+  validateTerrainColumns,
+} from './columns.mjs';
+import { createPlan, executePlan } from './runner.mjs';
+import { buildSyntheticRiverSample, buildTowerBridgeOfflineSample } from './sample.mjs';
+import { assessTowerBridge, TOWER_BRIDGE_SPEC } from './upstream.mjs';
+import {
+  assertSafeOutputPath,
+  assertSafeWorldName,
+  inspectOsmFile,
+  parseBbox,
+  parseStrictArgs,
+  sha256Hex,
+  validateBudget,
+  validateGroundLevel,
+} from './validate.mjs';
+import { verifyBedrockWorld, verifyJavaWorld } from './verify.mjs';
+
+const NBTIFY_ENTRY = new URL(
+  '../../packages/client/node_modules/nbtify/dist/index.js',
+  import.meta.url,
+);
+const ZIPJS_ENTRY = new URL(
+  '../../packages/client/node_modules/@zip.js/zip.js/index.js',
+  import.meta.url,
+);
+
+function withTempDir(fn) {
+  const dir = mkdtempSync(join(tmpdir(), 'owf-arnis-test-'));
+  return Promise.resolve()
+    .then(() => fn(dir))
+    .finally(() => rmSync(dir, { recursive: true, force: true }));
+}
+
+test('bbox parsing enforces Arnis min_lat,min_lng,max_lat,max_lng order and rejects bad input', () => {
+  const b = parseBbox('51.50435,-0.07725,51.50675,-0.07345');
+  assert.equal(b.order, 'min_lat,min_lng,max_lat,max_lng');
+  assert.equal(b.minLat, 51.50435);
+  assert.equal(b.maxLng, -0.07345);
+
+  assert.throws(() => parseBbox('51.5,0,51.6')); // wrong arity
+  assert.throws(() => parseBbox('51.6,0,51.5,1')); // inverted lat
+  assert.throws(() => parseBbox('0,2,1,1')); // inverted lon
+  assert.throws(() => parseBbox('NaN,0,1,1')); // non-numeric
+  assert.throws(() => parseBbox('0,0,90,1')); // beyond mercator lat
+  assert.throws(() => parseBbox('0,-181,1,1')); // beyond lon
+});
+
+test('budget, ground level, strict args, path traversal and player saves protection', async () => {
+  const small = parseBbox('0,0,0.001,0.0012');
+  const ok = validateBudget(small, 1);
+  assert.ok(ok.widthM > 100 && ok.heightM > 100);
+
+  const huge = parseBbox('0,0,0.1,0.1');
+  assert.throws(() => validateBudget(huge, 1), /范围过大/);
+  assert.throws(() => validateBudget(small, 99), /scale/);
+  assert.throws(() => validateGroundLevel(1.5), /整数/);
+  assert.throws(() => validateGroundLevel(-200), /groundLevel/);
+
+  assert.throws(
+    () => parseStrictArgs(['--evil-flag'], { '--bbox': { key: 'bbox', type: 'string' } }),
+    /未知参数/,
+  );
+  assert.throws(() => assertSafeOutputPath('../escape'), /路径穿越/);
+  assert.throws(
+    () => assertSafeOutputPath('/Users/test/.minecraft/saves/MyWorld'),
+    /玩家 Minecraft 存档/,
+  );
+  assert.throws(
+    () => assertSafeOutputPath('/Users/test/Library/Application Support/minecraft/saves/W'),
+    /玩家 Minecraft 存档/,
+  );
+  assert.throws(
+    () => assertSafeOutputPath('/tmp/com.mojang/minecraftWorlds/abc'),
+    /玩家 Minecraft 存档/,
+  );
+  assert.throws(() => assertSafeWorldName('../bad'), /非法路径字符/);
+  assert.throws(() => assertSafeWorldName('a/b'), /非法路径字符/);
+
+  await withTempDir(async (dir) => {
+    const existing = join(dir, 'existing');
+    mkdirSync(existing);
+    writeFileSync(join(existing, 'keep.txt'), 'do-not-overwrite');
+    assert.throws(() => assertSafeOutputPath(existing), /拒绝覆盖/);
+  });
+});
+
+test('synthetic river crossing OSM XML and Overpass JSON samples are deterministic', async () => {
+  const xml1 = buildSyntheticRiverSample('osm');
+  const xml2 = buildSyntheticRiverSample('osm');
+  assert.equal(xml1.content, xml2.content);
+  assert.equal(sha256Hex(xml1.content), sha256Hex(xml2.content));
+
+  const json1 = buildSyntheticRiverSample('json');
+  const json2 = buildSyntheticRiverSample('json');
+  assert.equal(json1.content, json2.content);
+
+  await withTempDir(async (dir) => {
+    const xmlPath = join(dir, 'river.osm');
+    const jsonPath = join(dir, 'river.json');
+    writeFileSync(xmlPath, xml1.content);
+    writeFileSync(jsonPath, json1.content);
+
+    const xi = inspectOsmFile(xmlPath);
+    const ji = inspectOsmFile(jsonPath);
+    assert.equal(xi.kind, 'osm-xml');
+    assert.equal(ji.kind, 'overpass-json');
+    assert.ok(
+      xi.stats.water >= 1 &&
+        xi.stats.bridges >= 1 &&
+        xi.stats.roads >= 2 &&
+        xi.stats.buildings >= 2,
+    );
+    assert.deepEqual(xi.stats, ji.stats);
+  });
+});
+
+test('P1-14 v1 3x2 negative-origin contract validates and rejects illegal water/overflow', () => {
+  const summary = validateTerrainColumns(CONTRACT_SAMPLE);
+  assert.equal(summary.ok, true);
+  assert.equal(summary.count, 6);
+  assert.equal(summary.unknownGroundCount, 1);
+  assert.equal(summary.waterColumns, 2);
+  // World [-16, 0] -> index 4: ground=0, water=1
+  assert.equal(columnIndex(-16, 0, CONTRACT_SAMPLE.origin, CONTRACT_SAMPLE.size), 4);
+  assert.equal(CONTRACT_SAMPLE.ground[4], 0);
+  assert.equal(CONTRACT_SAMPLE.water[4], 1);
+
+  assert.throws(
+    () => validateTerrainColumns({ ...CONTRACT_SAMPLE, origin: [2147483647, 0] }),
+    /溢出 i32/,
+  );
+  assert.throws(
+    () => validateTerrainColumns({ ...CONTRACT_SAMPLE, water: [null, null, 1, 0, 1, null] }),
+    /未知地面列/,
+  );
+  assert.throws(
+    () => validateTerrainColumns({ ...CONTRACT_SAMPLE, water: [3, null, null, 0, 1, null] }),
+    /严格高于/,
+  );
+  assert.throws(() => validateTerrainColumns({ ...CONTRACT_SAMPLE, size: [0, 2] }), /1\.\.512/);
+});
+
+test('block-to-column extraction ignores bridge decks/roofs and flags missing riverbed', () => {
+  const blocks = [
+    // [-17, -1]: contiguous ground up to y=3
+    [-17, 2, -1, 'minecraft:dirt'],
+    [-17, 3, -1, 'minecraft:grass_block'],
+    // [-16, -1]: ground y=2 plus floating bridge deck at y=8
+    [-16, 2, -1, 'minecraft:stone'],
+    [-16, 8, -1, 'minecraft:stone_bricks'],
+    // [-15, -1]: roof/structure only (no natural ground)
+    [-15, 10, -1, 'minecraft:oak_planks'],
+    // [-17, 0]: water at y=0 directly above riverbed y=-1
+    [-17, -1, 0, 'minecraft:sand'],
+    [-17, 0, 0, 'minecraft:water'],
+    // [-16, 0]: water y=0..1 directly above riverbed y=-1, plus bridge deck above
+    [-16, -1, 0, 'minecraft:gravel'],
+    [-16, 0, 0, 'minecraft:water'],
+    [-16, 1, 0, 'minecraft:water'],
+    [-16, 7, 0, 'minecraft:stone_bricks'],
+    // [-15, 0]: surface water only without riverbed underneath
+    [-15, 1, 0, 'minecraft:water'],
+  ];
+  const { columns, meta } = extractTerrainColumnsFromBlocks(blocks, [-17, -1], [3, 2]);
+  assert.deepEqual(columns.ground, [3, 2, null, -1, -1, null]);
+  assert.deepEqual(columns.water, [null, null, null, 0, 1, null]);
+  assert.equal(meta.missingRiverbedCount, 1);
+  assert.equal(meta.structureOnlyCount, 1);
+  assert.equal(meta.bridgeDeckIgnored, 2);
+});
+
+test('Tower Bridge plan checks 1m and 768m budgets and never fakes missing 3DMR 122', async () => {
+  const sample = buildTowerBridgeOfflineSample('osm');
+  await withTempDir(async (dir) => {
+    const file = join(dir, 'tower-bridge.osm');
+    writeFileSync(file, sample.content);
+    const smallPlan = createPlan({
+      inputFile: file,
+      preset: 'tower-bridge',
+      offline: true,
+      use3d: false,
+      worldName: '塔桥 小样本',
+    });
+    assert.equal(smallPlan.execute, false);
+    assert.equal(smallPlan.landmarkReport.landmarkRestored, false);
+    assert.equal(smallPlan.landmarkReport.modelId, 122);
+    assert.equal(smallPlan.landmarkReport.components.length, 5);
+    assert.ok(smallPlan.input.stats.wikidata.includes('Q83125'));
+    assert.ok(smallPlan.input.stats.threeDmrIds.includes('122'));
+
+    const b768 = TOWER_BRIDGE_SPEC.eval768Bbox;
+    const largePlan = createPlan({
+      bbox: `${b768.minLat},${b768.minLng},${b768.maxLat},${b768.maxLng}`,
+      preset: 'tower-bridge',
+      scale: 1,
+      offline: true,
+      use3d: false,
+    });
+    assert.ok(
+      largePlan.deterministicSpec.budget.widthM > 700 &&
+        largePlan.deterministicSpec.budget.heightM > 700,
+    );
+    assert.equal(
+      assessTowerBridge({ use3d: true, hasModel122: false }).modelStatus,
+      'skipped_missing_3dmr_122',
+    );
+  });
+});
+
+test('mock subprocess runner: requires --execute, handles spaces/Chinese, failure, timeout, cancel', async () => {
+  await withTempDir(async (dir) => {
+    const sample = buildSyntheticRiverSample('osm');
+    const osmFile = join(dir, '离线 样本.osm');
+    writeFileSync(osmFile, sample.content);
+
+    const outDir = join(dir, '输出 目录');
+    const plan = createPlan({
+      inputFile: osmFile,
+      outputDir: outDir,
+      worldName: '测试 世界',
+      offline: true,
+      use3d: false,
+      timeoutMs: 1500,
+    });
+
+    // Must refuse implicit execution.
+    await assert.rejects(() => executePlan(plan, { bin: 'echo', execute: false }), /拒绝隐式执行/);
+
+    // Mock script: exit 1 (failure leaves outputDir uncreated).
+    const failBin = join(dir, 'mock-fail.sh');
+    writeFileSync(failBin, '#!/bin/sh\necho "mock failure" >&2\nexit 1\n');
+    chmodSync(failBin, 0o755);
+    const failRes = await executePlan(plan, { bin: failBin, execute: true, skipProbe: true });
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.evidence.cli_started, true);
+    assert.equal(failRes.evidence.files_found, false);
+    assert.equal(existsSync(outDir), false);
+
+    // Mock script: sleep longer than timeout.
+    const slowBin = join(dir, 'mock-slow.sh');
+    writeFileSync(slowBin, '#!/bin/sh\nsleep 10\n');
+    chmodSync(slowBin, 0o755);
+    const slowRes = await executePlan(plan, { bin: slowBin, execute: true, skipProbe: true });
+    assert.equal(slowRes.ok, false);
+    assert.equal(slowRes.process.timedOut, true);
+    assert.equal(existsSync(outDir), false);
+
+    // Mock script: cancelled via AbortSignal.
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 120);
+    const cancelRes = await executePlan(plan, {
+      bin: slowBin,
+      execute: true,
+      skipProbe: true,
+      signal: ac.signal,
+    });
+    assert.equal(cancelRes.ok, false);
+    assert.equal(cancelRes.process.cancelled, true);
+    assert.equal(existsSync(outDir), false);
+
+    // Mock script: records argv cleanly (no shell splitting) and checks overwrite guard.
+    const argLog = join(dir, 'argv.txt');
+    const okBin = join(dir, 'mock-ok.sh');
+    writeFileSync(
+      okBin,
+      `#!/bin/sh
+printf "%s\\n" "$@" > "${argLog}"
+OUT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --output-dir) OUT="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+mkdir -p "$OUT/Arnis World"
+touch "$OUT/Arnis World/level.dat"
+`,
+    );
+    chmodSync(okBin, 0o755);
+    const mockRes = await executePlan(plan, {
+      bin: okBin,
+      execute: true,
+      skipProbe: true,
+      verify: false,
+    });
+    assert.equal(mockRes.ok, true);
+    assert.equal(mockRes.evidence.files_found, true);
+    const logged = readFileSync(argLog, 'utf8').trim().split('\n');
+    assert.ok(logged.includes(osmFile), 'path with Chinese/spaces stayed a single argv element');
+    assert.ok(
+      logged.includes('--christmas') && logged.includes('off'),
+      'offline mode disables seasonal decorations',
+    );
+    assert.ok(
+      !logged.includes('--world-name'),
+      '--world-name omitted unless --one-world is enabled',
+    );
+  });
+});
+
+test('semantic readback decodes synthetic Java .mca world and Bedrock .mcworld', async () => {
+  const nbt = await import(NBTIFY_ENTRY.href);
+  const zip = await import(ZIPJS_ENTRY.href);
+
+  await withTempDir(async (dir) => {
+    // 1. Build synthetic Java world (level.dat + region/r.0.0.mca with 1 chunk)
+    const javaDir = join(dir, 'java-world');
+    mkdirSync(join(javaDir, 'region'), { recursive: true });
+    const levelBytes = await nbt.write(
+      {
+        Data: {
+          LevelName: 'SyntheticRiver',
+          DataVersion: new nbt.Int32(4189),
+          SpawnX: new nbt.Int32(0),
+          SpawnY: new nbt.Int32(1),
+          SpawnZ: new nbt.Int32(0),
+        },
+      },
+      { endian: 'big', compression: null, bedrockLevel: false },
+    );
+    writeFileSync(join(javaDir, 'level.dat'), gzipSync(levelBytes));
+
+    // Pack 4096 blocks: y=0 stone, y=1 water on (0,0), rest air (4 bits/entry, 16 per long -> 256 longs).
+    const longs = new BigInt64Array(256);
+    for (let i = 0; i < 4096; i++) {
+      const y = (i >> 8) & 15;
+      const x = i & 15;
+      const z = (i >> 4) & 15;
+      let pal = 0n;
+      if (y === 0)
+        pal = 1n; // stone
+      else if (y === 1 && x === 0 && z === 0) pal = 2n; // water
+      const wIdx = Math.floor(i / 16);
+      const shift = BigInt((i % 16) * 4);
+      longs[wIdx] = BigInt.asIntN(64, BigInt.asUintN(64, longs[wIdx]) | (pal << shift));
+    }
+    const chunkBytes = await nbt.write(
+      {
+        xPos: new nbt.Int32(0),
+        zPos: new nbt.Int32(0),
+        sections: [
+          {
+            Y: new nbt.Int8(0),
+            block_states: {
+              palette: [
+                { Name: 'minecraft:air' },
+                { Name: 'minecraft:stone' },
+                { Name: 'minecraft:water' },
+              ],
+              data: longs,
+            },
+          },
+        ],
+      },
+      { endian: 'big', compression: null, bedrockLevel: false },
+    );
+    const compressed = deflateSync(chunkBytes);
+    const sectorCount = Math.ceil((compressed.byteLength + 5) / 4096);
+    const mca = Buffer.alloc((2 + sectorCount) * 4096);
+    mca.writeUInt32BE((2 << 8) | sectorCount, 0); // slot 0 -> sector 2
+    mca.writeUInt32BE(compressed.byteLength + 1, 8192);
+    mca[8196] = 2; // zlib
+    compressed.copy(mca, 8197);
+    writeFileSync(join(javaDir, 'region', 'r.0.0.mca'), mca);
+
+    const jv = await verifyJavaWorld(javaDir, {
+      cliStarted: true,
+      extractColumns: true,
+      columnOrigin: [0, 0],
+      columnSize: [2, 2],
+    });
+    assert.equal(jv.ok, true);
+    assert.equal(jv.evidence.semantic_readback, true);
+    assert.equal(jv.totals.chunks, 1);
+    assert.equal(jv.totals.nonAirBlocks, 257);
+    assert.equal(jv.features.water, 1);
+    assert.deepEqual(jv.columnSample.columns.ground, [0, 0, 0, 0]);
+    assert.deepEqual(jv.columnSample.columns.water, [1, null, null, null]);
+
+    // 2. Build synthetic Bedrock .mcworld archive
+    const bedrockPayload = await nbt.write(
+      {
+        LevelName: 'SyntheticBedrock',
+        StorageVersion: new nbt.Int32(10),
+        SpawnX: new nbt.Int32(4),
+        SpawnY: new nbt.Int32(64),
+        SpawnZ: new nbt.Int32(-2),
+      },
+      { endian: 'little', compression: null, bedrockLevel: false },
+    );
+    const header = Buffer.alloc(8);
+    header.writeUInt32LE(10, 0);
+    header.writeUInt32LE(bedrockPayload.byteLength, 4);
+    const levelDat = Buffer.concat([header, Buffer.from(bedrockPayload)]);
+
+    const writer = new zip.ZipWriter(new zip.Uint8ArrayWriter());
+    await writer.add('levelname.txt', new zip.TextReader('SyntheticBedrock'));
+    await writer.add('level.dat', new zip.Uint8ArrayReader(new Uint8Array(levelDat)));
+    await writer.add('db/CURRENT', new zip.TextReader('MANIFEST-000001\n'));
+    await writer.add('db/MANIFEST-000001', new zip.Uint8ArrayReader(new Uint8Array([1, 2, 3])));
+    await writer.add('db/000005.ldb', new zip.Uint8ArrayReader(new Uint8Array([4, 5, 6])));
+    const mcworldBytes = await writer.close();
+    const mcworldPath = join(dir, 'sample.mcworld');
+    writeFileSync(mcworldPath, mcworldBytes);
+
+    const bv = await verifyBedrockWorld(mcworldPath, { cliStarted: true });
+    assert.equal(bv.ok, true);
+    assert.equal(bv.evidence.semantic_readback, true);
+    assert.equal(bv.levelNameTxt, 'SyntheticBedrock');
+    assert.equal(bv.levelDat.levelName, 'SyntheticBedrock');
+    assert.deepEqual(bv.levelDat.spawn, [4, 64, -2]);
+    assert.equal(bv.subchunkDecoded, false);
+  });
+});
