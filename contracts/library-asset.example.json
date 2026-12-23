@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "assetId": "house-001",
+  "version": 1,
+  "name": "河岸仓库",
+  "format": "schem",
+  "platform": "java",
+  "bytes": 1234,
+  "favorite": true,
+  "tags": ["建筑", "仓库"],
+  "updatedAt": 1735689600000
+}
