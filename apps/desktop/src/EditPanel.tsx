@@ -18,6 +18,13 @@ import type { BlockHit } from '@owf/viewport';
 import { ToolButton } from '@owf/ui';
 import './edit.css';
 
+export function adjacentBlock(hit: BlockHit): XYZ {
+  const at: XYZ = [...hit.at];
+  const axis = hit.face >> 1;
+  at[axis] = at[axis]! + (hit.face % 2 ? 1 : -1);
+  return at;
+}
+
 const brushes: [string, Brush][] = [
   ['圆石', { id: 'minecraft:cobblestone' }],
   ['石砖', { id: 'minecraft:stone_bricks' }],
@@ -193,9 +200,7 @@ export function EditPanel({
     }
     let region = target;
     if (!erase && op === 'place' && hit) {
-      const at: XYZ = [...hit.at];
-      const axis = hit.face >> 1;
-      at[axis] = at[axis]! + (hit.face % 2 ? 1 : -1);
+      const at = adjacentBlock(hit);
       region = { min: at, max: at };
     }
     const filter =

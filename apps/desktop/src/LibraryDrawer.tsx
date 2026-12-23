@@ -421,6 +421,9 @@ export function LibraryDrawer({
           ) : (
             items.map((entry) => {
               const isSelected = entry.assetId === selectedId;
+              const version = isSelected
+                ? (effectiveVersion ?? entry.latestVersion)
+                : entry.latestVersion;
               return (
                 <div
                   key={entry.assetId}
@@ -434,15 +437,15 @@ export function LibraryDrawer({
                     setSelectedVersion(entry.latestVersion);
                   }}
                   onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing) return;
+                    if (e.nativeEvent.isComposing || e.target !== e.currentTarget) return;
                     if (e.key === 'Enter' && canPlace && !busy) {
-                      onPlace({ assetId: entry.assetId, version: entry.latestVersion });
+                      onPlace({ assetId: entry.assetId, version });
                     }
                   }}
                   onDragStart={(e) => {
                     const ref: LibraryVersionRef = {
                       assetId: entry.assetId,
-                      version: entry.latestVersion,
+                      version,
                     };
                     e.dataTransfer.setData(LIBRARY_DRAG_MIME, JSON.stringify(ref));
                     e.dataTransfer.effectAllowed = 'copy';

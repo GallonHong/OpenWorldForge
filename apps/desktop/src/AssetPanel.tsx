@@ -37,7 +37,7 @@ export function AssetPanel({
   pending,
   scenePlatform,
   assets,
-  selectedAssetId,
+  librarySelection,
   placement,
   hit,
   defaultTarget,
@@ -51,7 +51,7 @@ export function AssetPanel({
   pending: number;
   scenePlatform: 'java' | 'bedrock';
   assets: readonly AssetMeta[];
-  selectedAssetId?: number;
+  librarySelection?: { id: number; target: XYZ };
   placement: PlacementStats | undefined;
   hit: BlockHit | null;
   defaultTarget: XYZ;
@@ -62,9 +62,6 @@ export function AssetPanel({
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [selectedId, setSelectedId] = useState<number>();
-  useEffect(() => {
-    if (selectedAssetId !== undefined) setSelectedId(selectedAssetId);
-  }, [selectedAssetId]);
   const [target, setTarget] = useState<XYZ>(defaultTarget);
   const [anchorMode, setAnchorMode] = useState<'min' | 'center' | 'custom'>('min');
   const [customAnchor, setCustomAnchor] = useState<XYZ>([0, 0, 0]);
@@ -75,6 +72,15 @@ export function AssetPanel({
   });
   const [emptyOnly, setEmptyOnly] = useState(true);
   const [allowPartial, setAllowPartial] = useState(false);
+  useEffect(() => {
+    if (!librarySelection) return;
+    setSelectedId(librarySelection.id);
+    setTarget(librarySelection.target);
+    setAnchorMode('min');
+    setOrientation({ rotation: 0, mirror: 'none', include_air: false });
+    setEmptyOnly(true);
+    setAllowPartial(false);
+  }, [librarySelection]);
 
   const active = assets.find((a) => a.id === selectedId) ?? assets[assets.length - 1];
   const bridgeLabel = !active

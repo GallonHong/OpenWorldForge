@@ -146,7 +146,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     const id = [...model.meshes].find(([, mesh]) => mesh === hit?.object)?.[0];
     options.onPick(id ?? 'scene');
   }
-  function cast(e: PointerEvent) {
+  function cast(e: Pick<PointerEvent, 'clientX' | 'clientY'>) {
     const rect = canvas.getBoundingClientRect();
     raycaster.setFromCamera(
       new T.Vector2(
@@ -283,6 +283,11 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   sizes.observe(canvas);
   return {
     details: model.details,
+    pickBlockAt(clientX: number, clientY: number) {
+      if (!voxels || previewing) return null;
+      cast({ clientX, clientY });
+      return voxels.pick(raycaster);
+    },
     setBoxMode(value: boolean) {
       boxing = value;
     },

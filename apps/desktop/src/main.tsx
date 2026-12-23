@@ -44,6 +44,7 @@ import {
   AssetLibraryStore,
   ThumbnailQueue,
   type LibraryVersionRef,
+  type XYZ,
   editWorld,
   saveCopy,
   exportStructure,
@@ -74,7 +75,7 @@ import { Compass, type CompassHandle } from './Compass';
 import { Outliner, Inspector } from './ScenePanels';
 import { BlockPanel, WorldPanel, type LoadedWorld } from './WorldPanels';
 import { Workspace, useWorkspace } from './Workspace';
-import { EditPanel, ConfirmEdit, targetBox, type EditCommands } from './EditPanel';
+import { EditPanel, ConfirmEdit, targetBox, adjacentBlock, type EditCommands } from './EditPanel';
 import { AssetPanel } from './AssetPanel';
 import { LIBRARY_DRAG_MIME, LibraryDrawer } from './LibraryDrawer';
 import { Resources, useResources } from './Resources';
@@ -155,7 +156,8 @@ function App() {
   const { visible: sidebar, toggle: toggleSidebar } = workspace;
   const [dialog, setDialog] = useState<DialogName>();
   const [libraryOpen, setLibraryOpen] = useState(false);
-  const [focusAssetId, setFocusAssetId] = useState<number>();
+  const [librarySelection, setLibrarySelection] = useState<{ id: number; target: XYZ }>();
+  const libraryImports = useRef(new Map<string, number>());
   const libraryStore = useRef<AssetLibraryStore | null>(null);
   const libraryThumbs = useRef<ThumbnailQueue | null>(null);
   if (!libraryStore.current) {
@@ -267,17 +269,25 @@ function App() {
       setBusy(false);
     }
   }
-  async function handlePlaceFromLibrary(ref: LibraryVersionRef) {
-    if (!edit || !world || busy || pending || !libraryStore.current) return;
+  async function handlePlaceFromLibrary(ref: LibraryVersionRef, dropTarget?: XYZ) {
+    const store = libraryStore.current;
+    if (!edit || !world || busy || pending || !store) return;
     setBusy(true);
     setLoadError('');
     try {
-      const payload = await libraryStore.current.toAssetPayload(ref);
-      const meta = await importAsset(edit.token, payload);
-      await libraryStore.current.markUsed(ref.assetId);
-      setFocusAssetId(meta.id);
-      const target = block?.at ?? boxTarget?.min ?? world.data.min;
-      const data = await editWorld(edit.token, {
+      const key = ref.assetId + '@' + ref.version;
+      const cached = edit.assets?.find((a) => a.id === libraryImports.current.get(key));
+      const meta = cached ?? (await importAsset(edit.token, await store.toAssetPayload(ref)));
+      if (!cached) {
+        libraryImports.current.set(key, meta.id);
+        setWorld({
+          ...world,
+          data: { ...world.data, edit: { ...edit, assets: [...(edit.assets ?? []), meta] } },
+        });
+      }
+      const target = dropTarget ?? block?.at ?? boxTarget?.min ?? world.data.min;
+      setLibrarySelection({ id: meta.id, target });
+      await performEdit({
         action: 'tool',
         tool: {
           mode: 'place',
@@ -286,37 +296,11 @@ function App() {
           target,
           anchor: [0, 0, 0],
           orientation: { rotation: 0, mirror: 'none', include_air: false },
-          empty: false,
+          empty: true,
         },
-      }).catch((err: unknown) => {
-        setLoadError(String(err));
-        return undefined;
       });
-      if (data) {
-        viewer.current?.loadWorld(data, true);
-        setWorld({
-          ...world,
-          data: {
-            ...data,
-            edit: data.edit ? { ...data.edit, assets: [...(data.edit.assets ?? [])] } : data.edit,
-          },
-        });
-        if (data.edit?.destination) {
-          restoreSelection.current = { box: boxTarget, hit: block };
-          const [min, max] = data.edit.destination;
-          setCorners({ min, max });
-        }
-        setNotice(`已从素材库载入 ${meta.name}，可调整朝向后应用`);
-      } else {
-        setWorld((prev) => {
-          if (!prev || !prev.data.edit) return prev;
-          const nextAssets = [...(prev.data.edit.assets ?? []), meta];
-          return {
-            ...prev,
-            data: { ...prev.data, edit: { ...prev.data.edit, assets: nextAssets } },
-          };
-        });
-      }
+      setNotice('已预览 ' + meta.name + '，取消预览后可调整放置参数');
+      await store.markUsed(ref.assetId).catch(() => setNotice('预览已生成，未能更新最近使用记录'));
     } catch (reason) {
       setLoadError(String(reason));
     } finally {
@@ -328,49 +312,52 @@ function App() {
     setBusy(true);
     setLoadError('');
     try {
-      const data = await editWorld(edit.token, action);
-      const slice = action.action === 'slice';
-      if (action.action === 'copy') {
-        setWorld({ ...world, data: { ...world.data, edit: data.edit! } });
-        setNotice('已复制 ' + data.edit!.clipboard!.join(' × ') + ' 格 · 点选目标后按 Ctrl + V');
-        tool('select');
-        return;
-      }
-      viewer.current?.loadWorld(data, !slice);
-      setWorld({
-        ...world,
-        data,
-        slice: slice
-          ? action.low === -2147483648 && action.high === 2147483647
-            ? undefined
-            : [action.low, action.high]
-          : world.slice,
-      });
-      setBlock(null);
-      if (action.action === 'tool' && data.edit?.destination) {
-        restoreSelection.current = { box: boxTarget, hit: block };
-        const [min, max] = data.edit.destination;
-        setCorners({ min, max });
-      }
-      if (action.action === 'cancel' && restoreSelection.current) {
-        setCorners(restoreSelection.current.box);
-        setBlock(restoreSelection.current.hit);
-      }
-      if (!data.edit?.pending) restoreSelection.current = null;
-      if (action.action === 'protect') setCorners({ min: action.min, max: action.max });
-      if (action.action === 'preview')
-        setCorners({ min: action.stroke.min, max: action.stroke.max });
-      if (slice) {
-        setRange(null);
-        setView('iso');
-        setPoses({});
-      }
-      if (action.action === 'commit') setNotice('已应用 ' + pending + ' 格 · Ctrl + Z 撤销');
+      await performEdit(action);
     } catch (reason) {
       setLoadError(String(reason));
     } finally {
       setBusy(false);
     }
+  }
+  async function performEdit(action: EditAction) {
+    if (!edit || !world) return;
+    const data = await editWorld(edit.token, action);
+    const slice = action.action === 'slice';
+    if (action.action === 'copy') {
+      setWorld({ ...world, data: { ...world.data, edit: data.edit! } });
+      setNotice('已复制 ' + data.edit!.clipboard!.join(' × ') + ' 格 · 点选目标后按 Ctrl + V');
+      tool('select');
+      return;
+    }
+    viewer.current?.loadWorld(data, !slice);
+    setWorld({
+      ...world,
+      data,
+      slice: slice
+        ? action.low === -2147483648 && action.high === 2147483647
+          ? undefined
+          : [action.low, action.high]
+        : world.slice,
+    });
+    setBlock(null);
+    if (action.action === 'tool' && data.edit?.destination) {
+      restoreSelection.current = { box: boxTarget, hit: block };
+      const [min, max] = data.edit.destination;
+      setCorners({ min, max });
+    }
+    if (action.action === 'cancel' && restoreSelection.current) {
+      setCorners(restoreSelection.current.box);
+      setBlock(restoreSelection.current.hit);
+    }
+    if (!data.edit?.pending) restoreSelection.current = null;
+    if (action.action === 'protect') setCorners({ min: action.min, max: action.max });
+    if (action.action === 'preview') setCorners({ min: action.stroke.min, max: action.stroke.max });
+    if (slice) {
+      setRange(null);
+      setView('iso');
+      setPoses({});
+    }
+    if (action.action === 'commit') setNotice('已应用 ' + pending + ' 格 · Ctrl + Z 撤销');
   }
   async function saveStructure() {
     if (
@@ -421,6 +408,8 @@ function App() {
     if (mayLeave()) switchWorld();
   }
   function switchWorld(next?: LoadedWorld) {
+    libraryImports.current.clear();
+    setLibrarySelection(undefined);
     restoreSelection.current = null;
     newSession((n) => n + 1);
     viewer.current?.loadWorld(next?.data ?? null);
@@ -930,7 +919,7 @@ function App() {
                       pending={pending}
                       scenePlatform={world.data.source === 'bedrock' ? 'bedrock' : 'java'}
                       assets={edit.assets ?? []}
-                      selectedAssetId={focusAssetId}
+                      librarySelection={librarySelection}
                       placement={edit.placement}
                       hit={block}
                       defaultTarget={block?.at ?? boxTarget?.min ?? world.data.min}
@@ -980,7 +969,12 @@ function App() {
             try {
               const ref = JSON.parse(raw) as LibraryVersionRef;
               if (typeof ref.assetId === 'string' && typeof ref.version === 'number') {
-                void handlePlaceFromLibrary(ref);
+                const hit = viewer.current?.pickBlockAt(e.clientX, e.clientY);
+                if (!hit) {
+                  setNotice('请拖到方块表面，或使用“放置”指定目标');
+                  return;
+                }
+                void handlePlaceFromLibrary(ref, adjacentBlock(hit));
               }
             } catch {
               setLoadError('无法解析拖入的素材引用');

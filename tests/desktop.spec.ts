@@ -993,12 +993,13 @@ test('local asset library persists across desktop restarts in one profile and pl
     ]),
   );
   const targetA = Buffer.from(
-    await encodeSchematic(createSchematic({ width: 4, height: 2, length: 4 }, 3465), [
+    await encodeSchematic(createSchematic({ width: 1, height: 1, length: 1 }, 3465), [
       { x: 0, y: 0, z: 0, state: 'minecraft:stone' },
     ]),
   );
   const targetB = Buffer.from(
-    await encodeSchematic(createSchematic({ width: 4, height: 2, length: 4 }, 3465), [
+    await encodeSchematic(createSchematic({ width: 3, height: 2, length: 3 }, 3465), [
+      { x: 1, y: 0, z: 1, state: 'minecraft:stone' },
       { x: 0, y: 0, z: 0, state: 'minecraft:cobblestone' },
     ]),
   );
@@ -1013,6 +1014,11 @@ test('local asset library persists across desktop restarts in one profile and pl
     const btn = (name: string) => page.getByRole('button', { name, exact: true });
     await page.getByLabel('选择世界文件').setInputFiles(input('a.schem', targetA));
     await expect(btn('导出蓝图')).toBeEnabled();
+    await page.locator('canvas').click();
+    await page.getByLabel('编辑材质').selectOption({ label: '玻璃' });
+    await btn('预览').click();
+    await btn('应用修改').click();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
     await page.getByRole('button', { name: '素材库', exact: true }).click();
     const drawer = page.getByLabel('本地素材库');
     const cards = drawer.getByRole('listbox', { name: '素材库列表' }).getByRole('option');
@@ -1021,7 +1027,13 @@ test('local asset library persists across desktop restarts in one profile and pl
     await expect(card).toBeVisible();
     await drawer.getByLabel('收藏 砖库').click();
     await expect(drawer.getByLabel('取消收藏 砖库')).toBeVisible();
-    await expect(page.getByText('工作副本 · r0')).toBeVisible();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    await drawer.getByRole('button', { name: '收起' }).click();
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await btn('返回小屋').click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
   });
 
   // Launch 2 (same isolated profile): open different project B, find favorite, place/cancel/place/commit/undo/redo/remove/save/reopen.
@@ -1038,9 +1050,27 @@ test('local asset library persists across desktop restarts in one profile and pl
     await expect(card).toBeVisible();
     await card.click();
     await drawer.getByRole('button', { name: '放置', exact: true }).click();
+    await expect(page.getByRole('alert')).toContainText('没有匹配的放置变化');
+    await expect(page.getByText('工作副本 · r0')).toBeVisible();
+    await page.getByRole('alert').getByText('关闭').click();
+    await page.getByLabel('切换视角').selectOption('top');
+    const canvas = page.locator('canvas');
+    const rect = (await canvas.boundingBox())!;
+    const transfer = await page.evaluateHandle(() => new DataTransfer());
+    await card.dispatchEvent('dragstart', { dataTransfer: transfer });
+    await canvas.dispatchEvent('drop', {
+      dataTransfer: transfer,
+      clientX: rect.x + rect.width / 2,
+      clientY: rect.y + rect.height / 2,
+    });
+    await transfer.dispose();
     await expect(btn('应用修改')).toBeVisible();
     await btn('取消预览').click();
-    await drawer.getByRole('button', { name: '放置', exact: true }).click();
+    for (const axis of 'XYZ') await expect(page.getByLabel('放置目标' + axis)).toHaveValue('1');
+    const panel = page.getByLabel('素材导入与放置');
+    await expect(panel).toContainText('1 / 16');
+    await expect(panel.getByLabel('仅填空位')).toBeChecked();
+    await btn('预览放置').click();
     await btn('应用修改').click();
     await expect(page.getByText('未保存 · r1')).toBeVisible();
     await btn('撤销').click();
@@ -1051,8 +1081,10 @@ test('local asset library persists across desktop restarts in one profile and pl
     // Remove library record; saved project still opens and undoes independently.
     await drawer.getByRole('button', { name: '移除', exact: true }).click();
     await expect(cards).toHaveCount(0);
+    await drawer.getByRole('button', { name: '收起' }).click();
     await btn('另存工程').click();
     const project = await page.locator('.saved-path').innerText();
+    expect(project).toMatch(/OpenWorldForge[\\/]Projects[\\/]world-\d+\.owfedit$/);
     await btn('关闭').click();
     const archive = await readFile(project);
     await btn('返回小屋').click();
@@ -1060,6 +1092,11 @@ test('local asset library persists across desktop restarts in one profile and pl
     await expect(page.getByText('工作副本 · r3')).toBeVisible();
     await btn('撤销').click();
     await expect(page.getByText('未保存 · r4')).toBeVisible();
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await btn('返回小屋').click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
     if ((await readFile(project)).equals(archive)) await unlink(project);
   });
 });

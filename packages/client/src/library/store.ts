@@ -34,6 +34,12 @@ function versionKey(ref: LibraryVersionRef): string {
   return `${ref.assetId}@${ref.version}`;
 }
 
+// Compare the head inside the write transaction, after asynchronous parsing and hashing.
+function checkHead(current: LibraryAssetEntry | undefined, expected: number) {
+  if ((current?.latestVersion ?? 0) !== expected)
+    throw new Error('素材已变化或已移除，请刷新后重试');
+}
+
 function generateAssetId(): string {
   const random =
     typeof globalThis.crypto?.randomUUID === 'function'
@@ -164,6 +170,7 @@ export class MemoryLibraryBackend implements LibraryBackend {
     blob: Uint8Array,
   ): Promise<void> {
     const key = versionKey(version);
+    checkHead(this.entries.get(entry.assetId), version.version - 1);
     this.blobs.set(key, cloneBytes(blob));
     this.versions.set(key, {
       ...version,
@@ -178,6 +185,7 @@ export class MemoryLibraryBackend implements LibraryBackend {
   }
 
   async putEntry(entry: LibraryAssetEntry): Promise<void> {
+    checkHead(this.entries.get(entry.assetId), entry.latestVersion);
     this.entries.set(entry.assetId, {
       ...entry,
       tags: [...entry.tags],
@@ -191,6 +199,7 @@ export class MemoryLibraryBackend implements LibraryBackend {
   }
 
   async deleteAsset(assetId: string, versions: readonly number[]): Promise<void> {
+    checkHead(this.entries.get(assetId), versions.at(-1) ?? 0);
     this.entries.delete(assetId);
     for (const v of versions) {
       const key = versionKey({ assetId, version: v });
@@ -344,15 +353,23 @@ export class IndexedDbLibraryBackend implements LibraryBackend {
     blob: Uint8Array,
   ): Promise<void> {
     const key = versionKey(version);
-    await this.runTx([STORE_ASSETS, STORE_VERSIONS, STORE_BLOBS], 'readwrite', (tx) => {
-      tx.objectStore(STORE_BLOBS).put(cloneBytes(blob), key);
-      tx.objectStore(STORE_VERSIONS).put(version, key);
+    await this.runTx([STORE_ASSETS, STORE_VERSIONS, STORE_BLOBS], 'readwrite', async (tx) => {
+      checkHead(
+        await this.reqToPromise(tx.objectStore(STORE_ASSETS).get(entry.assetId)),
+        version.version - 1,
+      );
+      tx.objectStore(STORE_BLOBS).add(cloneBytes(blob), key);
+      tx.objectStore(STORE_VERSIONS).add(version, key);
       tx.objectStore(STORE_ASSETS).put(entry);
     });
   }
 
   async putEntry(entry: LibraryAssetEntry): Promise<void> {
-    await this.runTx([STORE_ASSETS], 'readwrite', (tx) => {
+    await this.runTx([STORE_ASSETS], 'readwrite', async (tx) => {
+      checkHead(
+        await this.reqToPromise(tx.objectStore(STORE_ASSETS).get(entry.assetId)),
+        entry.latestVersion,
+      );
       tx.objectStore(STORE_ASSETS).put(entry);
     });
   }
@@ -370,7 +387,11 @@ export class IndexedDbLibraryBackend implements LibraryBackend {
     await this.runTx(
       [STORE_ASSETS, STORE_VERSIONS, STORE_BLOBS, STORE_THUMBNAILS],
       'readwrite',
-      (tx) => {
+      async (tx) => {
+        checkHead(
+          await this.reqToPromise(tx.objectStore(STORE_ASSETS).get(assetId)),
+          versions.at(-1) ?? 0,
+        );
         tx.objectStore(STORE_ASSETS).delete(assetId);
         for (const v of versions) {
           const key = versionKey({ assetId, version: v });

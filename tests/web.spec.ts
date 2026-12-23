@@ -522,6 +522,8 @@ test('local asset library persists across reload, isolates bad files, and handle
   await page.reload();
   await page.getByRole('button', { name: '素材库', exact: true }).click();
   await drawer.getByRole('tab', { name: '我的收藏' }).click();
+  await expect(cards).toHaveCount(1);
   await expect(cards).toContainText('钟表店');
   await expect(cards).toContainText('v2');
+  await expect(drawer.getByRole('group', { name: '标签筛选' })).toContainText('商业');
 });
