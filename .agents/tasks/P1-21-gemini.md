@@ -2,6 +2,14 @@
 
 从最新 origin/main 读 [当前轮次](../ACTIVE.md)、[协作约定](../WORKFLOW.md)、[交付约定](../contracts/P1-21-28.md) 和[本轮样本](../contracts/P1-21.md)。分支 `feature/p1-21-multi-selection`，报告 `.agents/reports/gemini/P1-21.md`。基线用检查器返回的主线 SHA，已有分支从最新提交续做。
 
+## 第 2 版 · 换轴后孔洞丢失
+
+从原分支继续，确认包含 `8babc49`，先看 [Windows 补测及验收边界](../../docs/qa/P1-18-28-WINDOWS-REVIEW.md)。保留前版测试和交付记录，报告头只写一次 `Revision: 2` 和当前状态。先复现，再补测试与修复。沿用原文件范围，不接管 Rust、调度和其他人的入口。
+
+在 XY、XZ、YZ 各建一个 3×3 平面，扣掉中心格。都剩 8 格，但仅 XY 返回 hasHoles=true，另两个平面仍允许单框镜像。
+
+在实际选中集合上判定工具适用性，三个平面与反向角点结果一致。补边缘缺格、L 形、跨负页及稀疏远距样本。未填满外包盒时不得把单框变换标为可用，不遍历无界空隙。
+
 **目标**　框完石门门头后再补两格，支持不连续选区和扣除孔洞。 对照 [PRD 007](../../docs/prd/007-projects-and-building.md) F01–F02。
 
 **负责范围**　`packages/client/src/multi-selection/`、`apps/desktop/src/multi-selection/`、`tools/multi-selection/` 及目录内测试。提供独立导出入口、显式 props 和回调、演示样本及调用文档。复用 packages/ui，世界写入只交给会话。 可写本角色报告和 `docs/qa/P1-21-GEMINI.md`。Codex 拥有 Rust、共享入口与正式 IPC。

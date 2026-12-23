@@ -2,6 +2,14 @@
 
 从最新 origin/main 读 [当前轮次](../ACTIVE.md)、[协作约定](../WORKFLOW.md)、[交付约定](../contracts/P1-21-28.md) 和[本轮样本](../contracts/P1-27.md)。分支 `feature/p1-27-placement-review`，报告 `.agents/reports/gemini/P1-27.md`。基线用检查器返回的主线 SHA，已有分支从最新提交续做。
 
+## 第 2 版 · 预算耗尽被当作无解
+
+从原分支继续，确认包含 `6b20194`，先看 [Windows 补测及验收边界](../../docs/qa/P1-18-28-WINDOWS-REVIEW.md)。保留前版测试和交付记录，报告头只写一次 `Revision: 2` 和当前状态。先复现，再补测试与修复。沿用原文件范围，不接管 Rust、调度和其他人的入口。
+
+单入口仓库放在 [0,65,0]，道路锚点 [10,0]，无阻挡、水域或手工门廊，地基下限 61，两个修订均为 1。预算 19 报超限，20 报入口全堵，500 能找到方案。
+
+区分搜索超限、已证明无路、缺少数据和过期。预算按整次请求累计或明确每次搜索与全局上限，返回已检查数量，不能将每个入口都重新赋满预算。覆盖 19、20、500 及真实全阻断，保留原母版和零写入。
+
 **目标**　拖入仓库后比较落点、朝向、挖填和接路，拒绝不可行方案并允许一次撤销。 对照 [PRD 009](../../docs/prd/009-world-planning.md) D03–D04。
 
 **负责范围**　`packages/client/src/placement-review/`、`apps/desktop/src/placement-review/`、`tools/placement-review/` 及目录内测试。提供独立导出入口、显式 props 和回调、演示样本及调用文档。复用 packages/ui，世界写入只交给会话。 可写本角色报告和 `docs/qa/P1-27-GEMINI.md`。Codex 拥有 Rust、共享入口与正式 IPC。

@@ -2,6 +2,14 @@
 
 从最新 origin/main 读 [当前轮次](../ACTIVE.md)、[协作约定](../WORKFLOW.md)、[交付约定](../contracts/P1-21-28.md) 和[本轮样本](../contracts/P1-22.md)。分支 `feature/p1-22-block-catalog`，报告 `.agents/reports/gemini/P1-22.md`。基线用检查器返回的主线 SHA，已有分支从最新提交续做。
 
+## 第 2 版 · 选材资格没有核对版本
+
+从原分支继续，确认包含 `3a5bd10`，先看 [Windows 补测及验收边界](../../docs/qa/P1-18-28-WINDOWS-REVIEW.md)。保留前版测试和交付记录，报告头只写一次 `Revision: 2` 和当前状态。先复现，再补测试与修复。沿用原文件范围，不接管 Rust、调度和其他人的入口。
+
+validateMaterialSelection 对 Java 的 minecraft:stone、空属性、version=unknown 和目标 mcstructure 仍返回可导出，与已支持的 1.20.1 / schem 完全相同。
+
+区分取样、同版放置与目标格式导出。检查版本和目标平台，无法证明支持时返回具体受限原因。跨版仅在有可靠映射和显式授权能力时提示可用，最终校验归 Rust。补未知版本、同名异平台和状态类型变化测试。
+
 **目标**　替换固定材质列表，在同一面板完成搜索、取样、调状态和九槽收藏。 对照 [PRD 007](../../docs/prd/007-projects-and-building.md) F03。
 
 **负责范围**　`packages/client/src/block-catalog/`、`apps/desktop/src/block-catalog/`、`tools/block-catalog/` 及目录内测试。提供独立导出入口、显式 props 和回调、演示样本及调用文档。复用 packages/ui，世界写入只交给会话。 可写本角色报告和 `docs/qa/P1-22-GEMINI.md`。Codex 拥有 Rust、共享入口与正式 IPC。

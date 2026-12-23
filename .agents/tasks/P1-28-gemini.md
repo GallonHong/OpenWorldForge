@@ -2,6 +2,14 @@
 
 从最新 origin/main 读 [当前轮次](../ACTIVE.md)、[协作约定](../WORKFLOW.md)、[交付约定](../contracts/P1-21-28.md) 和[本轮样本](../contracts/P1-28.md)。分支 `feature/p1-28-district-graph`，报告 `.agents/reports/gemini/P1-28.md`。基线用检查器返回的主线 SHA，已有分支从最新提交续做。
 
+## 第 2 版 · 非标准道路过渡重复实现
+
+从原分支继续，确认包含 `bb500c1`，先看 [Windows 补测及验收边界](../../docs/qa/P1-18-28-WINDOWS-REVIEW.md)。保留前版测试和交付记录，报告头只写一次 `Revision: 2` 和当前状态。先复现，再补测试与修复。沿用原文件范围，不接管 Rust、调度和其他人的入口。
+
+fitBridgeTransitionWidths(11,7,8) 从桥头向外返回 7,7,9,9,9,11,11,11。P1-18 的 Rust 与已修复界面均为 7,9,9,9,9,11,11,11。标准 9→7 样本则有专门硬编码。
+
+让街区消费已批准的引道切片，独立开发时从固定契约注入，保留独立预期并去掉生产样本特判。补 9→7、11→7、奇偶冲突、短引道与延长引道。不得复制未合入分支的实现。更新后再验整区、乱序和局部重算等价。
+
 **目标**　河湾镇生成一条可编辑街道，改一段道路时只更新有关建筑、桥头和植被。 对照 [PRD 009](../../docs/prd/009-world-planning.md) D05–D08、G01–G04、S07。
 
 **负责范围**　`packages/client/src/district-graph/`、`apps/desktop/src/district-graph/`、`tools/district-graph/` 及目录内测试。提供独立导出入口、显式 props 和回调、演示样本及调用文档。复用 packages/ui，世界写入只交给会话。 可写本角色报告和 `docs/qa/P1-28-GEMINI.md`。Codex 拥有 Rust、共享入口与正式 IPC。
