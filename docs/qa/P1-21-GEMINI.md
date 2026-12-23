@@ -24,3 +24,12 @@
 ## 3. 尚未验证项
 
 - 仍使用固定石门体素样本；Rust 按页集合运算核心、主入口 `apps/desktop/src/main.tsx` 接线、Windows WebView2 E2E 与真实视口轮廓渲染交由 Codex。
+
+## 4. 第 2 版返工 · 三平面轴对称孔洞与非满外包盒工具禁用
+
+- 复现前现象（`8babc49`）：XY/XZ/YZ 三个 3×3 平面扣去中心格（8 格），仅 XY 返回 `hasHoles=true`，XZ 与 YZ 返回 `hasHoles=false` 且误允许单框 `mirror`/`array`。
+- 修复内容：
+  - `SelectionSnapshot` 新增 `isFullBox`（O(1) `BigInt` 体积判断）。
+  - 重写 `checkConnectedAndHoles`：先按 6-邻域拆分连通分量，再在每个有界分量内（`volume <= 262,144`）沿所有非退化活动轴执行对称夹层缺口检测与 padded 外部空隙 BFS，XY/XZ/YZ 行为完全一致；稀疏远距选区绝不遍历无界空隙。
+  - `listToolsForSelection` 在 `!isFullBox || isDiscontinuous || hasHoles || totalCells === 0` 时一律禁用 `array`/`mirror`。
+- 新增回归：XY/XZ/YZ 三平面（含反向角点）、缺角、L 形、跨负页环与 `[0,64,0]`/`[1000000,64,1000000]` 稀疏远距样本。

@@ -112,4 +112,77 @@ describe('multi-selection (P1-21)', () => {
     expect(blocked.ok).toBe(false);
     if (!blocked.ok) expect(blocked.code).toBe('flight_active');
   });
+
+  it('detects holes identically on XY, XZ, YZ planes (including reversed corners), gates non-full shapes, and handles sparse distant pairs without scanning voids', () => {
+    const planes = [
+      { name: 'XY', a: [2, 2, 0] as const, b: [0, 0, 0] as const, hole: [1, 1, 0] as const },
+      { name: 'XZ', a: [2, 0, 2] as const, b: [0, 0, 0] as const, hole: [1, 0, 1] as const },
+      { name: 'YZ', a: [0, 2, 2] as const, b: [0, 0, 0] as const, hole: [0, 1, 1] as const },
+    ];
+    for (const p of planes) {
+      const s = new MultiSelectionSession(new Map());
+      const box = s.applyBox('replace', p.a, p.b, false);
+      expect(box.ok).toBe(true);
+      const snap = s.applyCell('subtract', p.hole);
+      expect(snap.ok).toBe(true);
+      if (!snap.ok) continue;
+      expect(snap.snapshot.totalCells).toBe(8);
+      expect(snap.snapshot.hasHoles, `${p.name} should detect center hole`).toBe(true);
+      expect(snap.snapshot.isFullBox).toBe(false);
+      const tools = listToolsForSelection(snap.snapshot);
+      expect(tools.find((t) => t.id === 'mirror')?.status).toBe('disabled_holes');
+      expect(tools.find((t) => t.id === 'array')?.status).toBe('disabled_holes');
+    }
+
+    // Missing corner (not enclosed, not full box) -> single-box tools still disabled.
+    const corner = new MultiSelectionSession(new Map());
+    corner.applyBox('replace', [0, 0, 0], [2, 0, 2], false);
+    const cornerSnap = corner.applyCell('subtract', [2, 0, 2]);
+    expect(cornerSnap.ok).toBe(true);
+    if (cornerSnap.ok) {
+      expect(cornerSnap.snapshot.hasHoles).toBe(false);
+      expect(cornerSnap.snapshot.isFullBox).toBe(false);
+      const tools = listToolsForSelection(cornerSnap.snapshot);
+      expect(tools.find((t) => t.id === 'mirror')?.status).toBe('disabled_multi');
+      expect(tools.find((t) => t.id === 'array')?.status).toBe('disabled_multi');
+    }
+
+    // L-shape across negative pages -> not full box, single-box tools disabled.
+    const lShape = new MultiSelectionSession(new Map());
+    lShape.applyBox('replace', [-2, 64, -2], [1, 64, -2], false);
+    const lSnap = lShape.applyBox('add', [-2, 64, -1], [-2, 64, 1], false);
+    expect(lSnap.ok).toBe(true);
+    if (lSnap.ok) {
+      expect(lSnap.snapshot.isFullBox).toBe(false);
+      expect(listToolsForSelection(lSnap.snapshot).find((t) => t.id === 'mirror')?.status).toBe(
+        'disabled_multi',
+      );
+    }
+
+    // Cross-negative-page hollow ring in XZ.
+    const negRing = new MultiSelectionSession(new Map());
+    negRing.applyBox('replace', [-1, 64, -1], [1, 64, 1], false);
+    const negSnap = negRing.applyCell('subtract', [0, 64, 0]);
+    expect(negSnap.ok).toBe(true);
+    if (negSnap.ok) {
+      expect(negSnap.snapshot.pageCount).toBe(4);
+      expect(negSnap.snapshot.hasHoles).toBe(true);
+      expect(listToolsForSelection(negSnap.snapshot).find((t) => t.id === 'mirror')?.status).toBe(
+        'disabled_holes',
+      );
+    }
+
+    // Sparse distant points must return immediately without scanning unbounded empty gap.
+    const sparse = new MultiSelectionSession(new Map());
+    sparse.applyCell('replace', [0, 64, 0]);
+    const sparseRes = sparse.applyCell('add', [1_000_000, 64, 1_000_000]);
+    expect(sparseRes.ok).toBe(true);
+    if (sparseRes.ok) {
+      expect(sparseRes.snapshot.isDiscontinuous).toBe(true);
+      expect(sparseRes.snapshot.isFullBox).toBe(false);
+      expect(listToolsForSelection(sparseRes.snapshot).find((t) => t.id === 'mirror')?.status).toBe(
+        'disabled_multi',
+      );
+    }
+  });
 });

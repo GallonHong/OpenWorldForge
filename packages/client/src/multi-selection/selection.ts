@@ -56,12 +56,20 @@ function resolveModeFromModifiers(
 }
 
 export function listToolsForSelection(
-  snapshot: Pick<SelectionSnapshot, 'isDiscontinuous' | 'hasHoles' | 'totalCells'>,
+  snapshot: Pick<SelectionSnapshot, 'isDiscontinuous' | 'hasHoles' | 'totalCells'> & {
+    readonly isFullBox?: boolean;
+  },
 ): MultiSelectionToolInfo[] {
-  const singleOnlyDisabled = snapshot.isDiscontinuous || snapshot.hasHoles;
+  const isFullBox = snapshot.isFullBox ?? (!snapshot.isDiscontinuous && !snapshot.hasHoles);
+  const singleOnlyDisabled =
+    snapshot.totalCells === 0 || !isFullBox || snapshot.isDiscontinuous || snapshot.hasHoles;
   const reason = snapshot.hasHoles
     ? '当前选区包含孔洞，单框几何操作已禁用'
-    : '当前选区不连续，请切换为单个包围盒后再使用';
+    : snapshot.isDiscontinuous
+      ? '当前选区不连续，请切换为单个包围盒后再使用'
+      : snapshot.totalCells === 0
+        ? '选区为空'
+        : '当前选区未填满外包盒（存在边缘缺格或 L 形凹口），单框几何操作已禁用';
   return [
     {
       id: 'fill',
@@ -173,68 +181,157 @@ function isNonAirState(state?: string): boolean {
   );
 }
 
+const MAX_HOLE_SCAN_VOLUME = BigInt(MAX_MULTI_SELECTION_CELLS * 4);
+
+function computeBounds(cellKeys: Iterable<string>): Box3 | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  let any = false;
+  for (const key of cellKeys) {
+    any = true;
+    const p = parseCoordKey(key);
+    minX = Math.min(minX, p[0]);
+    minY = Math.min(minY, p[1]);
+    minZ = Math.min(minZ, p[2]);
+    maxX = Math.max(maxX, p[0]);
+    maxY = Math.max(maxY, p[1]);
+    maxZ = Math.max(maxZ, p[2]);
+  }
+  return any ? { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] } : null;
+}
+
+/**
+ * Axis-symmetric hole detection over any bounded 1D/2D/3D component without iterating unbounded gaps.
+ * Detects both enclosed cavities (via padded exterior flood-fill along active axes) and axis-bracketed
+ * interior notches (missing cell flanked by selected cells on both sides of any active axis).
+ */
+function hasHoleInBoundedComponent(cells: ReadonlySet<string>, bounds: Box3): boolean {
+  const vol = boxVolume(bounds);
+  if (vol === BigInt(cells.size) || vol > MAX_HOLE_SCAN_VOLUME) {
+    return false;
+  }
+  const activeAxes: (0 | 1 | 2)[] = [];
+  for (const axis of [0, 1, 2] as const) {
+    if (bounds.max[axis] > bounds.min[axis]) activeAxes.push(axis);
+  }
+  if (activeAxes.length === 0) return false;
+
+  // Axis-symmetric bracketed notch check: works identically across XY, XZ, YZ planes and 3D volumes.
+  for (let x = bounds.min[0]; x <= bounds.max[0]; x++) {
+    for (let y = bounds.min[1]; y <= bounds.max[1]; y++) {
+      for (let z = bounds.min[2]; z <= bounds.max[2]; z++) {
+        const k = coordKey([x, y, z]);
+        if (cells.has(k)) continue;
+        for (const axis of activeAxes) {
+          const prev: [number, number, number] = [x, y, z];
+          const next: [number, number, number] = [x, y, z];
+          prev[axis] -= 1;
+          next[axis] += 1;
+          if (cells.has(coordKey(prev)) && cells.has(coordKey(next))) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+
+  // Enclosed cavity check via exterior flood-fill on active axes (with 1-cell padding).
+  const padMin: [number, number, number] = [...bounds.min];
+  const padMax: [number, number, number] = [...bounds.max];
+  for (const axis of activeAxes) {
+    padMin[axis] -= 1;
+    padMax[axis] += 1;
+  }
+  const startKey = coordKey(padMin);
+  const visitedExt = new Set<string>([startKey]);
+  const queue: Point3[] = [padMin];
+  while (queue.length > 0) {
+    const cur = queue.pop()!;
+    for (const axis of activeAxes) {
+      for (const delta of [-1, 1] as const) {
+        const nxt: [number, number, number] = [cur[0], cur[1], cur[2]];
+        nxt[axis] += delta;
+        if (nxt[axis] < padMin[axis] || nxt[axis] > padMax[axis]) continue;
+        const nk = coordKey(nxt);
+        if (visitedExt.has(nk) || cells.has(nk)) continue;
+        visitedExt.add(nk);
+        queue.push(nxt);
+      }
+    }
+  }
+
+  for (let x = bounds.min[0]; x <= bounds.max[0]; x++) {
+    for (let y = bounds.min[1]; y <= bounds.max[1]; y++) {
+      for (let z = bounds.min[2]; z <= bounds.max[2]; z++) {
+        const k = coordKey([x, y, z]);
+        if (!cells.has(k) && !visitedExt.has(k)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function checkConnectedAndHoles(
   cells: Set<string>,
   bounds: Box3 | null,
-): { isDiscontinuous: boolean; hasHoles: boolean } {
-  if (!bounds || cells.size <= 1) {
-    return { isDiscontinuous: false, hasHoles: false };
+): { isDiscontinuous: boolean; hasHoles: boolean; isFullBox: boolean } {
+  if (!bounds || cells.size === 0) {
+    return { isDiscontinuous: false, hasHoles: false, isFullBox: false };
+  }
+  if (cells.size === 1) {
+    return { isDiscontinuous: false, hasHoles: false, isFullBox: true };
   }
   const volume = boxVolume(bounds);
-  const fullBox = volume === BigInt(cells.size);
+  const isFullBox = volume === BigInt(cells.size);
 
-  // BFS connectivity check (6-neighborhood).
-  const first = cells.values().next().value!;
-  const visited = new Set<string>([first]);
-  const queue: string[] = [first];
-  while (queue.length > 0) {
-    const cur = parseCoordKey(queue.pop()!);
-    for (const [dx, dy, dz] of [
-      [1, 0, 0],
-      [-1, 0, 0],
-      [0, 1, 0],
-      [0, -1, 0],
-      [0, 0, 1],
-      [0, 0, -1],
-    ] as const) {
-      const nk = coordKey([cur[0] + dx, cur[1] + dy, cur[2] + dz]);
-      if (cells.has(nk) && !visited.has(nk)) {
-        visited.add(nk);
-        queue.push(nk);
+  // Split into 6-connected components; never iterate unbounded gaps between distant components.
+  const visited = new Set<string>();
+  const components: Set<string>[] = [];
+  for (const seed of cells) {
+    if (visited.has(seed)) continue;
+    const comp = new Set<string>([seed]);
+    visited.add(seed);
+    const queue: string[] = [seed];
+    while (queue.length > 0) {
+      const cur = parseCoordKey(queue.pop()!);
+      for (const [dx, dy, dz] of [
+        [1, 0, 0],
+        [-1, 0, 0],
+        [0, 1, 0],
+        [0, -1, 0],
+        [0, 0, 1],
+        [0, 0, -1],
+      ] as const) {
+        const nk = coordKey([cur[0] + dx, cur[1] + dy, cur[2] + dz]);
+        if (cells.has(nk) && !visited.has(nk)) {
+          visited.add(nk);
+          comp.add(nk);
+          queue.push(nk);
+        }
       }
     }
+    components.push(comp);
   }
-  const isDiscontinuous = visited.size !== cells.size;
+  const isDiscontinuous = components.length > 1;
 
-  // Interior hole check: missing voxel strictly inside the bounding box.
   let hasHoles = false;
-  if (!fullBox) {
-    for (let x = bounds.min[0] + 1; x <= bounds.max[0] - 1 && !hasHoles; x++) {
-      for (let y = bounds.min[1] + 1; y <= bounds.max[1] - 1 && !hasHoles; y++) {
-        for (let z = bounds.min[2] + 1; z <= bounds.max[2] - 1 && !hasHoles; z++) {
-          if (!cells.has(coordKey([x, y, z]))) {
-            hasHoles = true;
-          }
-        }
-      }
-    }
-    // Also detect planar holes (e.g., Z=0 wall with missing interior center gold block).
-    if (!hasHoles && bounds.min[2] === bounds.max[2]) {
-      for (let x = bounds.min[0] + 1; x <= bounds.max[0] - 1 && !hasHoles; x++) {
-        for (let y = bounds.min[1]; y <= bounds.max[1] && !hasHoles; y++) {
-          if (
-            !cells.has(coordKey([x, y, bounds.min[2]])) &&
-            cells.has(coordKey([x - 1, y, bounds.min[2]])) &&
-            cells.has(coordKey([x + 1, y, bounds.min[2]]))
-          ) {
-            hasHoles = true;
-          }
-        }
+  if (!isFullBox) {
+    for (const comp of components) {
+      const compBounds = computeBounds(comp);
+      if (compBounds && hasHoleInBoundedComponent(comp, compBounds)) {
+        hasHoles = true;
+        break;
       }
     }
   }
 
-  return { isDiscontinuous, hasHoles };
+  return { isDiscontinuous, hasHoles, isFullBox };
 }
 
 interface HistoryEntry {
@@ -474,7 +571,7 @@ export class MultiSelectionSession {
 
   snapshot(): SelectionSnapshot {
     const { pageMasks, nonAirCells, bounds } = buildPageMasks(this.cells, this.voxels);
-    const { isDiscontinuous, hasHoles } = checkConnectedAndHoles(this.cells, bounds);
+    const { isDiscontinuous, hasHoles, isFullBox } = checkConnectedAndHoles(this.cells, bounds);
     let pendingPreviewCells = 0;
     if (this.drag) {
       const box = normalizeBox(this.drag.start, this.drag.end);
@@ -489,6 +586,7 @@ export class MultiSelectionSession {
       activeBoxId: this.activeBoxId,
       isDiscontinuous,
       hasHoles,
+      isFullBox,
       bounds,
       opCount: this.ops.length,
       historyDepth: this.cursor,

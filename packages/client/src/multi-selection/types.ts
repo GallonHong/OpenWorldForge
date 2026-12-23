@@ -37,6 +37,7 @@ export interface SelectionSnapshot {
   readonly activeBoxId: number | null;
   readonly isDiscontinuous: boolean;
   readonly hasHoles: boolean;
+  readonly isFullBox: boolean;
   readonly bounds: Box3 | null;
   readonly opCount: number;
   readonly historyDepth: number;
