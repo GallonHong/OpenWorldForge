@@ -19,6 +19,17 @@ export type CameraPose = {
 };
 export type Mode = 'select' | 'pan' | 'zoom';
 export type Display = 'lit' | 'unlit' | 'wire';
+export type TerrainBrushConfig = {
+  tool: 'raise' | 'lower' | 'flatten' | 'smooth';
+  radius: number;
+  strength: number;
+  falloff: 'linear' | 'smooth';
+};
+export type TerrainStrokeEvent = {
+  start: [number, number];
+  end: [number, number];
+  hitY: number;
+};
 
 type Options = {
   onSelection: (selection: Selection | null) => void;
@@ -27,6 +38,7 @@ type Options = {
   onRotate: (directions: { x: number; y: number; z: number }[]) => void;
   onFlight: (active: boolean) => void;
   onSpeed: (index: number) => void;
+  onTerrainStroke?: (stroke: TerrainStrokeEvent) => void;
 };
 
 export function createViewport(canvas: HTMLCanvasElement, options: Options) {
@@ -101,6 +113,157 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   let range: Selection | null = null;
   let start: XYZ | undefined;
   let dragging: number | undefined;
+  // Terrain brush gizmo (outer radius ring, inner falloff ring, drag line).
+  let terrainBrush: TerrainBrushConfig | null = null;
+  let brushDragging: number | undefined;
+  let brushStartWorld: [number, number] | null = null;
+  let brushStartScene: T.Vector3 | null = null;
+  let brushStartY = 64;
+  let activeMode: Mode = 'select';
+  const terrainGizmo = new T.Group();
+  const ringSegments = 48;
+  const makeRing = (color: number) => {
+    const pts: T.Vector3[] = [];
+    for (let i = 0; i < ringSegments; i++) {
+      const a = (i / ringSegments) * Math.PI * 2;
+      pts.push(new T.Vector3(Math.cos(a), 0, Math.sin(a)));
+    }
+    const geo = new T.BufferGeometry().setFromPoints(pts);
+    const mat = new T.LineBasicMaterial({
+      color,
+      depthTest: false,
+      transparent: true,
+      opacity: 0.92,
+    });
+    const loop = new T.LineLoop(geo, mat);
+    loop.renderOrder = 6;
+    return loop;
+  };
+  const outerRing = makeRing(0x4ade80);
+  const innerRing = makeRing(0xffffff);
+  const dragLineGeo = new T.BufferGeometry().setFromPoints([
+    new T.Vector3(0, 0, 0),
+    new T.Vector3(0, 0, 0),
+  ]);
+  const dragLineMat = new T.LineBasicMaterial({
+    color: 0xfacc15,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.95,
+  });
+  const dragLine = new T.Line(dragLineGeo, dragLineMat);
+  dragLine.renderOrder = 7;
+  dragLine.visible = false;
+  terrainGizmo.add(outerRing, innerRing);
+  terrainGizmo.visible = false;
+  scene.add(terrainGizmo, dragLine);
+  const brushColors: Record<TerrainBrushConfig['tool'], number> = {
+    raise: 0x4ade80,
+    lower: 0xf87171,
+    flatten: 0x38bdf8,
+    smooth: 0xc084fc,
+  };
+  const fallbackPlane = new T.Plane(new T.Vector3(0, 1, 0), 0);
+  const planeHit = new T.Vector3();
+  function pickTerrainPoint(
+    e: PointerEvent,
+  ): { world: [number, number]; hitY: number; scene: T.Vector3 } | null {
+    if (!voxels) return null;
+    cast(e);
+    const hit = voxels.pick(raycaster);
+    if (hit) {
+      const box = voxels.cellBox(hit);
+      const center = box.getCenter(new T.Vector3());
+      center.y = box.max.y + 0.08;
+      return { world: [hit.at[0], hit.at[2]], hitY: hit.at[1], scene: center };
+    }
+    const midY = voxels.box.getCenter(new T.Vector3()).y;
+    fallbackPlane.set(new T.Vector3(0, 1, 0), -midY);
+    if (!raycaster.ray.intersectPlane(fallbackPlane, planeHit)) return null;
+    const anchor = voxels.anchor;
+    const wx = Math.round(planeHit.x + anchor.x);
+    const wz = Math.round(planeHit.z + anchor.z);
+    const wy = Math.round(planeHit.y + anchor.y);
+    return {
+      world: [wx, wz],
+      hitY: wy,
+      scene: new T.Vector3(planeHit.x, midY + 0.08, planeHit.z),
+    };
+  }
+  function updateBrushGizmo(pos: T.Vector3) {
+    if (!terrainBrush) return;
+    terrainGizmo.visible = true;
+    terrainGizmo.position.copy(pos);
+    outerRing.scale.setScalar(Math.max(0.5, terrainBrush.radius));
+    innerRing.scale.setScalar(
+      Math.max(0.25, terrainBrush.radius * Math.max(0.25, 1 - terrainBrush.strength * 0.55)),
+    );
+    (outerRing.material as T.LineBasicMaterial).color.setHex(brushColors[terrainBrush.tool]);
+  }
+  function terrainHover(e: PointerEvent) {
+    if (!terrainBrush || !voxels || previewing) {
+      terrainGizmo.visible = false;
+      return;
+    }
+    const pt = pickTerrainPoint(e);
+    if (!pt) {
+      terrainGizmo.visible = false;
+      return;
+    }
+    updateBrushGizmo(pt.scene);
+    if (brushDragging === e.pointerId && brushStartScene) {
+      const posAttr = dragLineGeo.getAttribute('position') as T.BufferAttribute;
+      posAttr.setXYZ(0, brushStartScene.x, brushStartScene.y, brushStartScene.z);
+      posAttr.setXYZ(1, pt.scene.x, pt.scene.y, pt.scene.z);
+      posAttr.needsUpdate = true;
+      dragLine.visible = true;
+    }
+    render();
+  }
+  function terrainDown(e: PointerEvent) {
+    if (!terrainBrush || !voxels || previewing || e.button !== 0 || !e.isPrimary) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    down = null;
+    const pt = pickTerrainPoint(e);
+    if (!pt) return;
+    brushDragging = e.pointerId;
+    brushStartWorld = pt.world;
+    brushStartScene = pt.scene.clone();
+    brushStartY = pt.hitY;
+    canvas.setPointerCapture(e.pointerId);
+    updateBrushGizmo(pt.scene);
+    const posAttr = dragLineGeo.getAttribute('position') as T.BufferAttribute;
+    posAttr.setXYZ(0, pt.scene.x, pt.scene.y, pt.scene.z);
+    posAttr.setXYZ(1, pt.scene.x, pt.scene.y, pt.scene.z);
+    posAttr.needsUpdate = true;
+    dragLine.visible = true;
+    render();
+  }
+  function terrainUp(e: PointerEvent) {
+    if (brushDragging !== e.pointerId) return;
+    const sWorld = brushStartWorld;
+    const hitY = brushStartY;
+    brushDragging = undefined;
+    brushStartWorld = null;
+    brushStartScene = null;
+    dragLine.visible = false;
+    if (e.type === 'pointerup' && sWorld && terrainBrush && !previewing) {
+      const pt = pickTerrainPoint(e);
+      const endWorld = pt ? pt.world : sWorld;
+      options.onTerrainStroke?.({ start: sWorld, end: endWorld, hitY });
+    }
+    render();
+  }
+  function syncLeftButton() {
+    controls.mouseButtons.LEFT = terrainBrush
+      ? (null as unknown as T.MOUSE)
+      : {
+          select: T.MOUSE.ROTATE,
+          pan: T.MOUSE.PAN,
+          zoom: T.MOUSE.DOLLY,
+        }[activeMode];
+  }
   function highlight(selection: Selection | null) {
     range = selection;
     frameBox.visible = fillBox.visible = !!selection;
@@ -198,6 +361,10 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     start = undefined;
     options.onSelection(range);
   }
+  canvas.addEventListener('pointerdown', terrainDown, true);
+  canvas.addEventListener('pointermove', terrainHover);
+  canvas.addEventListener('pointerup', terrainUp, true);
+  canvas.addEventListener('lostpointercapture', terrainUp);
   canvas.addEventListener('pointerdown', corner, true);
   canvas.addEventListener('pointermove', extend);
   canvas.addEventListener('pointerup', finish, true);
@@ -291,6 +458,24 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     setBoxMode(value: boolean) {
       boxing = value;
     },
+    setTerrainBrush(config: TerrainBrushConfig | null) {
+      terrainBrush = config;
+      if (!config) {
+        brushDragging = undefined;
+        brushStartWorld = null;
+        brushStartScene = null;
+        terrainGizmo.visible = false;
+        dragLine.visible = false;
+      } else {
+        (outerRing.material as T.LineBasicMaterial).color.setHex(brushColors[config.tool]);
+        outerRing.scale.setScalar(Math.max(0.5, config.radius));
+        innerRing.scale.setScalar(
+          Math.max(0.25, config.radius * Math.max(0.25, 1 - config.strength * 0.55)),
+        );
+      }
+      syncLeftButton();
+      render();
+    },
     setSelection: highlight,
     loadWorld(world: VoxelPreview | null, preserve = false) {
       const next = world
@@ -366,11 +551,8 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
     setMode(mode: Mode) {
-      controls.mouseButtons.LEFT = {
-        select: T.MOUSE.ROTATE,
-        pan: T.MOUSE.PAN,
-        zoom: T.MOUSE.DOLLY,
-      }[mode];
+      activeMode = mode;
+      syncLeftButton();
     },
     showParts(hidden: ReadonlySet<PartId>, selected: SceneId) {
       if (voxels) return;
@@ -432,11 +614,21 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       voxels?.dispose();
       flight.dispose();
       canvas.removeEventListener('pointerdown', startPick);
+      canvas.removeEventListener('pointerdown', terrainDown, true);
+      canvas.removeEventListener('pointermove', terrainHover);
+      canvas.removeEventListener('pointerup', terrainUp, true);
+      canvas.removeEventListener('lostpointercapture', terrainUp);
       canvas.removeEventListener('pointerdown', corner, true);
       canvas.removeEventListener('pointermove', extend);
       canvas.removeEventListener('pointerup', finish, true);
       canvas.removeEventListener('lostpointercapture', finish);
       lockedBox.dispose();
+      outerRing.geometry.dispose();
+      outerRing.material.dispose();
+      innerRing.geometry.dispose();
+      innerRing.material.dispose();
+      dragLineGeo.dispose();
+      dragLineMat.dispose();
       frameBox.dispose();
       fillBox.geometry.dispose();
       fillBox.material.dispose();

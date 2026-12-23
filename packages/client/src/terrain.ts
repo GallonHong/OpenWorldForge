@@ -1,0 +1,528 @@
+// P1-16 Rev 2 terrain layer, ridge object, and viewport brush types + pure TS web simulation.
+// Matches crates/session/src/editing/terrain.rs serde JSON schema 1:1.
+
+export type TerrainFalloff = 'linear' | 'smooth';
+export type TerrainBrushTool = 'raise' | 'lower' | 'flatten' | 'smooth';
+
+export type TerrainBlend =
+  | { mode: 'set'; target: number }
+  | { mode: 'raiseTo'; target: number }
+  | { mode: 'lowerTo'; target: number }
+  | { mode: 'offset'; amount: number }
+  | { mode: 'smooth'; kernel_radius: number; iterations: number };
+
+export type TerrainSpace = { kind: 'world' } | { kind: 'object'; object_id: number };
+
+export interface TerrainObjectState {
+  id: number;
+  name: string;
+  start: [number, number];
+  end: [number, number];
+  radius: number;
+  strength: number;
+  falloff: TerrainFalloff;
+  blend: TerrainBlend;
+  enabled: boolean;
+  hidden: boolean;
+  locked: boolean;
+}
+
+export interface TerrainLayerState {
+  id: number;
+  name: string;
+  start: [number, number];
+  end: [number, number];
+  radius: number;
+  strength: number;
+  falloff: TerrainFalloff;
+  blend: TerrainBlend;
+  space: TerrainSpace;
+  enabled: boolean;
+  hidden: boolean;
+  locked: boolean;
+}
+
+export interface TerrainDocument {
+  schema: 1;
+  nextId: number;
+  objects: TerrainObjectState[];
+  layers: TerrainLayerState[];
+}
+
+export type TerrainTarget = { kind: 'object'; id: number } | { kind: 'layer'; id: number };
+
+export type TerrainAction =
+  | {
+      op: 'addObject';
+      name: string;
+      start: [number, number];
+      end: [number, number];
+      radius: number;
+      strength: number;
+      falloff: TerrainFalloff;
+      blend: TerrainBlend;
+    }
+  | { op: 'moveObject'; id: number; delta: [number, number] }
+  | {
+      op: 'updateObject';
+      id: number;
+      name?: string | null;
+      start?: [number, number] | null;
+      end?: [number, number] | null;
+      radius?: number | null;
+      strength?: number | null;
+      falloff?: TerrainFalloff | null;
+      blend?: TerrainBlend | null;
+      enabled?: boolean | null;
+      hidden?: boolean | null;
+    }
+  | { op: 'deleteObject'; id: number; detach_to_world: boolean }
+  | {
+      op: 'addStroke';
+      name: string;
+      start: [number, number];
+      end: [number, number];
+      radius: number;
+      strength: number;
+      falloff: TerrainFalloff;
+      blend: TerrainBlend;
+      space: TerrainSpace;
+    }
+  | {
+      op: 'updateStroke';
+      id: number;
+      name?: string | null;
+      start?: [number, number] | null;
+      end?: [number, number] | null;
+      radius?: number | null;
+      strength?: number | null;
+      falloff?: TerrainFalloff | null;
+      blend?: TerrainBlend | null;
+      space?: TerrainSpace | null;
+      enabled?: boolean | null;
+      hidden?: boolean | null;
+    }
+  | { op: 'reorderStroke'; id: number; to_index: number }
+  | { op: 'deleteStroke'; id: number }
+  | { op: 'setLock'; target: TerrainTarget; locked: boolean };
+
+export interface TerrainStrokeInput {
+  start: [number, number];
+  end: [number, number];
+  hitY: number;
+}
+
+export interface BrushActionOptions {
+  radius: number;
+  strength: number;
+  falloff: TerrainFalloff;
+  flattenTarget: number;
+  space: TerrainSpace;
+  name?: string;
+  anchor?: [number, number];
+}
+
+export function createDefaultTerrainDocument(): TerrainDocument {
+  return { schema: 1, nextId: 1, objects: [], layers: [] };
+}
+
+export function isValidTerrainDocument(value: unknown): value is TerrainDocument {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return (
+    v.schema === 1 &&
+    typeof v.nextId === 'number' &&
+    Number.isSafeInteger(v.nextId) &&
+    v.nextId >= 1 &&
+    Array.isArray(v.objects) &&
+    Array.isArray(v.layers)
+  );
+}
+
+/**
+ * Converts a viewport pointer drag into a Rust-compatible `TerrainAction` (`addStroke`).
+ * When `space` is `object`, stroke endpoints are stored relative to `anchor` (`object.start`).
+ */
+export function buildBrushTerrainAction(
+  tool: TerrainBrushTool,
+  stroke: TerrainStrokeInput,
+  opts: BrushActionOptions,
+): TerrainAction {
+  const rel = (pt: [number, number]): [number, number] =>
+    opts.space.kind === 'object' && opts.anchor
+      ? [Number((pt[0] - opts.anchor[0]).toFixed(2)), Number((pt[1] - opts.anchor[1]).toFixed(2))]
+      : [Number(pt[0].toFixed(2)), Number(pt[1].toFixed(2))];
+
+  const start = rel(stroke.start);
+  const end = rel(stroke.end);
+  const labelMap: Record<TerrainBrushTool, string> = {
+    raise: '抬高笔触',
+    lower: '降低笔触',
+    flatten: '定高笔触',
+    smooth: '平滑笔触',
+  };
+  let blend: TerrainBlend;
+  if (tool === 'raise') blend = { mode: 'offset', amount: 2 };
+  else if (tool === 'lower') blend = { mode: 'offset', amount: -2 };
+  else if (tool === 'flatten') blend = { mode: 'set', target: opts.flattenTarget };
+  else blend = { mode: 'smooth', kernel_radius: 2, iterations: 1 };
+
+  return {
+    op: 'addStroke',
+    name: opts.name?.trim() || labelMap[tool],
+    start,
+    end,
+    radius: Math.max(0.5, Math.min(32, opts.radius)),
+    strength: Math.max(0.05, Math.min(1, opts.strength)),
+    falloff: opts.falloff,
+    blend,
+    space: opts.space,
+  };
+}
+
+export interface WebTerrainSnapshot {
+  doc: TerrainDocument;
+  revision: number;
+  pending: number;
+  undo: boolean;
+  redo: boolean;
+  dirty: boolean;
+  protectedBox: [[number, number, number], [number, number, number]] | null;
+}
+
+function cloneDoc(doc: TerrainDocument): TerrainDocument {
+  return JSON.parse(JSON.stringify(doc)) as TerrainDocument;
+}
+
+function estimateTouchedCells(
+  start: [number, number],
+  end: [number, number],
+  radius: number,
+): number {
+  const dx = end[0] - start[0];
+  const dz = end[1] - start[1];
+  const len = Math.hypot(dx, dz);
+  return Math.max(1, Math.round(Math.PI * radius * radius + len * radius * 2));
+}
+
+function rectsOverlap(
+  aMin: [number, number],
+  aMax: [number, number],
+  bMin: [number, number],
+  bMax: [number, number],
+): boolean {
+  return aMin[0] <= bMax[0] && aMax[0] >= bMin[0] && aMin[1] <= bMax[1] && aMax[1] >= bMin[1];
+}
+
+function validateName(name: string): string {
+  const t = name.trim();
+  if (!t || t.length > 96) throw new Error('名称须为 1–96 个字符');
+  return t;
+}
+
+/**
+ * Pure TypeScript simulation session used ONLY in Web demo mode (when Tauri Rust IPC is unavailable).
+ * Explicitly mirrors `crates/session/src/editing/terrain.rs` semantics for interactive preview,
+ * Esc cancellation, undo/redo, lock enforcement, and protected-zone conflict rejection.
+ */
+export class WebTerrainSession {
+  private doc: TerrainDocument = createDefaultTerrainDocument();
+  private history: TerrainDocument[] = [createDefaultTerrainDocument()];
+  private cursor = 0;
+  private revision = 0;
+  private savedRevision = 0;
+  private pendingDoc: TerrainDocument | null = null;
+  private pendingCells = 0;
+  private protectedBox: [[number, number, number], [number, number, number]] | null = null;
+
+  snapshot(): WebTerrainSnapshot {
+    const active = this.pendingDoc ?? this.doc;
+    return {
+      doc: cloneDoc(active),
+      revision: this.revision,
+      pending: this.pendingDoc ? this.pendingCells : 0,
+      undo: this.cursor > 0,
+      redo: this.cursor < this.history.length - 1,
+      dirty: this.revision !== this.savedRevision,
+      protectedBox: this.protectedBox,
+    };
+  }
+
+  setProtectedBox(box: [[number, number, number], [number, number, number]] | null): void {
+    this.protectedBox = box;
+  }
+
+  private assertNotProtected(start: [number, number], end: [number, number], radius: number): void {
+    if (!this.protectedBox) return;
+    const [pMin, pMax] = this.protectedBox;
+    const aMin: [number, number] = [
+      Math.min(start[0], end[0]) - radius,
+      Math.min(start[1], end[1]) - radius,
+    ];
+    const aMax: [number, number] = [
+      Math.max(start[0], end[0]) + radius,
+      Math.max(start[1], end[1]) + radius,
+    ];
+    if (rectsOverlap(aMin, aMax, [pMin[0], pMin[2]], [pMax[0], pMax[2]])) {
+      throw new Error('修改涉及受保护方块，整笔操作已取消');
+    }
+  }
+
+  private resolveAbsolute(
+    doc: TerrainDocument,
+    start: [number, number],
+    end: [number, number],
+    space: TerrainSpace,
+  ): [[number, number], [number, number]] {
+    if (space.kind === 'world') return [start, end];
+    const obj = doc.objects.find((o) => o.id === space.object_id);
+    if (!obj) throw new Error('对象空间笔触引用的地形对象不存在');
+    return [
+      [start[0] + obj.start[0], start[1] + obj.start[1]],
+      [end[0] + obj.start[0], end[1] + obj.start[1]],
+    ];
+  }
+
+  apply(action: TerrainAction): WebTerrainSnapshot {
+    if (this.pendingDoc) {
+      throw new Error('请先应用或取消当前预览');
+    }
+    const next = cloneDoc(this.doc);
+    let metadataOnly = false;
+    let touched = 0;
+
+    switch (action.op) {
+      case 'addObject': {
+        if (action.blend.mode === 'smooth') throw new Error('地形对象不支持平滑滤镜');
+        const id = next.nextId++;
+        next.objects.push({
+          id,
+          name: validateName(action.name),
+          start: [...action.start],
+          end: [...action.end],
+          radius: action.radius,
+          strength: action.strength,
+          falloff: action.falloff,
+          blend: action.blend,
+          enabled: true,
+          hidden: false,
+          locked: false,
+        });
+        this.assertNotProtected(action.start, action.end, action.radius);
+        touched = estimateTouchedCells(action.start, action.end, action.radius);
+        break;
+      }
+      case 'moveObject': {
+        const obj = next.objects.find((o) => o.id === action.id);
+        if (!obj) throw new Error('未找到目标地形对象');
+        if (obj.locked) throw new Error('地形对象已锁定，请先解锁再编辑');
+        const oldStart: [number, number] = [...obj.start];
+        const oldEnd: [number, number] = [...obj.end];
+        obj.start = [obj.start[0] + action.delta[0], obj.start[1] + action.delta[1]];
+        obj.end = [obj.end[0] + action.delta[0], obj.end[1] + action.delta[1]];
+        this.assertNotProtected(oldStart, oldEnd, obj.radius);
+        this.assertNotProtected(obj.start, obj.end, obj.radius);
+        touched =
+          estimateTouchedCells(oldStart, oldEnd, obj.radius) +
+          estimateTouchedCells(obj.start, obj.end, obj.radius);
+        break;
+      }
+      case 'updateObject': {
+        const obj = next.objects.find((o) => o.id === action.id);
+        if (!obj) throw new Error('未找到目标地形对象');
+        if (obj.locked) throw new Error('地形对象已锁定，请先解锁再编辑');
+        if (action.name != null) obj.name = validateName(action.name);
+        if (action.start != null) obj.start = [...action.start];
+        if (action.end != null) obj.end = [...action.end];
+        if (action.radius != null) obj.radius = action.radius;
+        if (action.strength != null) obj.strength = action.strength;
+        if (action.falloff != null) obj.falloff = action.falloff;
+        if (action.blend != null) obj.blend = action.blend;
+        if (action.enabled != null) obj.enabled = action.enabled;
+        if (action.hidden != null) obj.hidden = action.hidden;
+        if (
+          action.name != null &&
+          action.start == null &&
+          action.end == null &&
+          action.radius == null &&
+          action.strength == null &&
+          action.falloff == null &&
+          action.blend == null &&
+          action.enabled == null &&
+          action.hidden == null
+        ) {
+          metadataOnly = true;
+        } else {
+          this.assertNotProtected(obj.start, obj.end, obj.radius);
+          touched = estimateTouchedCells(obj.start, obj.end, obj.radius);
+        }
+        break;
+      }
+      case 'deleteObject': {
+        const idx = next.objects.findIndex((o) => o.id === action.id);
+        if (idx < 0) throw new Error('未找到目标地形对象');
+        const obj = next.objects[idx]!;
+        if (obj.locked) throw new Error('地形对象已锁定，请先解锁再编辑');
+        const attached = next.layers.filter(
+          (l) => l.space.kind === 'object' && l.space.object_id === obj.id,
+        );
+        if (attached.some((l) => l.locked)) {
+          throw new Error('仍有锁定的附着笔触，请先解锁');
+        }
+        if (action.detach_to_world) {
+          for (const l of attached) {
+            l.start = [l.start[0] + obj.start[0], l.start[1] + obj.start[1]];
+            l.end = [l.end[0] + obj.start[0], l.end[1] + obj.start[1]];
+            l.space = { kind: 'world' };
+          }
+        } else {
+          next.layers = next.layers.filter(
+            (l) => !(l.space.kind === 'object' && l.space.object_id === obj.id),
+          );
+        }
+        next.objects.splice(idx, 1);
+        touched = estimateTouchedCells(obj.start, obj.end, obj.radius);
+        break;
+      }
+      case 'addStroke': {
+        const [absStart, absEnd] = this.resolveAbsolute(
+          next,
+          action.start,
+          action.end,
+          action.space,
+        );
+        this.assertNotProtected(absStart, absEnd, action.radius);
+        const id = next.nextId++;
+        next.layers.push({
+          id,
+          name: validateName(action.name),
+          start: [...action.start],
+          end: [...action.end],
+          radius: action.radius,
+          strength: action.strength,
+          falloff: action.falloff,
+          blend: action.blend,
+          space: action.space,
+          enabled: true,
+          hidden: false,
+          locked: false,
+        });
+        touched = estimateTouchedCells(absStart, absEnd, action.radius);
+        break;
+      }
+      case 'updateStroke': {
+        const layer = next.layers.find((l) => l.id === action.id);
+        if (!layer) throw new Error('未找到目标地形笔触');
+        if (layer.locked) throw new Error('地形笔触已锁定，请先解锁再编辑');
+        if (action.name != null) layer.name = validateName(action.name);
+        if (action.start != null) layer.start = [...action.start];
+        if (action.end != null) layer.end = [...action.end];
+        if (action.radius != null) layer.radius = action.radius;
+        if (action.strength != null) layer.strength = action.strength;
+        if (action.falloff != null) layer.falloff = action.falloff;
+        if (action.blend != null) layer.blend = action.blend;
+        if (action.space != null) layer.space = action.space;
+        if (action.enabled != null) layer.enabled = action.enabled;
+        if (action.hidden != null) layer.hidden = action.hidden;
+        if (
+          action.name != null &&
+          action.start == null &&
+          action.end == null &&
+          action.radius == null &&
+          action.strength == null &&
+          action.falloff == null &&
+          action.blend == null &&
+          action.space == null &&
+          action.enabled == null &&
+          action.hidden == null
+        ) {
+          metadataOnly = true;
+        } else {
+          const [absStart, absEnd] = this.resolveAbsolute(
+            next,
+            layer.start,
+            layer.end,
+            layer.space,
+          );
+          this.assertNotProtected(absStart, absEnd, layer.radius);
+          touched = estimateTouchedCells(absStart, absEnd, layer.radius);
+        }
+        break;
+      }
+      case 'reorderStroke': {
+        const idx = next.layers.findIndex((l) => l.id === action.id);
+        if (idx < 0) throw new Error('未找到目标地形笔触');
+        const clamped = Math.max(0, Math.min(next.layers.length - 1, action.to_index));
+        const [item] = next.layers.splice(idx, 1);
+        next.layers.splice(clamped, 0, item!);
+        touched = estimateTouchedCells(item!.start, item!.end, item!.radius);
+        break;
+      }
+      case 'deleteStroke': {
+        const idx = next.layers.findIndex((l) => l.id === action.id);
+        if (idx < 0) throw new Error('未找到目标地形笔触');
+        const layer = next.layers[idx]!;
+        if (layer.locked) throw new Error('地形笔触已锁定，请先解锁再编辑');
+        next.layers.splice(idx, 1);
+        touched = estimateTouchedCells(layer.start, layer.end, layer.radius);
+        break;
+      }
+      case 'setLock': {
+        if (action.target.kind === 'object') {
+          const obj = next.objects.find((o) => o.id === action.target.id);
+          if (!obj) throw new Error('未找到目标地形对象');
+          obj.locked = action.locked;
+        } else {
+          const layer = next.layers.find((l) => l.id === action.target.id);
+          if (!layer) throw new Error('未找到目标地形笔触');
+          layer.locked = action.locked;
+        }
+        metadataOnly = true;
+        break;
+      }
+    }
+
+    if (metadataOnly) {
+      this.doc = next;
+      this.revision += 1;
+      return this.snapshot();
+    }
+    this.pendingDoc = next;
+    this.pendingCells = touched;
+    return this.snapshot();
+  }
+
+  commit(): WebTerrainSnapshot {
+    if (!this.pendingDoc) throw new Error('没有可应用的预览');
+    this.doc = this.pendingDoc;
+    this.pendingDoc = null;
+    this.pendingCells = 0;
+    this.history = this.history.slice(0, this.cursor + 1);
+    this.history.push(cloneDoc(this.doc));
+    this.cursor += 1;
+    this.revision += 1;
+    return this.snapshot();
+  }
+
+  cancel(): WebTerrainSnapshot {
+    this.pendingDoc = null;
+    this.pendingCells = 0;
+    return this.snapshot();
+  }
+
+  undo(): WebTerrainSnapshot {
+    if (this.cursor === 0) throw new Error('没有可撤销的操作');
+    this.cursor -= 1;
+    this.doc = cloneDoc(this.history[this.cursor]!);
+    this.revision += 1;
+    return this.snapshot();
+  }
+
+  redo(): WebTerrainSnapshot {
+    if (this.cursor >= this.history.length - 1) throw new Error('没有可重做的操作');
+    this.cursor += 1;
+    this.doc = cloneDoc(this.history[this.cursor]!);
+    this.revision += 1;
+    return this.snapshot();
+  }
+}
