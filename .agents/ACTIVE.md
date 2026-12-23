@@ -2,6 +2,7 @@
 
 ```text
 Round: P1-13
+Next: P1-14
 Revision: 1
 State: ACTIVE
 gemini: feature/p1-13-asset-library
@@ -12,4 +13,4 @@ codex: feature/p1-13-library-core
 
 [Gemini 任务](tasks/P1-13-gemini.md) · [Codex 任务](tasks/P1-13-codex.md) · [共用契约](contracts/P1-13.md) · [自动协作约定](WORKFLOW.md) · [后续方向](ROADMAP.md)
 
-本轮仅授权本地素材库。开发报告分别提交到各自的远端功能分支。统一暂停时将上面的 State 改为 PAUSED。修改本轮交付要求或要求返工时递增 Revision，并在对应任务单写明变化。
+P1-13 仍负责本地素材库。已授权接续 [P1-14 地形分区与 Arnis](rounds/P1-14.md)。各角色先完成自己的 P1-13 交付并确认对应 CI 通过，再按工作流使用 `--next` 领取 P1-14。Gemini 继续完成素材库里程碑 5–12，不中断当前工作。统一暂停时将 State 改为 PAUSED。

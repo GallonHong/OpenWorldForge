@@ -72,7 +72,21 @@ export function release(file, token) {
   unlinkSync(file);
 }
 
-function check(role, action, token) {
+export function nextAssignment(active, previousStatus, nextText) {
+  const current = assignment(active);
+  if (current.state !== 'ACTIVE' || previousStatus !== 'READY_FOR_REVIEW')
+    throw new Error('Finish the active assignment first');
+  const next = assignment(nextText);
+  if (
+    field(active, 'Next') !== next.round ||
+    next.round === current.round ||
+    field(nextText, 'After') !== current.round
+  )
+    throw new Error('Unexpected next round');
+  return next;
+}
+
+function check(role, action, token, next) {
   if (!['gemini', 'codex'].includes(role) || ![undefined, '--claim', '--release'].includes(action))
     throw new Error('Usage: node tools/agent-check.mjs gemini|codex [--claim | --release TOKEN]');
   const lock = resolve(git('rev-parse', '--git-common-dir'), 'owf-' + role + '.lock');
@@ -99,10 +113,9 @@ function check(role, action, token) {
     return git('rev-parse', ref);
   }
   const main = fetchBranch('main');
-  const { round, revision, state, branches } = assignment(git('show', main + ':.agents/ACTIVE.md'));
-  const result = { main, round, revision, state, role };
-  if (state !== 'ACTIVE') return result;
-  function inspect(owner) {
+  const active = git('show', main + ':.agents/ACTIVE.md');
+  let job = assignment(active);
+  function inspect(owner, { round, revision, branches }) {
     const branch = branches[owner],
       task = '.agents/tasks/' + round + '-' + owner + '.md',
       report = '.agents/reports/' + owner + '/' + round + '.md';
@@ -117,8 +130,20 @@ function check(role, action, token) {
         : null;
     return { branch, task, report, head, status: progress(contents, revision) };
   }
-  result.work = inspect(role);
-  if (role === 'codex') result.peer = inspect('gemini');
+  if (next && job.state === 'ACTIVE') {
+    const id = field(active, 'Next');
+    if (!/^P\d+-\d+$/.test(id)) throw new Error('Invalid next round');
+    job = nextAssignment(
+      active,
+      inspect(role, job).status,
+      git('show', main + ':.agents/rounds/' + id + '.md'),
+    );
+  }
+  const { round, revision, state } = job;
+  const result = { main, round, revision, state, role };
+  if (state !== 'ACTIVE') return result;
+  result.work = inspect(role, job);
+  if (role === 'codex') result.peer = inspect('gemini', job);
   if (action === '--claim' && ['NEW', 'IN_PROGRESS', 'REVISED'].includes(result.work.status)) {
     result.token = claim(lock);
     if (!result.token) result.work.status = 'BUSY';
@@ -128,7 +153,12 @@ function check(role, action, token) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    console.log(JSON.stringify(check(...process.argv.slice(2)), null, 2));
+    const args = process.argv.slice(2);
+    const next = args[1] === '--next';
+    if (next) args.splice(1, 1);
+    if (args.length !== (args[1] === '--release' ? 3 : args[1] === '--claim' ? 2 : 1))
+      throw new Error('Expected ROLE [--next] [--claim | --release TOKEN]');
+    console.log(JSON.stringify(check(args[0], args[1], args[2], next), null, 2));
   } catch (error) {
     console.error('Handoff stopped:', error.message);
     process.exitCode = 1;
