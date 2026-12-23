@@ -84,3 +84,10 @@
 - **Java 三格式（Sponge v3 / `.nbt` / `.litematic`）**：`OWS1` 头新增可选 `data_version` 与 `entity_data`（Base64 规范化大端 NBT），`SchematicDelta` 新增 `entity_writes`。Sponge 写入 `BlockEntities`，`.nbt` 剥离 `x/y/z` 写入 `blocks[].nbt`，Litematica 同步更新所属区域的 `TileEntities` 并保留区域元数据与时间戳。跨 Java 格式仅在 `DataVersion` 兼容时允许实体迁移。
 - **安全硬拒绝与首批跨版**：命令方块、结构方块、拼图方块、刷怪笼、末地折跃门、`LootTable`/`LootTableSeed`、`Command` 及危险 JSON `clickEvent`（`run_command`/`open_file`/`suggest_command`/`open_url`）在任何模式下均硬拒绝，无法通过“仅放置可靠部分”绕过。Java 1.20.1 ↔ Bedrock 1.20.0 首批开放纯文本告示牌、空单箱及显式白名单普通物品单箱，遇到未映射物品、附魔、非零耐久或嵌套标签时整箱拒绝并报告槽位与原因。
 - **选区工具与只读预览**：`Copy` / `Paste` / `Move`（重叠区从单一快照规划）/ `Array` 支持携带稀疏实体与双箱完整性校验。右侧“放置素材”面板新增只读 `EntityDetails` 组件，纯文本展示可迁移/受保护/不支持实体数、告示牌正反面文字和容器物品槽位明细，不渲染不可信 HTML。
+
+## 本地素材库（P1-13）
+
+- **默认收起的内容抽屉**：底栏新增“素材库”开关（快捷键 `Ctrl + Space`，中文输入法组合期间不抢键）。`Esc` 按层级处理：关闭提示/错误 → 清空搜索框 → 取消预览 → 收起素材库。
+- **单一添加入口与持久化隔离**：点击“＋ 添加”或拖入 `.schem` / `.nbt` / `.litematic` / `.mcstructure` 即可加入跨工程本地库（IndexedDB 拆分 `assets` / `versions` / `blobs` / `thumbnails` 四个对象仓库，不向 `localStorage` 写入大文件或 Base64）。混合批次逐项报错，不影响当前场景、机位、选择、保护区与未保存状态。
+- **版本与身份**：遵循 `.agents/contracts/P1-13.md` v1，使用不透明稳定 `assetId`；同名不同内容不覆盖；支持显式“新版本”创建不可变版本；重命名、标签与收藏仅改元数据；删除库记录不会删除源文件或已保存工程。
+- **缩略图与放置**：缩略图经 `ThumbnailQueue` 按需并发受限生成（Java 蓝图渲染等轴 SVG，基岩结构显示清晰类型占位），丢弃缓存后可自动重建且不影响放置。选中素材点击“放置”或拖入三维视口即可按精确版本通过 `assetInput` + `importAsset` 进入现有候选预览与撤销流程。

@@ -41,6 +41,9 @@ import {
   importAsset,
   removeAsset,
   clearAssets,
+  AssetLibraryStore,
+  ThumbnailQueue,
+  type LibraryVersionRef,
   editWorld,
   saveCopy,
   exportStructure,
@@ -73,6 +76,7 @@ import { BlockPanel, WorldPanel, type LoadedWorld } from './WorldPanels';
 import { Workspace, useWorkspace } from './Workspace';
 import { EditPanel, ConfirmEdit, targetBox, type EditCommands } from './EditPanel';
 import { AssetPanel } from './AssetPanel';
+import { LIBRARY_DRAG_MIME, LibraryDrawer } from './LibraryDrawer';
 import { Resources, useResources } from './Resources';
 import './style.css';
 
@@ -104,6 +108,7 @@ const shortcuts = [
   ['切换网格', 'G'],
   ['线框模式', 'L'],
   ['切换侧栏', 'Shift + Space'],
+  ['切换素材库', 'Ctrl + Space'],
   ['停靠面板', '拖动标题到左侧或右侧'],
   ['调整分隔条', '拖动 / 方向键 / 双击复位'],
   ['恢复默认布局', '窗口 → 重置工作区布局'],
@@ -149,6 +154,14 @@ function App() {
   const workspace = useWorkspace();
   const { visible: sidebar, toggle: toggleSidebar } = workspace;
   const [dialog, setDialog] = useState<DialogName>();
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [focusAssetId, setFocusAssetId] = useState<number>();
+  const libraryStore = useRef<AssetLibraryStore | null>(null);
+  const libraryThumbs = useRef<ThumbnailQueue | null>(null);
+  if (!libraryStore.current) {
+    libraryStore.current = new AssetLibraryStore();
+    libraryThumbs.current = new ThumbnailQueue(libraryStore.current);
+  }
   const display: Display = wire ? 'wire' : lighting;
   const ready = !!connection && !error;
   const desktop = connection?.source === 'desktop';
@@ -248,6 +261,62 @@ function App() {
       const data = await clearAssets(edit.token);
       viewer.current?.loadWorld(data, true);
       setWorld({ ...world, data });
+    } catch (reason) {
+      setLoadError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function handlePlaceFromLibrary(ref: LibraryVersionRef) {
+    if (!edit || !world || busy || pending || !libraryStore.current) return;
+    setBusy(true);
+    setLoadError('');
+    try {
+      const payload = await libraryStore.current.toAssetPayload(ref);
+      const meta = await importAsset(edit.token, payload);
+      await libraryStore.current.markUsed(ref.assetId);
+      setFocusAssetId(meta.id);
+      const target = block?.at ?? boxTarget?.min ?? world.data.min;
+      const data = await editWorld(edit.token, {
+        action: 'tool',
+        tool: {
+          mode: 'place',
+          asset_id: meta.id,
+          asset_version: meta.version,
+          target,
+          anchor: [0, 0, 0],
+          orientation: { rotation: 0, mirror: 'none', include_air: false },
+          empty: true,
+        },
+      }).catch((err: unknown) => {
+        setLoadError(String(err));
+        return undefined;
+      });
+      if (data) {
+        viewer.current?.loadWorld(data, true);
+        setWorld({
+          ...world,
+          data: {
+            ...data,
+            edit: data.edit ? { ...data.edit, assets: [...(data.edit.assets ?? [])] } : data.edit,
+          },
+        });
+        if (data.edit?.destination) {
+          restoreSelection.current = { box: boxTarget, hit: block };
+          const [min, max] = data.edit.destination;
+          setCorners({ min, max });
+        }
+        setNotice(`已从素材库载入 ${meta.name}，可调整朝向后应用`);
+      } else {
+        setWorld((prev) => {
+          if (!prev || !prev.data.edit) return prev;
+          const nextAssets = [...(prev.data.edit.assets ?? []), meta];
+          return {
+            ...prev,
+            data: { ...prev.data, edit: { ...prev.data.edit, assets: nextAssets } },
+          };
+        });
+      }
     } catch (reason) {
       setLoadError(String(reason));
     } finally {
@@ -463,6 +532,11 @@ function App() {
       )
         return;
       if (e.ctrlKey || e.metaKey) {
+        if (e.code === 'Space') {
+          e.preventDefault();
+          setLibraryOpen((v) => !v);
+          return;
+        }
         if (!edit || busy || pending) return;
         if (e.code === 'KeyC' || e.code === 'KeyV') {
           e.preventDefault();
@@ -539,6 +613,7 @@ function App() {
         case 'Escape':
           if (loadError) setLoadError('');
           else if (pending) void run({ action: 'cancel' });
+          else if (libraryOpen) setLibraryOpen(false);
           else clearSelection();
           break;
         default:
@@ -612,6 +687,12 @@ function App() {
             label="窗口"
             items={[
               ...workspace.items.map((item) => ({ ...item, disabled: item.disabled || !ready })),
+              {
+                label: '素材库',
+                checked: libraryOpen,
+                shortcut: 'Ctrl + Space',
+                run: () => setLibraryOpen((v) => !v),
+              },
               { label: '运行信息', run: () => setDialog('运行信息') },
               { label: '资源包管理', run: () => setDialog('资源包管理') },
             ]}
@@ -849,6 +930,7 @@ function App() {
                       pending={pending}
                       scenePlatform={world.data.source === 'bedrock' ? 'bedrock' : 'java'}
                       assets={edit.assets ?? []}
+                      selectedAssetId={focusAssetId}
                       placement={edit.placement}
                       hit={block}
                       defaultTarget={block?.at ?? boxTarget?.min ?? world.data.min}
@@ -886,6 +968,24 @@ function App() {
           data-mode={mode}
           data-flight={flying}
           data-box={boxing}
+          onDragOver={(e) => {
+            if (edit && e.dataTransfer.types.includes(LIBRARY_DRAG_MIME)) {
+              e.preventDefault();
+            }
+          }}
+          onDrop={(e) => {
+            const raw = e.dataTransfer.getData(LIBRARY_DRAG_MIME);
+            if (!raw || !edit) return;
+            e.preventDefault();
+            try {
+              const ref = JSON.parse(raw) as LibraryVersionRef;
+              if (typeof ref.assetId === 'string' && typeof ref.version === 'number') {
+                void handlePlaceFromLibrary(ref);
+              }
+            } catch {
+              setLoadError('无法解析拖入的素材引用');
+            }
+          }}
         >
           <canvas
             ref={canvas}
@@ -1010,7 +1110,25 @@ function App() {
           )}
         </section>
       </Workspace>
+      <LibraryDrawer
+        open={libraryOpen}
+        store={libraryStore.current!}
+        thumbs={libraryThumbs.current!}
+        canPlace={!!edit && desktop}
+        busy={busy || !!pending}
+        onClose={() => setLibraryOpen(false)}
+        onPlace={(ref) => void handlePlaceFromLibrary(ref)}
+        onNotice={setNotice}
+      />
       <footer>
+        <ToolButton
+          label="素材库"
+          icon={PackageOpen}
+          active={libraryOpen}
+          shortcut="Ctrl + Space"
+          onClick={() => setLibraryOpen((v) => !v)}
+        />
+        <Separator />
         <ToolButton label="运行信息" icon={SquareTerminal} onClick={() => setDialog('运行信息')} />
         <Separator />
         {ready && connection && (

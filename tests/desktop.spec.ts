@@ -982,3 +982,81 @@ test('block entity migration preserves chest items and sign text and blocks unsa
     }
   });
 });
+
+test('local asset library persists across desktop restarts in one profile and places into another project', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(140000);
+  const profile = info.outputPath('library-profile');
+  const assetBytes = Buffer.from(
+    await encodeSchematic(createSchematic({ width: 2, height: 1, length: 1 }, 3465), [
+      { x: 0, y: 0, z: 0, state: 'minecraft:stone_bricks' },
+    ]),
+  );
+  const targetA = Buffer.from(
+    await encodeSchematic(createSchematic({ width: 4, height: 2, length: 4 }, 3465), [
+      { x: 0, y: 0, z: 0, state: 'minecraft:stone' },
+    ]),
+  );
+  const targetB = Buffer.from(
+    await encodeSchematic(createSchematic({ width: 4, height: 2, length: 4 }, 3465), [
+      { x: 0, y: 0, z: 0, state: 'minecraft:cobblestone' },
+    ]),
+  );
+  const input = (name: string, buffer: Buffer) => ({
+    name,
+    buffer,
+    mimeType: 'application/octet-stream',
+  });
+
+  // Launch 1: open target A, make an unsaved edit, add & favorite asset, confirm history untouched.
+  await withDesktop(profile, async (page) => {
+    const btn = (name: string) => page.getByRole('button', { name, exact: true });
+    await page.getByLabel('选择世界文件').setInputFiles(input('a.schem', targetA));
+    await expect(btn('导出蓝图')).toBeEnabled();
+    await page.getByRole('button', { name: '素材库', exact: true }).click();
+    const drawer = page.getByLabel('本地素材库');
+    await drawer.getByLabel('添加素材到素材库').setInputFiles(input('砖库.schem', assetBytes));
+    const card = drawer.getByRole('option').filter({ hasText: '砖库' });
+    await expect(card).toBeVisible();
+    await drawer.getByLabel('收藏 砖库').click();
+    await expect(page.getByText('工作副本 · r0')).toBeVisible();
+  });
+
+  // Launch 2 (same isolated profile): open different project B, find favorite, place/cancel/place/commit/undo/redo/remove/save/reopen.
+  await withDesktop(profile, async (page) => {
+    const btn = (name: string) => page.getByRole('button', { name, exact: true });
+    const world = page.getByLabel('选择世界文件');
+    await world.setInputFiles(input('b.schem', targetB));
+    await expect(btn('导出蓝图')).toBeEnabled();
+    await page.getByRole('button', { name: '素材库', exact: true }).click();
+    const drawer = page.getByLabel('本地素材库');
+    await drawer.getByRole('tab', { name: '我的收藏' }).click();
+    const card = drawer.getByRole('option').filter({ hasText: '砖库' });
+    await expect(card).toBeVisible();
+    await card.click();
+    await drawer.getByRole('button', { name: '放置', exact: true }).click();
+    await expect(btn('应用修改')).toBeVisible();
+    await btn('取消预览').click();
+    await drawer.getByRole('button', { name: '放置', exact: true }).click();
+    await btn('应用修改').click();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    await btn('撤销').click();
+    await expect(page.getByText('未保存 · r2')).toBeVisible();
+    await btn('重做').click();
+    await expect(page.getByText('未保存 · r3')).toBeVisible();
+
+    // Remove library record; saved project still opens and undoes independently.
+    await drawer.getByRole('button', { name: '移除', exact: true }).click();
+    await expect(drawer.getByRole('option')).toHaveCount(0);
+    await btn('另存工程').click();
+    const project = await page.locator('.saved-path').innerText();
+    await btn('关闭').click();
+    const archive = await readFile(project);
+    await btn('返回小屋').click();
+    await world.setInputFiles(project);
+    await expect(page.getByText('工作副本 · r3')).toBeVisible();
+    await btn('撤销').click();
+    await expect(page.getByText('未保存 · r4')).toBeVisible();
+    if ((await readFile(project)).equals(archive)) await unlink(project);
+  });
+});
