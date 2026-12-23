@@ -1,0 +1,721 @@
+import { assetInput, type AssetPayload } from '../assets';
+import type { XYZ } from '../voxels';
+import {
+  formatFromFileName,
+  MAX_LIBRARY_THUMBNAIL_BYTES,
+  platformForFormat,
+  validateAssetId,
+  validateContractRecord,
+  validateDisplayName,
+  validateFileBytes,
+  validateTags,
+  validateTimestamp,
+  validateVersionRef,
+  type LibraryAddInput,
+  type LibraryAssetDetail,
+  type LibraryAssetEntry,
+  type LibraryAssetRecord,
+  type LibraryBatchResult,
+  type LibraryPage,
+  type LibraryQuery,
+  type LibraryThumbnail,
+  type LibraryVersionInfo,
+  type LibraryVersionRef,
+} from './types';
+
+const DB_NAME = 'owf-asset-library';
+const DB_VERSION = 1;
+const STORE_ASSETS = 'assets';
+const STORE_VERSIONS = 'versions';
+const STORE_BLOBS = 'blobs';
+const STORE_THUMBNAILS = 'thumbnails';
+
+function versionKey(ref: LibraryVersionRef): string {
+  return `${ref.assetId}@${ref.version}`;
+}
+
+function generateAssetId(): string {
+  const random =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID().replaceAll('-', '').slice(0, 12)
+      : Math.random().toString(36).slice(2, 14).padEnd(12, '0');
+  return `asset-${random}`;
+}
+
+async function computeDigest(bytes: Uint8Array): Promise<string> {
+  if (typeof globalThis.crypto?.subtle?.digest === 'function') {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const hash = await globalThis.crypto.subtle.digest('SHA-256', copy.buffer);
+    return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  // Deterministic fallback when WebCrypto subtle is unavailable.
+  let h = 2166136261;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= bytes[i]!;
+    h = Math.imul(h, 16777619);
+  }
+  return `fnv32-${(h >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function displayNameFromFile(fileName: string): string {
+  const base = fileName.split(/[\\/]/).pop() ?? fileName;
+  const stripped = base.replace(/\.(schem|litematic|nbt|mcstructure)$/i, '');
+  return stripped || base;
+}
+
+function isFileLike(input: File | LibraryAddInput): input is File {
+  return typeof (input as File).arrayBuffer === 'function';
+}
+
+function extractBlueprintSize(bytes: Uint8Array): XYZ | undefined {
+  if (bytes.length < 8) return undefined;
+  const magic = String.fromCharCode(bytes[0]!, bytes[1]!, bytes[2]!, bytes[3]!);
+  if (magic !== 'OWS1') return undefined;
+  try {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const headerLen = view.getUint32(4, true);
+    if (8 + headerLen > bytes.length) return undefined;
+    const json = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + headerLen))) as {
+      size?: unknown;
+    };
+    if (
+      Array.isArray(json.size) &&
+      json.size.length === 3 &&
+      json.size.every((n) => typeof n === 'number' && Number.isInteger(n) && n > 0)
+    ) {
+      return [json.size[0], json.size[1], json.size[2]] as XYZ;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function cloneBytes(bytes: Uint8Array): Uint8Array {
+  const out = new Uint8Array(bytes.byteLength);
+  out.set(bytes);
+  return out;
+}
+
+/** Storage backend isolating index metadata, version rows, raw source blobs, and thumbnails. */
+export interface LibraryBackend {
+  listEntries(): Promise<LibraryAssetEntry[]>;
+  getEntry(assetId: string): Promise<LibraryAssetEntry | undefined>;
+  getVersion(ref: LibraryVersionRef): Promise<LibraryVersionInfo | undefined>;
+  getBlob(ref: LibraryVersionRef): Promise<Uint8Array | undefined>;
+  getThumbnail(ref: LibraryVersionRef): Promise<LibraryThumbnail | undefined>;
+  putAssetAndVersion(
+    entry: LibraryAssetEntry,
+    version: LibraryVersionInfo,
+    blob: Uint8Array,
+  ): Promise<void>;
+  putEntry(entry: LibraryAssetEntry): Promise<void>;
+  putThumbnail(thumb: LibraryThumbnail): Promise<void>;
+  deleteAsset(assetId: string, versions: readonly number[]): Promise<void>;
+  clearThumbnails(): Promise<void>;
+}
+
+/** In-memory backend for unit tests and environments without IndexedDB. */
+export class MemoryLibraryBackend implements LibraryBackend {
+  private readonly entries = new Map<string, LibraryAssetEntry>();
+  private readonly versions = new Map<string, LibraryVersionInfo>();
+  private readonly blobs = new Map<string, Uint8Array>();
+  private readonly thumbnails = new Map<string, LibraryThumbnail>();
+
+  async listEntries(): Promise<LibraryAssetEntry[]> {
+    return [...this.entries.values()].map((e) => ({
+      ...e,
+      tags: [...e.tags],
+      versions: [...e.versions],
+      ...(e.size ? { size: [...e.size] as XYZ } : {}),
+    }));
+  }
+
+  async getEntry(assetId: string): Promise<LibraryAssetEntry | undefined> {
+    const e = this.entries.get(assetId);
+    if (!e) return undefined;
+    return {
+      ...e,
+      tags: [...e.tags],
+      versions: [...e.versions],
+      ...(e.size ? { size: [...e.size] as XYZ } : {}),
+    };
+  }
+
+  async getVersion(ref: LibraryVersionRef): Promise<LibraryVersionInfo | undefined> {
+    const v = this.versions.get(versionKey(ref));
+    return v ? { ...v, ...(v.size ? { size: [...v.size] as XYZ } : {}) } : undefined;
+  }
+
+  async getBlob(ref: LibraryVersionRef): Promise<Uint8Array | undefined> {
+    const b = this.blobs.get(versionKey(ref));
+    return b ? cloneBytes(b) : undefined;
+  }
+
+  async getThumbnail(ref: LibraryVersionRef): Promise<LibraryThumbnail | undefined> {
+    const t = this.thumbnails.get(versionKey(ref));
+    return t ? { ...t, data: cloneBytes(t.data) } : undefined;
+  }
+
+  async putAssetAndVersion(
+    entry: LibraryAssetEntry,
+    version: LibraryVersionInfo,
+    blob: Uint8Array,
+  ): Promise<void> {
+    const key = versionKey(version);
+    this.blobs.set(key, cloneBytes(blob));
+    this.versions.set(key, {
+      ...version,
+      ...(version.size ? { size: [...version.size] as XYZ } : {}),
+    });
+    this.entries.set(entry.assetId, {
+      ...entry,
+      tags: [...entry.tags],
+      versions: [...entry.versions],
+      ...(entry.size ? { size: [...entry.size] as XYZ } : {}),
+    });
+  }
+
+  async putEntry(entry: LibraryAssetEntry): Promise<void> {
+    this.entries.set(entry.assetId, {
+      ...entry,
+      tags: [...entry.tags],
+      versions: [...entry.versions],
+      ...(entry.size ? { size: [...entry.size] as XYZ } : {}),
+    });
+  }
+
+  async putThumbnail(thumb: LibraryThumbnail): Promise<void> {
+    this.thumbnails.set(versionKey(thumb), { ...thumb, data: cloneBytes(thumb.data) });
+  }
+
+  async deleteAsset(assetId: string, versions: readonly number[]): Promise<void> {
+    this.entries.delete(assetId);
+    for (const v of versions) {
+      const key = versionKey({ assetId, version: v });
+      this.versions.delete(key);
+      this.blobs.delete(key);
+      this.thumbnails.delete(key);
+    }
+  }
+
+  async clearThumbnails(): Promise<void> {
+    this.thumbnails.clear();
+  }
+}
+
+function wrapIdbError(error: unknown, fallback: string): Error {
+  const err = error as { name?: string; message?: string } | undefined;
+  if (err?.name === 'QuotaExceededError') {
+    return new Error('本地素材库存储空间不足，已保留原有记录');
+  }
+  return new Error(err?.message ? `${fallback}：${err.message}` : fallback);
+}
+
+/**
+ * IndexedDB backend separating index (`assets`), version metadata (`versions`),
+ * original raw file bytes (`blobs`), and discardable thumbnails (`thumbnails`).
+ * Never stores large binaries or base64 strings in `localStorage`.
+ */
+export class IndexedDbLibraryBackend implements LibraryBackend {
+  private dbPromise?: Promise<IDBDatabase>;
+
+  constructor(private readonly dbName = DB_NAME) {}
+
+  private open(): Promise<IDBDatabase> {
+    if (this.dbPromise) return this.dbPromise;
+    if (typeof globalThis.indexedDB === 'undefined') {
+      return Promise.reject(new Error('当前环境不支持 IndexedDB 本地素材库'));
+    }
+    this.dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+      const req = globalThis.indexedDB.open(this.dbName, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_ASSETS)) {
+          db.createObjectStore(STORE_ASSETS, { keyPath: 'assetId' });
+        }
+        if (!db.objectStoreNames.contains(STORE_VERSIONS)) {
+          db.createObjectStore(STORE_VERSIONS);
+        }
+        if (!db.objectStoreNames.contains(STORE_BLOBS)) {
+          db.createObjectStore(STORE_BLOBS);
+        }
+        if (!db.objectStoreNames.contains(STORE_THUMBNAILS)) {
+          db.createObjectStore(STORE_THUMBNAILS);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(wrapIdbError(req.error, '打开本地素材库失败'));
+    });
+    return this.dbPromise;
+  }
+
+  private async runTx<T>(
+    stores: string[],
+    mode: IDBTransactionMode,
+    work: (tx: IDBTransaction) => Promise<T> | T,
+  ): Promise<T> {
+    const db = await this.open();
+    return new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(stores, mode);
+      let value: T;
+      let hasValue = false;
+      tx.oncomplete = () => {
+        if (hasValue) resolve(value);
+        else resolve(undefined as T);
+      };
+      tx.onabort = () => reject(wrapIdbError(tx.error, '素材库事务已回滚，原有数据保持不变'));
+      tx.onerror = () => reject(wrapIdbError(tx.error, '素材库读写失败'));
+      Promise.resolve(work(tx))
+        .then((res) => {
+          value = res;
+          hasValue = true;
+        })
+        .catch((err) => {
+          try {
+            tx.abort();
+          } catch {
+            // Already aborted.
+          }
+          reject(wrapIdbError(err, '素材库操作失败'));
+        });
+    });
+  }
+
+  private reqToPromise<T>(req: IDBRequest<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async listEntries(): Promise<LibraryAssetEntry[]> {
+    return this.runTx([STORE_ASSETS], 'readonly', (tx) =>
+      this.reqToPromise(tx.objectStore(STORE_ASSETS).getAll() as IDBRequest<LibraryAssetEntry[]>),
+    );
+  }
+
+  async getEntry(assetId: string): Promise<LibraryAssetEntry | undefined> {
+    return this.runTx([STORE_ASSETS], 'readonly', (tx) =>
+      this.reqToPromise(
+        tx.objectStore(STORE_ASSETS).get(assetId) as IDBRequest<LibraryAssetEntry | undefined>,
+      ),
+    );
+  }
+
+  async getVersion(ref: LibraryVersionRef): Promise<LibraryVersionInfo | undefined> {
+    return this.runTx([STORE_VERSIONS], 'readonly', (tx) =>
+      this.reqToPromise(
+        tx.objectStore(STORE_VERSIONS).get(versionKey(ref)) as IDBRequest<
+          LibraryVersionInfo | undefined
+        >,
+      ),
+    );
+  }
+
+  async getBlob(ref: LibraryVersionRef): Promise<Uint8Array | undefined> {
+    return this.runTx([STORE_BLOBS], 'readonly', async (tx) => {
+      const raw = await this.reqToPromise(
+        tx.objectStore(STORE_BLOBS).get(versionKey(ref)) as IDBRequest<
+          Uint8Array | ArrayBuffer | undefined
+        >,
+      );
+      if (!raw) return undefined;
+      return raw instanceof Uint8Array ? cloneBytes(raw) : new Uint8Array(raw);
+    });
+  }
+
+  async getThumbnail(ref: LibraryVersionRef): Promise<LibraryThumbnail | undefined> {
+    return this.runTx([STORE_THUMBNAILS], 'readonly', async (tx) => {
+      const raw = await this.reqToPromise(
+        tx.objectStore(STORE_THUMBNAILS).get(versionKey(ref)) as IDBRequest<
+          LibraryThumbnail | undefined
+        >,
+      );
+      if (!raw) return undefined;
+      return { ...raw, data: cloneBytes(raw.data) };
+    });
+  }
+
+  async putAssetAndVersion(
+    entry: LibraryAssetEntry,
+    version: LibraryVersionInfo,
+    blob: Uint8Array,
+  ): Promise<void> {
+    const key = versionKey(version);
+    await this.runTx([STORE_ASSETS, STORE_VERSIONS, STORE_BLOBS], 'readwrite', (tx) => {
+      tx.objectStore(STORE_BLOBS).put(cloneBytes(blob), key);
+      tx.objectStore(STORE_VERSIONS).put(version, key);
+      tx.objectStore(STORE_ASSETS).put(entry);
+    });
+  }
+
+  async putEntry(entry: LibraryAssetEntry): Promise<void> {
+    await this.runTx([STORE_ASSETS], 'readwrite', (tx) => {
+      tx.objectStore(STORE_ASSETS).put(entry);
+    });
+  }
+
+  async putThumbnail(thumb: LibraryThumbnail): Promise<void> {
+    await this.runTx([STORE_THUMBNAILS], 'readwrite', (tx) => {
+      tx.objectStore(STORE_THUMBNAILS).put(
+        { ...thumb, data: cloneBytes(thumb.data) },
+        versionKey(thumb),
+      );
+    });
+  }
+
+  async deleteAsset(assetId: string, versions: readonly number[]): Promise<void> {
+    await this.runTx(
+      [STORE_ASSETS, STORE_VERSIONS, STORE_BLOBS, STORE_THUMBNAILS],
+      'readwrite',
+      (tx) => {
+        tx.objectStore(STORE_ASSETS).delete(assetId);
+        for (const v of versions) {
+          const key = versionKey({ assetId, version: v });
+          tx.objectStore(STORE_VERSIONS).delete(key);
+          tx.objectStore(STORE_BLOBS).delete(key);
+          tx.objectStore(STORE_THUMBNAILS).delete(key);
+        }
+      },
+    );
+  }
+
+  async clearThumbnails(): Promise<void> {
+    await this.runTx([STORE_THUMBNAILS], 'readwrite', (tx) => {
+      tx.objectStore(STORE_THUMBNAILS).clear();
+    });
+  }
+}
+
+export function createDefaultLibraryBackend(): LibraryBackend {
+  return typeof globalThis.indexedDB !== 'undefined'
+    ? new IndexedDbLibraryBackend()
+    : new MemoryLibraryBackend();
+}
+
+function buildRecord(entry: LibraryAssetEntry, version: LibraryVersionInfo): LibraryAssetRecord {
+  return validateContractRecord({
+    schema: 1,
+    assetId: entry.assetId,
+    version: version.version,
+    name: entry.name,
+    format: version.format,
+    platform: version.platform,
+    bytes: version.bytes,
+    favorite: entry.favorite,
+    tags: entry.tags,
+    updatedAt: entry.updatedAt,
+  });
+}
+
+/**
+ * Persistent cross-project local asset library.
+ * Reuses `assetInput` from `../assets.ts` to validate and parse all 4 structure formats
+ * without duplicating decoders or persisting transient `OWS1` buffers.
+ */
+export class AssetLibraryStore {
+  constructor(
+    private readonly backend: LibraryBackend = createDefaultLibraryBackend(),
+    private readonly now: () => number = () => Date.now(),
+  ) {}
+
+  private async normalizeInput(input: File | LibraryAddInput): Promise<{
+    fileName: string;
+    raw: Uint8Array;
+    format: LibraryVersionInfo['format'];
+    platform: LibraryVersionInfo['platform'];
+    displayName: string;
+    tags: string[];
+    favorite: boolean;
+    size?: XYZ;
+  }> {
+    const fileName = input.name.split(/[\\/]/).pop() ?? input.name;
+    const format = formatFromFileName(fileName);
+    if (!format) {
+      throw new Error('请选择 .schem、.litematic、.nbt 或 .mcstructure 素材文件');
+    }
+    const raw = isFileLike(input)
+      ? new Uint8Array(await input.arrayBuffer())
+      : cloneBytes(input.bytes);
+    validateFileBytes(raw.byteLength);
+
+    // Reuse the existing assetInput validator (never duplicate blueprint/NBT parsers).
+    const fileObj = new File([cloneBytes(raw) as BlobPart], fileName);
+    const parsed = await assetInput(fileObj);
+    const size = extractBlueprintSize(parsed.bytes);
+
+    const displayName = validateDisplayName(
+      !isFileLike(input) && input.displayName ? input.displayName : displayNameFromFile(fileName),
+    );
+    const tags = !isFileLike(input) && input.tags ? validateTags(input.tags) : [];
+    const favorite = !isFileLike(input) && input.favorite === true;
+
+    return {
+      fileName,
+      raw,
+      format: parsed.format,
+      platform: platformForFormat(parsed.format),
+      displayName,
+      tags,
+      favorite,
+      size,
+    };
+  }
+
+  /**
+   * Adds a local structure file as a brand-new asset with an opaque `assetId`.
+   * Same display name with different content never overwrites an existing entry.
+   */
+  async addAsset(input: File | LibraryAddInput): Promise<LibraryAssetDetail> {
+    const normalized = await this.normalizeInput(input);
+    const digest = await computeDigest(normalized.raw);
+    const ts = validateTimestamp(this.now());
+    const assetId = validateAssetId(generateAssetId());
+    const version: LibraryVersionInfo = {
+      assetId,
+      version: 1,
+      fileName: normalized.fileName,
+      format: normalized.format,
+      platform: normalized.platform,
+      bytes: normalized.raw.byteLength,
+      digest,
+      createdAt: ts,
+      ...(normalized.size ? { size: normalized.size } : {}),
+    };
+    const entry: LibraryAssetEntry = {
+      assetId,
+      name: normalized.displayName,
+      latestVersion: 1,
+      versions: [1],
+      format: normalized.format,
+      platform: normalized.platform,
+      bytes: normalized.raw.byteLength,
+      favorite: normalized.favorite,
+      tags: normalized.tags,
+      createdAt: ts,
+      updatedAt: ts,
+      ...(normalized.size ? { size: normalized.size } : {}),
+    };
+    await this.backend.putAssetAndVersion(entry, version, normalized.raw);
+    return { entry, version, record: buildRecord(entry, version) };
+  }
+
+  /** Adds multiple files with per-item failure isolation. Never alters the active scene. */
+  async addBatch(inputs: readonly (File | LibraryAddInput)[]): Promise<LibraryBatchResult> {
+    const added: LibraryAssetDetail[] = [];
+    const failed: LibraryBatchResult['failed'] = [];
+    for (const input of inputs) {
+      try {
+        added.push(await this.addAsset(input));
+      } catch (err) {
+        failed.push({
+          name: input.name,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return { added, failed };
+  }
+
+  /** Explicitly creates a new immutable version (`latest + 1`) on an existing asset. */
+  async createVersion(assetId: string, input: File | LibraryAddInput): Promise<LibraryAssetDetail> {
+    validateAssetId(assetId);
+    const existing = await this.backend.getEntry(assetId);
+    if (!existing) {
+      throw new Error('目标素材不存在或已被移除');
+    }
+    const normalized = await this.normalizeInput(input);
+    const digest = await computeDigest(normalized.raw);
+    const nextVersion = existing.latestVersion + 1;
+    const ts = validateTimestamp(this.now());
+    const version: LibraryVersionInfo = {
+      assetId,
+      version: nextVersion,
+      fileName: normalized.fileName,
+      format: normalized.format,
+      platform: normalized.platform,
+      bytes: normalized.raw.byteLength,
+      digest,
+      createdAt: ts,
+      ...(normalized.size ? { size: normalized.size } : {}),
+    };
+    const nextEntry: LibraryAssetEntry = {
+      ...existing,
+      latestVersion: nextVersion,
+      versions: [...existing.versions, nextVersion],
+      format: normalized.format,
+      platform: normalized.platform,
+      bytes: normalized.raw.byteLength,
+      updatedAt: ts,
+      ...(normalized.size ? { size: normalized.size } : {}),
+    };
+    await this.backend.putAssetAndVersion(nextEntry, version, normalized.raw);
+    return { entry: nextEntry, version, record: buildRecord(nextEntry, version) };
+  }
+
+  /** Reads an exact version. Missing versions throw immediately (never fall back to latest). */
+  async getVersion(ref: LibraryVersionRef): Promise<LibraryAssetDetail> {
+    const clean = validateVersionRef(ref);
+    const entry = await this.backend.getEntry(clean.assetId);
+    if (!entry) {
+      throw new Error(`素材 ${clean.assetId} 不存在或已被移除，请重新选择`);
+    }
+    const version = await this.backend.getVersion(clean);
+    if (!version) {
+      throw new Error(`素材 ${entry.name} 的版本 v${clean.version} 不存在，请重新选择`);
+    }
+    return { entry, version, record: buildRecord(entry, version) };
+  }
+
+  /** Rebuilds a transient `AssetPayload` on demand via `assetInput` for session placement. */
+  async toAssetPayload(ref: LibraryVersionRef): Promise<AssetPayload> {
+    const { version } = await this.getVersion(ref);
+    const raw = await this.backend.getBlob(ref);
+    if (!raw) {
+      throw new Error(`素材版本 v${version.version} 的原始文件数据缺失`);
+    }
+    const file = new File([cloneBytes(raw) as BlobPart], version.fileName);
+    return assetInput(file);
+  }
+
+  /** Reads raw un-wrapped original source bytes for an exact version. */
+  async getOriginalBytes(ref: LibraryVersionRef): Promise<Uint8Array> {
+    const { version } = await this.getVersion(ref);
+    const raw = await this.backend.getBlob(ref);
+    if (!raw) {
+      throw new Error(`素材版本 v${version.version} 的原始文件数据缺失`);
+    }
+    return raw;
+  }
+
+  async toContractRecord(assetId: string, version?: number): Promise<LibraryAssetRecord> {
+    validateAssetId(assetId);
+    const entry = await this.backend.getEntry(assetId);
+    if (!entry) {
+      throw new Error(`素材 ${assetId} 不存在`);
+    }
+    const targetVersion = version ?? entry.latestVersion;
+    const detail = await this.getVersion({ assetId, version: targetVersion });
+    return detail.record;
+  }
+
+  async listAssets(query: LibraryQuery = {}): Promise<LibraryPage> {
+    const entries = await this.backend.listEntries();
+    const view = query.view ?? 'all';
+    const search = query.search?.trim().toLocaleLowerCase() ?? '';
+    const tag = query.tag?.trim() ?? '';
+    const offset = Math.max(0, query.offset ?? 0);
+    const limit = Math.min(200, Math.max(1, query.limit ?? 50));
+
+    let filtered = entries.filter((e) => {
+      if (view === 'favorites' && !e.favorite) return false;
+      if (view === 'recent' && e.lastUsedAt === undefined) return false;
+      if (query.format && e.format !== query.format) return false;
+      if (query.platform && e.platform !== query.platform) return false;
+      if (tag && !e.tags.includes(tag)) return false;
+      if (search) {
+        const hay = `${e.name} ${e.tags.join(' ')} ${e.format}`.toLocaleLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+
+    filtered = filtered.sort((a, b) => {
+      if (view === 'recent') {
+        return (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) || b.updatedAt - a.updatedAt;
+      }
+      return b.updatedAt - a.updatedAt || a.name.localeCompare(b.name, 'zh-CN');
+    });
+
+    return {
+      items: filtered.slice(offset, offset + limit),
+      total: filtered.length,
+      offset,
+      limit,
+    };
+  }
+
+  async renameAsset(assetId: string, name: string): Promise<LibraryAssetEntry> {
+    validateAssetId(assetId);
+    const entry = await this.backend.getEntry(assetId);
+    if (!entry) throw new Error('素材不存在');
+    const next: LibraryAssetEntry = {
+      ...entry,
+      name: validateDisplayName(name),
+      updatedAt: validateTimestamp(this.now()),
+    };
+    await this.backend.putEntry(next);
+    return next;
+  }
+
+  async setTags(assetId: string, tags: readonly string[]): Promise<LibraryAssetEntry> {
+    validateAssetId(assetId);
+    const entry = await this.backend.getEntry(assetId);
+    if (!entry) throw new Error('素材不存在');
+    const next: LibraryAssetEntry = {
+      ...entry,
+      tags: validateTags(tags),
+      updatedAt: validateTimestamp(this.now()),
+    };
+    await this.backend.putEntry(next);
+    return next;
+  }
+
+  async setFavorite(assetId: string, favorite: boolean): Promise<LibraryAssetEntry> {
+    validateAssetId(assetId);
+    const entry = await this.backend.getEntry(assetId);
+    if (!entry) throw new Error('素材不存在');
+    const next: LibraryAssetEntry = {
+      ...entry,
+      favorite,
+      updatedAt: validateTimestamp(this.now()),
+    };
+    await this.backend.putEntry(next);
+    return next;
+  }
+
+  async markUsed(assetId: string): Promise<LibraryAssetEntry> {
+    validateAssetId(assetId);
+    const entry = await this.backend.getEntry(assetId);
+    if (!entry) throw new Error('素材不存在');
+    const ts = validateTimestamp(this.now());
+    const next: LibraryAssetEntry = {
+      ...entry,
+      lastUsedAt: ts,
+    };
+    await this.backend.putEntry(next);
+    return next;
+  }
+
+  /** Removes only the library record and its cached versions/thumbnails. Never touches source files or saved projects. */
+  async removeAsset(assetId: string): Promise<void> {
+    validateAssetId(assetId);
+    const entry = await this.backend.getEntry(assetId);
+    if (!entry) return;
+    await this.backend.deleteAsset(assetId, entry.versions);
+  }
+
+  async setThumbnail(ref: LibraryVersionRef, mimeType: string, data: Uint8Array): Promise<void> {
+    const clean = validateVersionRef(ref);
+    if (data.byteLength < 1 || data.byteLength > MAX_LIBRARY_THUMBNAIL_BYTES) {
+      throw new Error('缩略图大小超出 512 KiB 限制');
+    }
+    await this.backend.putThumbnail({
+      assetId: clean.assetId,
+      version: clean.version,
+      mimeType,
+      data: cloneBytes(data),
+      createdAt: validateTimestamp(this.now()),
+    });
+  }
+
+  async getThumbnail(ref: LibraryVersionRef): Promise<LibraryThumbnail | undefined> {
+    return this.backend.getThumbnail(validateVersionRef(ref));
+  }
+
+  async clearThumbnails(): Promise<void> {
+    await this.backend.clearThumbnails();
+  }
+}
