@@ -49,7 +49,7 @@ pnpm dev
 3. [开发路线图](docs/ROADMAP.md) · 查看阶段依赖、演示目标和验收条件。
 4. [贡献指南](CONTRIBUTING.md) · 了解如何提案、分支协作和提交证据。
 5. [界面设计规范](docs/UI_GUIDELINES.md) · 查看设计变量、基础组件、键盘交互与面板示例。
-6. [产品需求 · PRD 001–006](docs/prd/README.md) · 查看[素材库](docs/prd/001-asset-library.md)、[地形与水系](docs/prd/002-terrain-and-water.md)、[PCG 节点](docs/prd/003-procedural-generation.md)、[建筑与城市](docs/prd/004-buildings-and-cities.md)、[生态演替](docs/prd/005-ecology.md)及[智能资产](docs/prd/006-smart-assets.md)。
+6. [产品需求 · PRD 001–007](docs/prd/README.md) · 查看[素材库](docs/prd/001-asset-library.md)、[地形与水系](docs/prd/002-terrain-and-water.md)、[PCG 节点](docs/prd/003-procedural-generation.md)、[建筑与城市](docs/prd/004-buildings-and-cities.md)、[生态演替](docs/prd/005-ecology.md)、[智能资产](docs/prd/006-smart-assets.md)及[新建工程、方块库与自由建造](docs/prd/007-projects-and-building.md)。
 7. [协作任务中心](.agents/ACTIVE.md) · 查看当前轮次、共享契约和分支分工。Mac 端见[一次性接入说明](.agents/MAC.md)。
 
 ## 许可与素材
