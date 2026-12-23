@@ -827,6 +827,7 @@ impl Patch {
             bedrock_records,
             secondary_water,
             entity_writes: self.entity_writes.clone(),
+            is_terrain: false,
         })
     }
 }
@@ -835,18 +836,27 @@ impl Patch {
 pub(super) enum Step {
     Brush(Stroke),
     Patch(Patch),
+    Terrain(terrain::TerrainStep),
 }
 impl Step {
     pub(super) fn size(&self) -> Result<usize> {
         match self {
             Self::Brush(s) => s.size(),
             Self::Patch(p) => p.size(),
+            Self::Terrain(t) => t.size(),
         }
     }
     pub(super) fn apply(&self, world: &mut Volume) -> Result<Effect> {
         match self {
             Self::Brush(s) => s.apply(world),
             Self::Patch(p) => p.apply(world),
+            Self::Terrain(t) => t.apply(world),
+        }
+    }
+    pub(super) fn terrain_doc(&self) -> Option<&terrain::TerrainDocument> {
+        match self {
+            Self::Terrain(t) => Some(&t.terrain_doc),
+            _ => None,
         }
     }
 }

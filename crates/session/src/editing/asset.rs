@@ -592,6 +592,12 @@ impl Editor {
             placement: None,
             assets: self.list_assets(),
             protected: self.history.protected,
+            terrain: self
+                .pending
+                .as_ref()
+                .and_then(Step::terrain_doc)
+                .cloned()
+                .unwrap_or_else(|| self.history.terrain.clone()),
             token,
             revision: self.history.revision,
             undo: self.history.cursor > 0,

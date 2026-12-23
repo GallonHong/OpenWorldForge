@@ -1024,7 +1024,19 @@ test('local asset library persists across desktop restarts in one profile and pl
     const cards = drawer.getByRole('listbox', { name: '素材库列表' }).getByRole('option');
     await drawer.getByLabel('添加素材到素材库').setInputFiles(input('砖库.schem', assetBytes));
     const card = cards.filter({ hasText: '砖库' });
-    await expect(card).toBeVisible();
+    await expect(card).toBeInViewport({ ratio: 0.95 });
+    const handle = drawer.getByRole('separator', { name: '素材库高度' });
+    const grip = (await handle.boundingBox())!;
+    const center = grip.x + grip.width / 2;
+    await page.mouse.move(center, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(center, grip.y - 84, { steps: 6 });
+    await page.mouse.up();
+    await expect.poll(async () => (await handle.boundingBox())!.y).toBeLessThan(grip.y - 35);
+    await expect(btn('素材库')).toBeInViewport({ ratio: 1 });
+    await card.click();
+    await expect(drawer.getByLabel('素材详情')).toBeInViewport({ ratio: 0.95 });
+    await page.screenshot({ path: info.outputPath('library-expanded.png') });
     await drawer.getByLabel('收藏 砖库').click();
     await expect(drawer.getByLabel('取消收藏 砖库')).toBeVisible();
     await expect(page.getByText('未保存 · r1')).toBeVisible();
@@ -1090,5 +1102,221 @@ test('local asset library persists across desktop restarts in one profile and pl
     await btn('返回小屋').click();
     await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
     if ((await readFile(project)).equals(archive)) await unlink(project);
+  });
+});
+
+test.describe('P1-16 terrain acceptance', () => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  const makeField = async (width: number, depth: number, minX: number, minZ: number) => {
+    const doc = {
+      ...createSchematic({ width, height: 16, length: depth }, 3465),
+      offset: [minX, 60, minZ] as const,
+    };
+    const blocks: { x: number; y: number; z: number; state: string }[] = [];
+    for (let x = 0; x < width; x++)
+      for (let z = 0; z < depth; z++)
+        for (let y = 0; y < 4; y++)
+          blocks.push({
+            x,
+            y,
+            z,
+            state:
+              y === 3 ? 'minecraft:grass_block' : y === 0 ? 'minecraft:bedrock' : 'minecraft:dirt',
+          });
+    return {
+      name: 'flat.schem',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from(await encodeSchematic(doc, blocks)),
+    };
+  };
+  const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+  const panel = (page: Page) => page.getByRole('region', { name: '地形图层与雕刻' });
+  const op = (page: Page, name: string) => panel(page).getByRole('button', { name, exact: true });
+  async function leave(page: Page) {
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await button(page, '返回小屋').click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+  }
+  async function openTerrain(page: Page) {
+    await expect(button(page, '导出蓝图')).toBeEnabled();
+    await page.getByLabel('切换视角').selectOption('top');
+    await button(page, '地形').click();
+    await expect(panel(page)).toBeVisible();
+  }
+  async function drag(page: Page) {
+    const b = (await page.locator('canvas').boundingBox())!;
+    await page.mouse.move(b.x + b.width * 0.48, b.y + b.height * 0.52);
+    await page.mouse.down();
+    await page.mouse.move(b.x + b.width * 0.54, b.y + b.height * 0.5, { steps: 6 });
+    await page.mouse.up();
+    await expect(panel(page).getByRole('region', { name: '地形候选预览' })).toBeVisible();
+  }
+  async function save(page: Page, name: string) {
+    await button(page, name).click();
+    const file = await page.locator('.saved-path').innerText();
+    await button(page, '关闭').click();
+    expect(file).toMatch(
+      /OpenWorldForge[\\/](Projects|Exports)[\\/](world|blueprint)-\d+\.(owfedit|schem)$/,
+    );
+    return { file, bytes: await readFile(file) };
+  }
+  test('desktop brush preview, cancel, undo, redo, reopen and deep bedrock preservation', async ({}, info) => {
+    await withDesktop(info.outputPath('work'), async (page) => {
+      const world = page.getByLabel('选择世界文件');
+      await world.setInputFiles(await makeField(25, 25, -12, -12));
+      await openTerrain(page);
+      await drag(page);
+      await page.keyboard.press('Escape');
+      await expect(panel(page)).toContainText('r0');
+      await drag(page);
+      await op(page, '应用').click();
+      await expect(panel(page)).toContainText('r1');
+      await op(page, '撤销').click();
+      await expect(panel(page)).toContainText('r2');
+      await op(page, '重做').click();
+      await expect(panel(page)).toContainText('r3');
+      const project = await save(page, '另存工程');
+      await leave(page);
+      await world.setInputFiles(project.file);
+      await expect(button(page, '导出蓝图')).toBeEnabled();
+      if (!(await panel(page).isVisible())) await button(page, '地形').click();
+      await expect(panel(page)).toContainText('r3');
+      await expect(
+        panel(page).getByRole('list', { name: '地形图层列表' }).locator('li'),
+      ).toHaveCount(1);
+      const output = await save(page, '导出蓝图');
+      const decoded = await decodeSchematic(output.bytes);
+      const floor = decoded.blocks.filter(
+        (b) => b.y === 0 && b.state === 'minecraft:bedrock',
+      ).length;
+      expect(decoded.blocks.some((b) => b.y > 3)).toBe(true);
+      await leave(page);
+      for (const o of [output, project])
+        if ((await readFile(o.file)).equals(o.bytes)) await unlink(o.file);
+      expect(floor).toBe(625);
+    });
+  });
+  test('desktop undo lock keeps its stroke', async ({}, info) => {
+    await withDesktop(info.outputPath('lock'), async (page) => {
+      await page.getByLabel('选择世界文件').setInputFiles(await makeField(25, 25, -12, -12));
+      await openTerrain(page);
+      await drag(page);
+      await op(page, '应用').click();
+      await expect(panel(page)).toContainText('r1');
+      await op(page, '锁定 抬高笔触').click();
+      await expect(panel(page)).toContainText('r2');
+      await op(page, '撤销').click();
+      await expect(panel(page)).toContainText('r3');
+      const count = await panel(page)
+        .getByRole('list', { name: '地形图层列表' })
+        .locator('li')
+        .count();
+      await leave(page);
+      expect(count).toBe(1);
+    });
+  });
+  test('desktop edits a ridge outside the world origin and keeps the new parameters after reopening', async ({}, info) => {
+    await withDesktop(info.outputPath('ridge-params'), async (page) => {
+      const world = page.getByLabel('选择世界文件');
+      await world.setInputFiles(await makeField(41, 33, 200, -180));
+      await openTerrain(page);
+      await panel(page).getByLabel('图层或山脊名称').fill('河岸');
+      await op(page, '新建山脊').click();
+      await op(page, '应用').click();
+      await op(page, '编辑参数 河岸').click();
+      const params = panel(page).getByRole('region', { name: '已选地形参数' });
+      await expect(params.getByLabel('起点 X')).toHaveValue('212');
+      await params.getByLabel('起点 X').fill('214');
+      await params.getByLabel('参数半径').fill('4.5');
+      await params.getByLabel('参数强度').fill('0.85');
+      await op(page, '更新参数').click();
+      await op(page, '应用').click();
+      await expect(panel(page)).toContainText('r2');
+      await params.getByLabel('位移 ΔX').fill('-3');
+      await params.getByLabel('位移 ΔZ').fill('4');
+      await op(page, '应用位移').click();
+      await op(page, '应用').click();
+      await expect(panel(page)).toContainText('r3');
+      const project = await save(page, '另存工程');
+      await leave(page);
+      await world.setInputFiles(project.file);
+      await expect(button(page, '导出蓝图')).toBeEnabled();
+      if (!(await panel(page).isVisible())) await button(page, '地形').click();
+      await op(page, '编辑参数 河岸').click();
+      await expect(params.getByLabel('起点 X')).toHaveValue('211');
+      await expect(params.getByLabel('起点 Z')).toHaveValue('-162');
+      await expect(params.getByLabel('参数半径')).toHaveValue('4.5');
+      await expect(params.getByLabel('参数强度')).toHaveValue('0.85');
+      await leave(page);
+      if ((await readFile(project.file)).equals(project.bytes)) await unlink(project.file);
+    });
+  });
+  test('desktop ridge can move past an untouched manual porch', async ({}, info) => {
+    await withDesktop(info.outputPath('porch'), async (page) => {
+      await page.getByLabel('选择世界文件').setInputFiles(await makeField(112, 24, -56, -12));
+      await expect(button(page, '导出蓝图')).toBeEnabled();
+      const source = info.outputPath('porch.glb');
+      const blueprint = info.outputPath('porch.schem');
+      const convert = (args: string[]) =>
+        execFileSync(process.execPath, ['tools/voxel-import/cli.mjs', ...args], {
+          windowsHide: true,
+        });
+      convert(['fixture', 'porch', '--format', 'glb', '--out', source]);
+      convert([
+        'convert',
+        source,
+        '--out',
+        blueprint,
+        '--offset',
+        '-17,64,-1',
+        '--style',
+        'harbor_stone',
+      ]);
+      await page.getByLabel('切换视角').selectOption('top');
+      await button(page, '素材库').click();
+      const library = page.getByLabel('本地素材库');
+      await library.getByLabel('添加素材到素材库').setInputFiles(blueprint);
+      const card = library.getByRole('option').filter({ hasText: 'porch' });
+      await expect(card).toBeInViewport({ ratio: 0.95 });
+      await card.dragTo(page.locator('canvas'));
+      await button(page, '取消预览').click();
+      await expect(page.getByText('工作副本 · r0')).toBeVisible();
+      if (await library.isVisible()) await button(page, '素材库').click();
+      await expect(page.getByLabel('已导入素材列表')).toContainText('3×2×5');
+      for (const [i, v] of ['-17', '64', '-1'].entries()) {
+        const field = page.getByLabel('放置目标' + 'XYZ'[i]);
+        await field.fill(v);
+        await field.blur();
+      }
+      await button(page, '预览放置').click();
+      await button(page, '应用修改').click();
+      await expect(page.getByText('未保存 · r1')).toBeVisible();
+      await button(page, '撤销').click();
+      await expect(page.getByText('未保存 · r2')).toBeVisible();
+      await button(page, '重做').click();
+      await expect(page.getByText('未保存 · r3')).toBeVisible();
+      await openTerrain(page);
+      await panel(page).getByLabel('图层或山脊名称').fill('东坡');
+      await op(page, '新建山脊').click();
+      await op(page, '应用').click();
+      await expect(panel(page)).toContainText('r4');
+      await op(page, '西移32格 东坡').click();
+      await expect(op(page, '应用').or(page.getByRole('alert')).first()).toBeVisible();
+      expect(await page.getByRole('alert').allTextContents()).toEqual([]);
+      await expect(op(page, '应用')).toBeVisible();
+      await op(page, '应用').click();
+      await expect(panel(page)).toContainText('r5');
+      const result = await save(page, '导出蓝图');
+      const actual = await decodeSchematic(result.bytes);
+      const porch = await decodeSchematic(await readFile(blueprint));
+      const byPosition = new Map(actual.blocks.map((b) => [[b.x, b.y, b.z].join(','), b.state]));
+      for (const b of porch.blocks) {
+        expect(byPosition.get([b.x + 39, b.y + 4, b.z + 11].join(','))).toEqual(b.state);
+      }
+      await leave(page);
+      if ((await readFile(result.file)).equals(result.bytes)) await unlink(result.file);
+    });
   });
 });
