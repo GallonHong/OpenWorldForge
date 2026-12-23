@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   FilePlus2,
   FlipHorizontal2,
@@ -37,6 +37,7 @@ export function AssetPanel({
   pending,
   scenePlatform,
   assets,
+  selectedAssetId,
   placement,
   hit,
   defaultTarget,
@@ -50,6 +51,7 @@ export function AssetPanel({
   pending: number;
   scenePlatform: 'java' | 'bedrock';
   assets: readonly AssetMeta[];
+  selectedAssetId?: number;
   placement: PlacementStats | undefined;
   hit: BlockHit | null;
   defaultTarget: XYZ;
@@ -60,6 +62,9 @@ export function AssetPanel({
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [selectedId, setSelectedId] = useState<number>();
+  useEffect(() => {
+    if (selectedAssetId !== undefined) setSelectedId(selectedAssetId);
+  }, [selectedAssetId]);
   const [target, setTarget] = useState<XYZ>(defaultTarget);
   const [anchorMode, setAnchorMode] = useState<'min' | 'center' | 'custom'>('min');
   const [customAnchor, setCustomAnchor] = useState<XYZ>([0, 0, 0]);

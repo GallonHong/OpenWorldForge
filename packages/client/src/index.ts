@@ -4,6 +4,7 @@ import fixture from '../../../contracts/bootstrap.example.json';
 export * from './voxels';
 export { countMaterials, materialsCsv } from './archivox/material-counts';
 export * from './assets';
+export * from './library';
 export * from './resources/pack';
 export type * from './resources/types';
 export { createResolver } from './resources/resolver';
