@@ -1,6 +1,7 @@
 // Shared contract fixtures and offline scenarios for P1-18 S03 and S04 (road portion).
-import smartBridgeContract from '../../../../contracts/smart-bridge.example.json';
-import { INCOMPLETE_MATERIAL_PRESET, presetRoles } from './presets';
+import smartBridgeContract from '../../../../contracts/smart-bridge.example.json' with { type: 'json' };
+import { INCOMPLETE_MATERIAL_PRESET } from './presets';
+import { presetRoles } from './resolver';
 import type { CrossSectionInput, StyleLayerStack, StylePresetId } from './types';
 
 export const SMART_BRIDGE_ROAD_FIXTURE = smartBridgeContract;
