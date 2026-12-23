@@ -2,6 +2,8 @@
 //! apron is read from the same source, never emitted as part of the core.
 use crate::tools::{Box3i, Budget, ToolError, ops::splitmix64};
 
+pub mod layers;
+
 pub const MAX_SIDE: usize = 512;
 
 /// A known column. The solid top and optional water surface are inclusive.

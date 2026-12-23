@@ -8,6 +8,7 @@ pub use entity::{EntitySummary, ItemSummary};
 mod schematic;
 pub use schematic::{SchematicDelta, SchematicEntityWrite};
 mod structure;
+pub mod terrain;
 #[cfg(test)]
 mod tool_tests;
 mod tools;
@@ -38,6 +39,7 @@ struct Effect {
     bedrock_records: Vec<([i32; 3], owf_formats::structure::BedrockPaletteEntry)>,
     secondary_water: Vec<([i32; 3], bool)>,
     entity_writes: Vec<([i32; 3], Option<entity::EntityPayload>)>,
+    is_terrain: bool,
 }
 fn affected(cells: impl Iterator<Item = [i32; 3]>, mut pages: PageSet) -> PageSet {
     for at in cells {
@@ -185,6 +187,7 @@ impl Stroke {
             bedrock_records: Vec::new(),
             secondary_water: Vec::new(),
             entity_writes: Vec::new(),
+            is_terrain: false,
         };
         for intent in batch.intents {
             let at = intent.at;
@@ -209,6 +212,8 @@ fn write_cell(world: &mut Volume, at: [i32; 3], target: u16) -> Result<()> {
 struct History {
     #[serde(default)]
     protected: Option<[[i32; 3]; 2]>,
+    #[serde(default)]
+    terrain: terrain::TerrainDocument,
     steps: Vec<Step>,
     cursor: usize,
     revision: u32,
@@ -218,6 +223,7 @@ impl History {
         if let Some([a, b]) = self.protected {
             Box3i::new(a, b).map_err(|_| "保护区无效")?;
         }
+        self.terrain.validate()?;
         if self.steps.len() > MAX_STEPS || self.cursor > self.steps.len() {
             return Err("工程历史无效或超过 256 步");
         }
@@ -245,6 +251,8 @@ pub struct Status {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub assets: Vec<AssetMeta>,
     pub protected: Option<[[i32; 3]; 2]>,
+    #[serde(skip_serializing_if = "terrain::TerrainDocument::is_empty")]
+    pub terrain: terrain::TerrainDocument,
     pub token: u64,
     pub revision: u32,
     pub undo: bool,
@@ -271,6 +279,9 @@ pub enum Action {
     Unlock,
     Preview {
         stroke: Stroke,
+    },
+    Terrain {
+        op: terrain::TerrainAction,
     },
     Commit,
     Cancel,
@@ -497,6 +508,39 @@ impl Editor {
                 }
                 pending = Some(Step::Brush(stroke));
             }
+            Action::Terrain { op } => {
+                let mut manual_cells = BTreeSet::new();
+                for eff in &self.effects[..self.history.cursor] {
+                    if !eff.is_terrain {
+                        manual_cells.extend(eff.cells.iter().copied());
+                    }
+                }
+                manual_cells.extend(self.live_entities.keys().copied());
+                match terrain::plan_terrain(
+                    &self.base,
+                    &world,
+                    &self.history.terrain,
+                    op,
+                    &manual_cells,
+                    low,
+                    high,
+                )? {
+                    terrain::TerrainPlanResult::MetadataOnly(doc) => {
+                        next.terrain = doc;
+                    }
+                    terrain::TerrainPlanResult::Preview {
+                        doc,
+                        patch,
+                        destination: dest,
+                    } => {
+                        destination = Some(dest);
+                        pending = Some(Step::Terrain(terrain::TerrainStep {
+                            terrain_doc: doc,
+                            patch,
+                        }));
+                    }
+                }
+            }
             Action::Commit => {
                 if let Some((aid, aver)) = self.pending_asset
                     && !self
@@ -506,7 +550,11 @@ impl Editor {
                 {
                     return Err("素材已被移除或更新，无法提交过期预览");
                 }
-                pending = Some(self.pending.clone().ok_or("没有可应用的预览")?);
+                let committed = self.pending.clone().ok_or("没有可应用的预览")?;
+                if let Some(doc) = committed.terrain_doc() {
+                    next.terrain = doc.clone();
+                }
+                pending = Some(committed);
                 next_pending_asset = None;
                 commit = true;
             }
@@ -520,6 +568,12 @@ impl Editor {
                 for s in &next.steps[..next.cursor] {
                     s.apply(&mut world)?;
                 }
+                next.terrain = next.steps[..next.cursor]
+                    .iter()
+                    .rev()
+                    .find_map(Step::terrain_doc)
+                    .cloned()
+                    .unwrap_or_default();
             }
             Action::Redo => {
                 if next.cursor >= next.steps.len() {
@@ -527,6 +581,12 @@ impl Editor {
                 }
                 effect = next.steps[next.cursor].apply(&mut world)?;
                 next.cursor += 1;
+                next.terrain = next.steps[..next.cursor]
+                    .iter()
+                    .rev()
+                    .find_map(Step::terrain_doc)
+                    .cloned()
+                    .unwrap_or_default();
             }
             Action::Slice { low: a, high: b } => {
                 rebuild_all = true;
@@ -570,7 +630,10 @@ impl Editor {
                 return Err("修改涉及受保护方块，整笔操作已取消");
             }
         }
-        if next.cursor != self.history.cursor || next.protected != self.history.protected {
+        if next.cursor != self.history.cursor
+            || next.protected != self.history.protected
+            || next.terrain != self.history.terrain
+        {
             next.revision = next.revision.checked_add(1).ok_or("修订号已达上限")?;
         }
         let mut result = voxels::render_cached(
@@ -627,6 +690,11 @@ impl Editor {
             placement,
             assets: self.list_assets(),
             protected: next.protected,
+            terrain: pending
+                .as_ref()
+                .and_then(Step::terrain_doc)
+                .cloned()
+                .unwrap_or_else(|| next.terrain.clone()),
             token,
             revision: next.revision,
             undo: next.cursor > 0,

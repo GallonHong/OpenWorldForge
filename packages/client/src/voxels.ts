@@ -1,5 +1,6 @@
 import type { AssetMeta, PlacementStats } from './assets';
 import type { BlueprintInfo } from './blueprints';
+import { isValidTerrainDocument, type TerrainAction, type TerrainDocument } from './terrain';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import fixture from '../../../contracts/voxel.example.json';
 
@@ -12,6 +13,7 @@ export type EditStatus = {
   placement?: PlacementStats;
   assets?: AssetMeta[];
   protected: [XYZ, XYZ] | null;
+  terrain?: TerrainDocument;
   token: number;
   revision: number;
   undo: boolean;
@@ -69,6 +71,7 @@ export type EditAction =
         pattern?: 'fill' | 'walls' | 'shell' | 'outline' | 'line';
       };
     }
+  | { action: 'terrain'; op: TerrainAction }
   | { action: 'commit' | 'cancel' | 'undo' | 'redo' }
   | { action: 'slice'; low: number; high: number };
 export async function editWorld(token: number, action: EditAction) {
@@ -235,7 +238,8 @@ export function parsePreview(raw: unknown): VoxelPreview {
         (!Array.isArray(status.protected) ||
           status.protected.length !== 2 ||
           !status.protected.every(xyz) ||
-          status.protected[0].some((v, i) => v > status.protected![1][i]!))))
+          status.protected[0].some((v, i) => v > status.protected![1][i]!))) ||
+      (status.terrain !== undefined && !isValidTerrainDocument(status.terrain)))
   )
     fail();
   if (
