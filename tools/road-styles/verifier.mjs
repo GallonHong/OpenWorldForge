@@ -54,33 +54,86 @@ export function verifyRoadStylesContract() {
     deckMax: contract.deck.max,
   });
 
+  const opening12 = planBridgeCrossSection(ROAD_SCENARIOS.opening_12_half_block_shift.crossSection);
+  const opening13 = planBridgeCrossSection(ROAD_SCENARIOS.opening_13_passthrough.crossSection);
+  const longApproach = planBridgeCrossSection(ROAD_SCENARIOS.long_approach_12.crossSection);
   const blocked = planBridgeCrossSection(ROAD_SCENARIOS.short_approach_north.crossSection);
   const mirrored = planBridgeCrossSection(ROAD_SCENARIOS.mirrored_asymmetric.crossSection);
+
+  const northSequence = (plan) =>
+    plan.slices
+      .filter((s) => s.zone === 'north_approach')
+      .reverse()
+      .map((s) => s.carriageway);
+  const southSequence = (plan) =>
+    plan.slices.filter((s) => s.zone === 'south_approach').map((s) => s.carriageway);
+
+  const stdNorth = northSequence(standard);
+  const stdSouth = southSequence(standard);
+  const expectedStd = [7, 7, 7, 9, 9, 9, 9, 9];
+  const stdSeqOk =
+    stdNorth.length === expectedStd.length &&
+    stdNorth.every((w, i) => w === expectedStd[i]) &&
+    stdSouth.length === expectedStd.length &&
+    stdSouth.every((w, i) => w === expectedStd[i]);
 
   return {
     ok:
       s03Ok &&
       cancelZeroWrite &&
       standard.ok &&
+      stdSeqOk &&
       standard.deckCells === contract.expected.deckCells &&
       standard.deckPages === contract.expected.deckPages &&
+      !opening12.ok &&
+      opening12.zeroWrite &&
+      opening12.errorCode === 'half_block_shift' &&
+      opening13.ok &&
+      opening13.effectiveRun === 0 &&
+      longApproach.ok &&
+      northSequence(longApproach).length === 12 &&
       !blocked.ok &&
       blocked.zeroWrite &&
+      blocked.errorCode === 'short_approach' &&
       mirrored.ok &&
       mirrored.outer[0] === 3 &&
-      mirrored.outer[2] === 1,
+      mirrored.outer[2] === 1 &&
+      northSequence(mirrored).length === 8 &&
+      southSequence(mirrored).length === 10,
     s03Ok,
     cancelZeroWrite,
     presets: Object.keys(STYLE_PRESETS),
     standard: {
       outer: standard.outer,
       interior: standard.interior,
+      effectiveRun: standard.effectiveRun,
       centerlineShift: standard.centerlineShift,
+      northWidths: stdNorth,
+      southWidths: stdSouth,
       deckCells: standard.deckCells,
       deckPages: standard.deckPages,
     },
+    opening12: {
+      ok: opening12.ok,
+      zeroWrite: opening12.zeroWrite,
+      errorCode: opening12.errorCode,
+      centerlineShift: opening12.centerlineShift,
+      suggestedFix: opening12.blockedEnds[0]?.suggestedFix ?? null,
+    },
+    opening13: {
+      ok: opening13.ok,
+      effectiveRun: opening13.effectiveRun,
+      allNine: opening13.slices.every((s) => s.carriageway === 9),
+    },
+    longApproach: {
+      ok: longApproach.ok,
+      northWidths: northSequence(longApproach),
+      southWidths: southSequence(longApproach),
+    },
     shortApproachBlocked: blocked.blockedEnds,
     mirroredOuter: mirrored.outer,
+    mirroredNorthWidths: northSequence(mirrored),
+    mirroredSouthWidths: southSequence(mirrored),
     towerBridgeReference: {
       axisDegrees: TOWER_BRIDGE_SPEC.referenceGeometry.axisDegrees,
       note: '仅引用元数据作真实尺度对照，不直接套用固定小桥参数。',

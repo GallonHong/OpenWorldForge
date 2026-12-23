@@ -1,8 +1,10 @@
 // Bridge approach & interior cross-section planner for P1-18 S04 (road portion).
-// Enforces sidewalk preservation, centerline invariance, mirror swap, short-approach rejection,
-// dual-end style conflict detection, and exact 16-block page coverage counts.
+// Matches `crates/world/src/roads.rs` (`Transition::fit` / `Transition::at`) cell-for-cell:
+// symmetric per-block narrowing/widening, explicit half-block parity rejection, exact run length,
+// mirror swap, short-approach rejection, dual-end style conflict detection, and page coverage.
 import type {
   BlockedEndDiagnostic,
+  CrossSectionErrorCode,
   CrossSectionInput,
   CrossSectionPlanResult,
   CrossSectionSlice,
@@ -28,8 +30,27 @@ function countDeckCoverage(
 }
 
 /**
- * Plan a symmetric or asymmetric road taper entering and exiting a fixed bridge opening.
- * Rejects short approaches or impossible openings with `zeroWrite: true` and exact endpoint deficits.
+ * Evaluate the discrete carriageway width at `distance` blocks outward from a bridge socket.
+ * Matches Rust `Transition::at(distance)` exactly (`distance === 0` is the bridge interior).
+ */
+export function carriagewayAtDistance(
+  distance: number,
+  outerCarriageway: number,
+  innerCarriageway: number,
+  effectiveRun: number,
+): number {
+  if (effectiveRun === 0 || distance >= effectiveRun) {
+    return outerCarriageway;
+  }
+  const steps = Math.floor((outerCarriageway - innerCarriageway) / 2);
+  const recovered = Math.floor((steps * distance + Math.floor(effectiveRun / 2)) / effectiveRun);
+  return innerCarriageway + 2 * recovered;
+}
+
+/**
+ * Plan a symmetric per-block road taper entering and exiting a fixed bridge opening.
+ * Rejects invalid profiles, insufficient openings, odd parity shifts (`half_block_shift`),
+ * and short approaches with `zeroWrite: true`, explicit endpoint diagnostics, and suggested fixes.
  */
 export function planBridgeCrossSection(input: CrossSectionInput): CrossSectionPlanResult {
   const mirrored = Boolean(input.mirrored);
@@ -37,6 +58,8 @@ export function planBridgeCrossSection(input: CrossSectionInput): CrossSectionPl
   const left = mirrored ? input.rightSidewalk : input.leftSidewalk;
   const right = mirrored ? input.leftSidewalk : input.rightSidewalk;
   const outerCarriageway = input.carriageway;
+  const nApproach = mirrored ? input.southApproach : input.northApproach;
+  const sApproach = mirrored ? input.northApproach : input.southApproach;
   const northStyle = input.northStyle ?? 'victorian_harbor';
   const southStyle = input.southStyle ?? northStyle;
   const conflictMode = input.conflictMode ?? 'transition';
@@ -46,84 +69,152 @@ export function planBridgeCrossSection(input: CrossSectionInput): CrossSectionPl
 
   const diagnostics: string[] = [];
   const blockedEnds: BlockedEndDiagnostic[] = [];
+  let errorCode: CrossSectionErrorCode | undefined;
 
-  // Preserve both sidewalks; NEVER eat one sidewalk to fit a narrow opening.
-  const requiredMinSidewalk = Math.max(0, input.minSidewalk);
-  const minPossibleLeft = Math.max(left, requiredMinSidewalk);
-  const minPossibleRight = Math.max(right, requiredMinSidewalk);
-  const interiorCarriageway = Math.min(
-    outerCarriageway,
-    input.openingWidth - minPossibleLeft - minPossibleRight,
-  );
-  const needsTaper = interiorCarriageway < outerCarriageway;
-
-  if (interiorCarriageway < input.minCarriageway) {
-    const deficit = input.minCarriageway - interiorCarriageway;
-    diagnostics.push(
-      `桥洞净宽 ${input.openingWidth} 格不足以同时保留左右人行道 (${minPossibleLeft}+${minPossibleRight}) 与最小车行道 (${input.minCarriageway})，差额 ${deficit} 格；禁止吞掉人行道或拆塔`,
-    );
-    blockedEnds.push(
-      {
-        end: 'north',
-        required: minPossibleLeft + input.minCarriageway + minPossibleRight,
-        available: input.openingWidth,
-        deficit,
-        reason: '桥洞净宽不足，无法在保留两侧人行道的前提下满足最小车行道',
-        suggestedParams: ['openingWidth', 'minCarriageway'],
-      },
-      {
-        end: 'south',
-        required: minPossibleLeft + input.minCarriageway + minPossibleRight,
-        available: input.openingWidth,
-        deficit,
-        reason: '桥洞净宽不足，无法在保留两侧人行道的前提下满足最小车行道',
-        suggestedParams: ['openingWidth', 'minCarriageway'],
-      },
-    );
-  }
-
-  // Check available approach length at both ends when tapering is required.
-  const nApproach = mirrored ? input.southApproach : input.northApproach;
-  const sApproach = mirrored ? input.northApproach : input.southApproach;
-  if (needsTaper) {
-    if (nApproach < input.requiredApproach) {
-      const deficit = input.requiredApproach - nApproach;
-      blockedEnds.push({
-        end: 'north',
-        required: input.requiredApproach,
-        available: nApproach,
-        deficit,
-        reason: `北端引道长度 ${nApproach} 格不足（需要 ${input.requiredApproach} 格，差额 ${deficit} 格）`,
-        suggestedParams: ['northApproach', 'openingWidth', 'requiredApproach'],
-      });
-      diagnostics.push(`受阻端 north：需要引道 ${input.requiredApproach} 格，实际 ${nApproach} 格`);
-    }
-    if (sApproach < input.requiredApproach) {
-      const deficit = input.requiredApproach - sApproach;
-      blockedEnds.push({
-        end: 'south',
-        required: input.requiredApproach,
-        available: sApproach,
-        deficit,
-        reason: `南端引道长度 ${sApproach} 格不足（需要 ${input.requiredApproach} 格，差额 ${deficit} 格）`,
-        suggestedParams: ['southApproach', 'openingWidth', 'requiredApproach'],
-      });
-      diagnostics.push(`受阻端 south：需要引道 ${input.requiredApproach} 格，实际 ${sApproach} 格`);
-    }
-  }
-
-  // Compute centerline invariance for symmetric & lateral offsets for asymmetric sidewalks.
   const totalOuter = left + outerCarriageway + right;
   const halfOuter = totalOuter / 2;
   const leftOffsetFromCenter = left - halfOuter;
   const rightOffsetFromCenter = halfOuter - right;
-  // Carriageway midpoint shift relative to bridge center (0 when left === right).
-  const carriagewayCenterOuter = left + outerCarriageway / 2 - halfOuter;
-  const carriagewayCenterInner =
-    left +
-    Math.max(0, interiorCarriageway) / 2 -
-    (left + Math.max(0, interiorCarriageway) + right) / 2;
-  const centerlineShift = Number((carriagewayCenterInner - carriagewayCenterOuter).toFixed(4));
+
+  const requiredMinSidewalk = Math.max(0, input.minSidewalk);
+  const requiredOpening = left + right + input.minCarriageway;
+  let difference = 0;
+  let interiorCarriageway = outerCarriageway;
+  let effectiveRun = 0;
+  let centerlineShift = 0;
+
+  if (
+    input.minCarriageway <= 0 ||
+    outerCarriageway < input.minCarriageway ||
+    left < 0 ||
+    right < 0 ||
+    left < requiredMinSidewalk ||
+    right < requiredMinSidewalk
+  ) {
+    errorCode = 'invalid_profile';
+    const fix = `确保最小车行道 >= 1、外侧车行道 >= 最小车行道，且左右步道均 >= ${requiredMinSidewalk} 格`;
+    diagnostics.push(`断面参数无效：${fix}`);
+    blockedEnds.push(
+      {
+        end: 'north',
+        required: Math.max(input.minCarriageway, requiredMinSidewalk),
+        available: Math.min(outerCarriageway, left, right),
+        deficit: 1,
+        reason: '道路外侧断面或最小步道/车行道参数无效',
+        suggestedParams: ['leftSidewalk', 'carriageway', 'rightSidewalk', 'minCarriageway'],
+        suggestedFix: fix,
+      },
+      {
+        end: 'south',
+        required: Math.max(input.minCarriageway, requiredMinSidewalk),
+        available: Math.min(outerCarriageway, left, right),
+        deficit: 1,
+        reason: '道路外侧断面或最小步道/车行道参数无效',
+        suggestedParams: ['leftSidewalk', 'carriageway', 'rightSidewalk', 'minCarriageway'],
+        suggestedFix: fix,
+      },
+    );
+  } else if (input.openingWidth < requiredOpening) {
+    errorCode = 'insufficient_width';
+    const deficit = requiredOpening - input.openingWidth;
+    const fix = `将桥洞净宽至少增至 ${requiredOpening} 格（当前 ${input.openingWidth} 格，差 ${deficit} 格）`;
+    diagnostics.push(
+      `桥洞净宽 ${input.openingWidth} 格不足以同时保留左右人行道 (${left}+${right}) 与最小车行道 (${input.minCarriageway})，差额 ${deficit} 格；禁止吞掉人行道或拆塔`,
+    );
+    blockedEnds.push(
+      {
+        end: 'north',
+        required: requiredOpening,
+        available: input.openingWidth,
+        deficit,
+        reason: '桥洞净宽不足，无法在保留两侧人行道的前提下满足最小车行道',
+        suggestedParams: ['openingWidth', 'minCarriageway'],
+        suggestedFix: fix,
+      },
+      {
+        end: 'south',
+        required: requiredOpening,
+        available: input.openingWidth,
+        deficit,
+        reason: '桥洞净宽不足，无法在保留两侧人行道的前提下满足最小车行道',
+        suggestedParams: ['openingWidth', 'minCarriageway'],
+        suggestedFix: fix,
+      },
+    );
+    interiorCarriageway = Math.max(0, input.openingWidth - left - right);
+  } else {
+    difference = Math.max(0, totalOuter - input.openingWidth);
+    if (difference % 2 !== 0) {
+      errorCode = 'half_block_shift';
+      centerlineShift = 0.5;
+      const lowerEven = Math.max(requiredOpening, input.openingWidth - 1);
+      const upperEven = input.openingWidth + 1;
+      const fix =
+        lowerEven === input.openingWidth - 1
+          ? `将桥洞净宽调整为 ${lowerEven} 或 ${upperEven} 格以保持左右逐格对称`
+          : `将桥洞净宽调整为 ${upperEven} 格以保持左右逐格对称`;
+      diagnostics.push(
+        `外宽 ${totalOuter} 与桥洞净宽 ${input.openingWidth} 的差值为奇数 (${difference})，无法在整格网格上对称居中（HalfBlockShift）；${fix}`,
+      );
+      blockedEnds.push(
+        {
+          end: 'north',
+          required: upperEven,
+          available: input.openingWidth,
+          deficit: 1,
+          reason: `外宽 ${totalOuter} 与桥洞 ${input.openingWidth} 奇偶差导致半格偏移（HalfBlockShift），拒绝单侧吞格`,
+          suggestedParams: ['openingWidth', 'carriageway'],
+          suggestedFix: fix,
+        },
+        {
+          end: 'south',
+          required: upperEven,
+          available: input.openingWidth,
+          deficit: 1,
+          reason: `外宽 ${totalOuter} 与桥洞 ${input.openingWidth} 奇偶差导致半格偏移（HalfBlockShift），拒绝单侧吞格`,
+          suggestedParams: ['openingWidth', 'carriageway'],
+          suggestedFix: fix,
+        },
+      );
+      interiorCarriageway = outerCarriageway - difference;
+    } else {
+      interiorCarriageway = outerCarriageway - difference;
+      effectiveRun = difference === 0 ? 0 : Math.max(input.requiredApproach, difference / 2);
+
+      if (effectiveRun > 0) {
+        if (nApproach < effectiveRun) {
+          errorCode = 'short_approach';
+          const deficit = effectiveRun - nApproach;
+          const fix = `将北端引道至少增至 ${effectiveRun} 格（当前 ${nApproach} 格，差 ${deficit} 格）`;
+          blockedEnds.push({
+            end: 'north',
+            required: effectiveRun,
+            available: nApproach,
+            deficit,
+            reason: `北端引道长度 ${nApproach} 格不足（需要 ${effectiveRun} 格，差额 ${deficit} 格）`,
+            suggestedParams: ['northApproach', 'openingWidth', 'requiredApproach'],
+            suggestedFix: fix,
+          });
+          diagnostics.push(`受阻端 north：${fix}`);
+        }
+        if (sApproach < effectiveRun) {
+          errorCode = 'short_approach';
+          const deficit = effectiveRun - sApproach;
+          const fix = `将南端引道至少增至 ${effectiveRun} 格（当前 ${sApproach} 格，差 ${deficit} 格）`;
+          blockedEnds.push({
+            end: 'south',
+            required: effectiveRun,
+            available: sApproach,
+            deficit,
+            reason: `南端引道长度 ${sApproach} 格不足（需要 ${effectiveRun} 格，差额 ${deficit} 格）`,
+            suggestedParams: ['southApproach', 'openingWidth', 'requiredApproach'],
+            suggestedFix: fix,
+          });
+          diagnostics.push(`受阻端 south：${fix}`);
+        }
+      }
+    }
+  }
 
   const styleDetected = northStyle !== southStyle;
   const styleSummary = !styleDetected
@@ -149,20 +240,12 @@ export function planBridgeCrossSection(input: CrossSectionInput): CrossSectionPl
       if (z < deckMin[2]) {
         zone = 'north_approach';
         const dist = deckMin[2] - z; // 1 near bridge, nApproach far
-        const t = nApproach > 1 ? (dist - 1) / (nApproach - 1) : 1;
-        cWidth =
-          dist >= input.requiredApproach
-            ? outerCarriageway
-            : Math.round(resolvedInnerC + (outerCarriageway - resolvedInnerC) * t);
+        cWidth = carriagewayAtDistance(dist, outerCarriageway, resolvedInnerC, effectiveRun);
         style = conflictMode === 'follow_south' ? southStyle : northStyle;
       } else if (z > deckMax[2]) {
         zone = 'south_approach';
         const dist = z - deckMax[2];
-        const t = sApproach > 1 ? (dist - 1) / (sApproach - 1) : 1;
-        cWidth =
-          dist >= input.requiredApproach
-            ? outerCarriageway
-            : Math.round(resolvedInnerC + (outerCarriageway - resolvedInnerC) * t);
+        cWidth = carriagewayAtDistance(dist, outerCarriageway, resolvedInnerC, effectiveRun);
         style = conflictMode === 'follow_north' ? northStyle : southStyle;
       } else {
         style = !styleDetected
@@ -188,6 +271,8 @@ export function planBridgeCrossSection(input: CrossSectionInput): CrossSectionPl
   return {
     ok,
     zeroWrite: !ok,
+    ...(errorCode ? { errorCode } : {}),
+    effectiveRun,
     travelAxis,
     mirrored,
     outer: [left, outerCarriageway, right],

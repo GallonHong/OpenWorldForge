@@ -31,3 +31,27 @@ pnpm check
 
 - 与 Codex Rust 道路核心（`crates/world/src/roads.rs`）、桌面主入口（`apps/desktop/src/main.tsx`）与 IPC 的统一接线。
 - Windows WebView2 构建/桌面 E2E 与真实 Minecraft 客户端实机加载。
+
+## 5. 第 2 版返工 · 统一引道断面（逐格对齐 Rust `Transition::fit / at`）
+
+- 基线：`feature/p1-18-road-styles` @ `00716b4a1cd8f62e29fe9ae581c6c6e9f5fae2d7`
+- 依据：`origin/main:.agents/tasks/P1-18-gemini.md`（Revision 2）与 `docs/qa/P1-17-20-PREINTEGRATION.md`
+- 关键改动：
+  1. `packages/client/src/road-styles/cross-section.ts` & `types.ts`：
+     - 新增 `carriagewayAtDistance` 与 `CrossSectionErrorCode`（`invalid_profile` / `insufficient_width` / `half_block_shift` / `short_approach`）和 `effectiveRun`、`suggestedFix`。
+     - 严格按 `crates/world/src/roads.rs`（`Transition::fit / at`）实现左右逐格对称收放：奇偶差无法整格居中时明确拒绝（`half_block_shift`、`centerlineShift = 0.5`、`zeroWrite = true`、`slices = []`）并给出修正宽度建议；无收窄时 `effectiveRun = 0` 直通放行；过渡段使用 `floor((steps * dist + floor(run / 2)) / run)`。
+  2. `packages/client/src/road-styles/fixtures.ts`、`ui-viewmodel.ts`、`apps/desktop/src/road-styles/CrossSectionPreview.tsx`：
+     - 新增 `opening_12_half_block_shift`、`opening_13_passthrough`、`long_approach_12` 固定样本；
+     - 界面通过 `formatApproachSequence` 展示批准的离散过渡序列，拒绝时明确标示冲突端、错误码与修正建议；保持既有锁定与显式 `none` 逻辑不变。
+  3. 逐格核对表（对比 `79143ee:crates/world/src/roads.rs`）：
+
+| 测试输入 | 旧版界面草稿 | 第 2 版（现已与 Rust 一致） | Rust 核心 |
+| --- | --- | --- | --- |
+| 桥洞宽 11（`2+9+2`），北/南由近到远第 1–8 格 | `7,7,8,8,8,8,9,9` | `7,7,7,9,9,9,9,9` | `7,7,7,9,9,9,9,9` |
+| 其余不变，桥洞宽 12 | 通过，偏移报 0 | 拒绝，`half_block_shift`，提示改为 11 或 13 | 拒绝，`HalfBlockShift` |
+| 桥洞宽 13（短引道 2 格） | — | 通过，`effectiveRun=0`，全宽 9 直通 | 通过，`run=0` |
+| 长引道 12 格（需要 8 格） | — | `7,7,7,9,9,9,9,9,9,9,9,9` | 同上 |
+| 镜像非对称（`1+9+3`, 引道 10/8） | — | `3+9+1`，北 8 / 南 10 全段逐格一致 | 同上 |
+| 多级收窄（`2+11+2` → 11，差 4） | — | `7,9,9,9,9,11,11,11` | 同上 |
+
+- 尚未验证项：由 Codex 在集成主线后统一接线 `apps/desktop/src/main.tsx` 并执行 Windows WebView2 桌面端联验及真实 Minecraft 客户端验证。

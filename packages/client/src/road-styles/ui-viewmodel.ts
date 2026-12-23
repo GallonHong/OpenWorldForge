@@ -90,8 +90,20 @@ export function buildCrossSectionSegments(
 
 export function summarizeCrossSectionStatus(plan: CrossSectionPlanResult): string {
   if (!plan.ok) {
-    const ends = plan.blockedEnds.map((b) => `${b.end}(差${b.deficit})`).join('、');
-    return `已拒绝（零写入）· 受阻端：${ends}`;
+    const ends = plan.blockedEnds
+      .map((b) => `${b.end}(差${b.deficit}${b.suggestedFix ? `，${b.suggestedFix}` : ''})`)
+      .join('、');
+    const code = plan.errorCode ? ` [${plan.errorCode}]` : '';
+    return `已拒绝（零写入）${code} · 受阻端：${ends}`;
   }
-  return `可应用 · 外宽 ${plan.outer.join('+')} → 洞内 ${plan.interior.join('+')} · ${plan.deckCells} 格 / ${plan.deckPages} 页`;
+  return `可应用 · 外宽 ${plan.outer.join('+')} → 洞内 ${plan.interior.join('+')} · 过渡 ${plan.effectiveRun} 格 · ${plan.deckCells} 格 / ${plan.deckPages} 页`;
+}
+
+export function formatApproachSequence(
+  plan: CrossSectionPlanResult,
+  zone: 'north_approach' | 'south_approach',
+): string {
+  const widths = plan.slices.filter((s) => s.zone === zone).map((s) => s.carriageway);
+  if (zone === 'north_approach') widths.reverse();
+  return widths.join('·');
 }

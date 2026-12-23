@@ -9,6 +9,9 @@ export const SMART_BRIDGE_ROAD_FIXTURE = smartBridgeContract;
 export type RoadScenarioId =
   | 's03_harbor_to_modern'
   | 's04_standard_13_to_11'
+  | 'opening_12_half_block_shift'
+  | 'opening_13_passthrough'
+  | 'long_approach_12'
   | 'asymmetric_1_9_3'
   | 'short_approach_north'
   | 'mirrored_asymmetric'
@@ -70,6 +73,40 @@ export const ROAD_SCENARIOS: Readonly<Record<RoadScenarioId, RoadScenarioSpec>> 
     description: '两端 2+9+2，桥洞净宽 11 格收敛为 2+7+2，中心线不偏移，单端引道 8 格。',
     layers: createS03BaseLayers(),
     crossSection: BASE_CROSS_SECTION,
+  },
+  opening_12_half_block_shift: {
+    id: 'opening_12_half_block_shift',
+    label: '奇偶差阻断（13→12 半格偏移）',
+    description:
+      '外宽 13 对净宽 12 差 1 格，无法整格对称居中，返回 half_block_shift 并提示改为 11 或 13。',
+    layers: createS03BaseLayers(),
+    crossSection: {
+      ...BASE_CROSS_SECTION,
+      openingWidth: 12,
+    },
+  },
+  opening_13_passthrough: {
+    id: 'opening_13_passthrough',
+    label: '直通无收窄（13→13）',
+    description: '净宽等于外宽时无需收窄（effectiveRun=0），短引道也保持全宽通行。',
+    layers: createS03BaseLayers(),
+    crossSection: {
+      ...BASE_CROSS_SECTION,
+      openingWidth: 13,
+      northApproach: 2,
+      southApproach: 2,
+    },
+  },
+  long_approach_12: {
+    id: 'long_approach_12',
+    label: '长引道（北 12 / 南 12）',
+    description: '过渡段仅占近桥 8 格（7·7·7·9·9·9·9·9），远端 4 格保持外宽 9。',
+    layers: createS03BaseLayers(),
+    crossSection: {
+      ...BASE_CROSS_SECTION,
+      northApproach: 12,
+      southApproach: 12,
+    },
   },
   asymmetric_1_9_3: {
     id: 'asymmetric_1_9_3',

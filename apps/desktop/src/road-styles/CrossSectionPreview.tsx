@@ -2,6 +2,7 @@ import { ArrowLeftRight, AlertTriangle } from 'lucide-react';
 import { Foldout, Property, ToolButton } from '@owf/ui';
 import {
   buildCrossSectionSegments,
+  formatApproachSequence,
   summarizeCrossSectionStatus,
   type CrossSectionPlanResult,
 } from '../../../../packages/client/src/road-styles';
@@ -69,6 +70,11 @@ export function CrossSectionPreview({ plan, onToggleMirror }: CrossSectionPrevie
       </div>
 
       <Property label="桥面覆盖">{`${plan.deckCells} 格 / ${plan.deckPages} 页`}</Property>
+      {plan.ok && (
+        <Property label="过渡序列">
+          {`北 ${formatApproachSequence(plan, 'north_approach')} · 南 ${formatApproachSequence(plan, 'south_approach')}`}
+        </Property>
+      )}
       <Property label="风格衔接">{plan.styleConflict.summary}</Property>
 
       {plan.blockedEnds.length > 0 && (
@@ -77,7 +83,9 @@ export function CrossSectionPreview({ plan, onToggleMirror }: CrossSectionPrevie
             <li key={b.end}>
               <AlertTriangle size={14} aria-hidden="true" />
               <span>
-                {b.reason}（可调参数：{b.suggestedParams.join('、')}）
+                {b.reason}
+                {b.suggestedFix ? `；建议修正：${b.suggestedFix}` : ''}
+                （可调参数：{b.suggestedParams.join('、')}）
               </span>
             </li>
           ))}

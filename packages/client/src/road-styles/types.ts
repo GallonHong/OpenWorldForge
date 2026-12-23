@@ -91,6 +91,9 @@ export interface CrossSectionInput {
   readonly deckMax?: readonly [number, number, number];
 }
 
+export type CrossSectionErrorCode =
+  'invalid_profile' | 'insufficient_width' | 'half_block_shift' | 'short_approach';
+
 export interface BlockedEndDiagnostic {
   readonly end: 'north' | 'south';
   readonly required: number;
@@ -98,6 +101,7 @@ export interface BlockedEndDiagnostic {
   readonly deficit: number;
   readonly reason: string;
   readonly suggestedParams: readonly string[];
+  readonly suggestedFix?: string;
 }
 
 export interface CrossSectionSlice {
@@ -113,6 +117,8 @@ export interface CrossSectionSlice {
 export interface CrossSectionPlanResult {
   readonly ok: boolean;
   readonly zeroWrite: boolean;
+  readonly errorCode?: CrossSectionErrorCode;
+  readonly effectiveRun: number;
   readonly travelAxis: '+Z' | '-Z';
   readonly mirrored: boolean;
   readonly outer: readonly [number, number, number];
