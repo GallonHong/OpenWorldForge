@@ -3,7 +3,14 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assignment, progress, claim, release, nextAssignment } from './agent-check.mjs';
+import {
+  assignment,
+  progress,
+  claim,
+  release,
+  nextAssignment,
+  parallelAssignment,
+} from './agent-check.mjs';
 const manifest =
   'Round: P1-13\nRevision: 1\nState: ACTIVE\ngemini: feature/p1-13-shelf\ncodex: feature/p1-13-core';
 test('only distinct scoped feature branches can be assigned', () => {
@@ -34,6 +41,33 @@ test('next work requires own completed handoff, active main and matching predece
   assert.throws(() => nextAssignment(manifest, ready, next));
   assert.equal(nextAssignment(active, ready, next).branches.codex, 'feature/p1-14-core');
   assert.equal(nextAssignment(active, ready, next.replace('ACTIVE', 'PAUSED')).state, 'PAUSED');
+});
+test('parallel rounds are explicit, scoped, ordered and respect pauses', () => {
+  const active = manifest + '\nNext: P1-14\nParallel: P1-14 P1-15';
+  const a = manifest.replaceAll('1-13', '1-14') + '\nAfter: P1-13\nNext: P1-15';
+  const b = manifest.replaceAll('1-13', '1-15') + '\nAfter: P1-14';
+  const read = (id) => (id === 'P1-14' ? a : b);
+  assert.equal(parallelAssignment(active, 'P1-15', read).round, 'P1-15');
+  for (const id of ['P1-13', 'P1-16', '../P1-14'])
+    assert.throws(() => parallelAssignment(active, id, read));
+  for (const text of [
+    manifest,
+    active.replace('ACTIVE', 'PAUSED'),
+    active.replace('Next: P1-14', 'Next: P1-15'),
+    active.replace('P1-14 P1-15', 'P1-14 P1-14'),
+  ])
+    assert.throws(() => parallelAssignment(text, 'P1-14', read));
+  assert.throws(() =>
+    parallelAssignment(active, 'P1-15', (id) => read(id).replace('ACTIVE', 'PAUSED')),
+  );
+  assert.throws(() =>
+    parallelAssignment(active, 'P1-15', (id) => read(id).replace('After: P1-14', 'After: P1-11')),
+  );
+  assert.equal(
+    parallelAssignment(active, 'P1-14', () => a.replace('ACTIVE', 'PAUSED')).state,
+    'PAUSED',
+  );
+  assert.throws(() => nextAssignment(active, 'IN_PROGRESS', a));
 });
 test('concurrent runs cannot claim or release the same task', () => {
   const dir = mkdtempSync(join(tmpdir(), 'owf-check-'));

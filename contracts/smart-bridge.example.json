@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "assetId": "harbor-bridge",
+  "version": 1,
+  "instances": ["bridge-a", "bridge-b"],
+  "deck": {
+    "min": [-5, 68, -8],
+    "max": [5, 68, 8],
+    "north": [0, 68, -8],
+    "south": [0, 68, 8],
+    "waterY": 60,
+    "minAirBelow": 7
+  },
+  "road": {
+    "left": 2,
+    "carriageway": 9,
+    "right": 2,
+    "minCarriageway": 7,
+    "opening": 11,
+    "approach": 8
+  },
+  "style": {
+    "world": "harbor",
+    "road": "modern",
+    "instanceMarking": "none",
+    "lockedLamp": "gas"
+  },
+  "protectedTree": [18, 65, -18],
+  "expected": {
+    "interior": [2, 7, 2],
+    "outer": [2, 9, 2],
+    "deckCells": 187,
+    "deckPages": 4
+  }
+}
