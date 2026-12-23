@@ -68,4 +68,36 @@ describe('suitability (P1-26)', () => {
       expect(res.ok).toBe(false);
     }
   });
+
+  it('excludes candidates with negative, non-finite, null, or out-of-bounds spatial facts instead of ranking them', () => {
+    const negDist = S1898_HAND_CANDIDATES.map((c, i) =>
+      i === 0 ? { ...c, distanceToRoad: -5 } : c,
+    );
+    const resNeg = evaluateSuitability(negDist, SUITABILITY_PRESETS.warehouse);
+    expect(resNeg.ok).toBe(true);
+    expect(resNeg.winnerId).toBe('B');
+    expect(resNeg.ranked.map((c) => c.id)).toEqual(['B']);
+    const excludedA = resNeg.excluded.find((c) => c.id === 'A');
+    expect(excludedA?.excludeCode).toBe('invalid_spatial_fact');
+    expect(excludedA?.totalScore).toBeNull();
+    expect(excludedA?.excludeReason).toContain('distanceToRoad=-5');
+
+    const badVariants = [
+      { ...S1898_HAND_CANDIDATES[0]!, earthworkCells: -2 },
+      { ...S1898_HAND_CANDIDATES[0]!, distanceToRoad: Number.NaN },
+      { ...S1898_HAND_CANDIDATES[0]!, earthworkCells: Number.POSITIVE_INFINITY },
+      { ...S1898_HAND_CANDIDATES[0]!, distanceToRoad: null as unknown as number },
+      { ...S1898_HAND_CANDIDATES[0]!, anchor: [2_147_483_648, 64, 0] as const },
+    ];
+    for (const bad of badVariants) {
+      const r = evaluateSuitability(
+        [bad, S1898_HAND_CANDIDATES[1]!],
+        SUITABILITY_PRESETS.warehouse,
+      );
+      expect(r.winnerId).toBe('B');
+      expect(r.excluded.some((e) => e.id === 'A' && e.excludeCode === 'invalid_spatial_fact')).toBe(
+        true,
+      );
+    }
+  });
 });

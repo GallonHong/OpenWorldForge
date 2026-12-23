@@ -8,6 +8,37 @@ import type {
 } from './types';
 
 export const MAX_RULE_WEIGHT = 100;
+export const MAX_DISTANCE_TO_ROAD = 65_536;
+export const MAX_EARTHWORK_CELLS = 1_048_576;
+const I32_MIN = -2_147_483_648;
+const I32_MAX = 2_147_483_647;
+
+function validateCandidateFacts(c: SuitabilityCandidateInput): string | null {
+  if (
+    !Array.isArray(c.anchor) ||
+    c.anchor.length !== 3 ||
+    !c.anchor.every((v) => Number.isSafeInteger(v) && v >= I32_MIN && v <= I32_MAX)
+  ) {
+    return `候选 ${c.id} 锚点坐标非法（anchor=${JSON.stringify(c.anchor)}，须为 i32 安全整数三元组）`;
+  }
+  if (
+    typeof c.distanceToRoad !== 'number' ||
+    !Number.isFinite(c.distanceToRoad) ||
+    c.distanceToRoad < 0 ||
+    c.distanceToRoad > MAX_DISTANCE_TO_ROAD
+  ) {
+    return `候选 ${c.id} 在 [${c.anchor.join(', ')}] 的 distanceToRoad=${String(c.distanceToRoad)} 非法（须为 0..${MAX_DISTANCE_TO_ROAD} 有限数）`;
+  }
+  if (
+    typeof c.earthworkCells !== 'number' ||
+    !Number.isFinite(c.earthworkCells) ||
+    c.earthworkCells < 0 ||
+    c.earthworkCells > MAX_EARTHWORK_CELLS
+  ) {
+    return `候选 ${c.id} 在 [${c.anchor.join(', ')}] 的 earthworkCells=${String(c.earthworkCells)} 非法（须为 0..${MAX_EARTHWORK_CELLS} 有限数）`;
+  }
+  return null;
+}
 
 export const SUITABILITY_PRESETS: Readonly<Record<'warehouse' | 'residence', SuitabilityWeights>> =
   Object.freeze({
@@ -115,6 +146,22 @@ export function evaluateSuitability(
   const ranked: ScoredCandidate[] = [];
   const excluded: ScoredCandidate[] = [];
   for (const c of candidates) {
+    const factError = validateCandidateFacts(c);
+    if (factError) {
+      excluded.push({
+        id: c.id,
+        label: c.label,
+        anchor: c.anchor,
+        eligible: false,
+        distanceCost: 0,
+        earthworkCost: 0,
+        totalScore: null,
+        excludeCode: 'invalid_spatial_fact',
+        excludeReason: factError,
+        conflictCoords: Array.isArray(c.anchor) && c.anchor.length === 3 ? [c.anchor] : [],
+      });
+      continue;
+    }
     if (c.protectedConflicts.length > 0) {
       excluded.push({
         id: c.id,
@@ -124,6 +171,7 @@ export function evaluateSuitability(
         distanceCost: c.distanceToRoad * wD,
         earthworkCost: c.earthworkCells * wF,
         totalScore: null,
+        excludeCode: 'protected_conflict',
         excludeReason: `覆盖受保护坐标（首个 [${c.protectedConflicts[0]!.join(', ')}]）`,
         conflictCoords: c.protectedConflicts,
       });
@@ -131,6 +179,27 @@ export function evaluateSuitability(
     }
     const distanceCost = c.distanceToRoad * wD;
     const earthworkCost = c.earthworkCells * wF;
+    const totalScore = distanceCost + earthworkCost;
+    if (
+      !Number.isFinite(distanceCost) ||
+      !Number.isFinite(earthworkCost) ||
+      !Number.isFinite(totalScore) ||
+      totalScore < 0
+    ) {
+      excluded.push({
+        id: c.id,
+        label: c.label,
+        anchor: c.anchor,
+        eligible: false,
+        distanceCost: 0,
+        earthworkCost: 0,
+        totalScore: null,
+        excludeCode: 'invalid_spatial_fact',
+        excludeReason: `候选 ${c.id} 在 [${c.anchor.join(', ')}] 计算代价非法`,
+        conflictCoords: [c.anchor],
+      });
+      continue;
+    }
     ranked.push({
       id: c.id,
       label: c.label,
@@ -138,7 +207,7 @@ export function evaluateSuitability(
       eligible: true,
       distanceCost,
       earthworkCost,
-      totalScore: distanceCost + earthworkCost,
+      totalScore,
       conflictCoords: [],
     });
   }

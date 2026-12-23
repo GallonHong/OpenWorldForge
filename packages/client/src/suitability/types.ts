@@ -49,6 +49,7 @@ export interface ScoredCandidate {
   readonly distanceCost: number;
   readonly earthworkCost: number;
   readonly totalScore: number | null; // lower is better; null if excluded
+  readonly excludeCode?: 'protected_conflict' | 'invalid_spatial_fact';
   readonly excludeReason?: string;
   readonly conflictCoords: readonly Point3[];
 }
