@@ -72,6 +72,58 @@ fn insufficient_space_identifies_which_approach_fails() {
     assert_eq!(Transition::fit(ROAD, 15, 7, 8, [0, 0]).unwrap().at(0), ROAD);
 }
 #[test]
+fn taper_uses_the_required_run_not_the_available_approach_length() {
+    let asymmetric = Section {
+        left: 1,
+        right: 3,
+        ..ROAD
+    };
+    for outer in [ROAD, asymmetric, asymmetric.mirrored()] {
+        for available in [[8, 8], [12, 16], [16, 8]] {
+            let fit = Transition::fit(outer, 11, 7, 8, available).unwrap();
+            for (distance, width) in [7, 7, 7, 7, 9, 9, 9, 9, 9].into_iter().enumerate() {
+                assert_eq!(
+                    fit.at(distance as u16),
+                    Section {
+                        carriageway: width,
+                        ..outer
+                    }
+                );
+            }
+            for length in available {
+                assert_eq!(fit.at(length), outer);
+            }
+            assert_eq!(
+                Transition::fit(outer, 12, 7, 8, available).unwrap_err(),
+                FitError::HalfBlockShift
+            );
+            let unchanged = Transition::fit(outer, 13, 7, 8, available).unwrap();
+            assert!((0..=16).all(|distance| unchanged.at(distance) == outer));
+        }
+    }
+}
+
+#[test]
+fn two_blocks_per_side_are_recovered_in_symmetric_pairs() {
+    let wide = Section {
+        carriageway: 11,
+        ..ROAD
+    };
+    let fit = Transition::fit(wide, 11, 7, 8, [8, 8]).unwrap();
+    let actual = (0..=8).map(|d| fit.at(d).carriageway).collect::<Vec<_>>();
+    assert_eq!(actual, [7, 7, 9, 9, 9, 9, 11, 11, 11]);
+    let short = Transition::fit(wide, 11, 7, 1, [2, 1]).unwrap_err();
+    assert_eq!(
+        short,
+        FitError::ShortApproach {
+            end: End::South,
+            required: 2,
+            available: 1
+        }
+    );
+}
+
+#[test]
 fn mirrored_asymmetric_section_and_large_ramp_are_stable() {
     let a = Section {
         left: 1,
