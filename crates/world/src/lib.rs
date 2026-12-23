@@ -1,5 +1,6 @@
 //! Shared constants for the world grid. Coordinates refer to blocks, not pixels.
 pub mod block;
+pub mod bridges;
 pub mod grid;
 pub mod palette;
 pub mod terrain;
