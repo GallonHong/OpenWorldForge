@@ -2,6 +2,7 @@
 mod asset;
 pub use asset::{AssetMeta, PlacementStats};
 mod bridge;
+pub mod building;
 mod entity;
 pub use entity::{EntitySummary, ItemSummary};
 mod schematic;
@@ -254,16 +255,31 @@ pub struct Status {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum Action {
-    Copy { source: Region },
-    Tool { tool: Tool },
-    Protect { min: [i32; 3], max: [i32; 3] },
+    // Only the Rust validator may construct this patch. IPC cannot deserialize it.
+    #[serde(skip)]
+    Building(Box<building::Prepared>),
+    Copy {
+        source: Region,
+    },
+    Tool {
+        tool: Tool,
+    },
+    Protect {
+        min: [i32; 3],
+        max: [i32; 3],
+    },
     Unlock,
-    Preview { stroke: Stroke },
+    Preview {
+        stroke: Stroke,
+    },
     Commit,
     Cancel,
     Undo,
     Redo,
-    Slice { low: i32, high: i32 },
+    Slice {
+        low: i32,
+        high: i32,
+    },
 }
 pub struct Editor {
     source: Vec<u8>,
@@ -393,6 +409,9 @@ impl Editor {
         }
         let cancel = matches!(action, Action::Cancel);
         match action {
+            Action::Building(prepared) => {
+                pending = Some(Step::Patch(prepared.0));
+            }
             Action::Copy { source } => {
                 copied = Some(self.capture(source)?);
             }
