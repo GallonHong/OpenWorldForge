@@ -3,7 +3,7 @@
 本目录定义 OpenWorldForge 早期 3D 建筑数据的采集、清洗、分桶、标注与验收标准，遵循 **「一份数据、两种用途」** 原则：
 
 - **短期直接可用**：清洗并标注好的 `.mcstructure` 可直接支撑 OpenWorldForge 模块化部件库、蓝图库与 Style Pack 设计；
-- **中长期直接训练**：可直接喂给第一阶段 `baseline-mcvoxelai` 基线探针与第二阶段 `part-gen` 语义槽 3D 小部件模型。
+- **中长期直接训练**：直接用于训练 [`ml/part-gen`](../part-gen/README.md) 语义槽 3D 小部件模型并充实 OpenWorldForge 模块化部件库。
 
 ---
 
