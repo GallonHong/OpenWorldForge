@@ -1,6 +1,6 @@
 # P1-14 · Gemini 负责 Arnis 真实地理输入
 
-先交付 P1-13 的剩余里程碑并确认 CI 通过。按 [接续规则](../WORKFLOW.md) 从含本任务的最新 origin/main 起步，基线、分支见[轮次文件](../rounds/P1-14.md)。专用 feature/p1-14-arnis，报告 .agents/reports/gemini/P1-14.md。每次按可验收阶段自主开发、测试并正常推送；执行前检查主线和其他分支，勿覆盖旧工作。只写 tools/arnis/、docs/qa/P1-14-ARNIS.md、必要的独立测试数据源码和自己的报告。Codex 负责 Rust 地形、tools/terrain/、共享契约和最终集成。暂不修改 GUI、会话、工作流、依赖清单、调度文件或其他分支。
+P1-13 已在集成分支修复并验收。按[协作约定](../WORKFLOW.md)执行当前任务，使用 `node tools/agent-check.mjs gemini --claim`，无需 `--next`。首次从最新 origin/main 起步，已有工作沿用原分支。见[当前轮次](../ACTIVE.md)。专用 feature/p1-14-arnis，报告 .agents/reports/gemini/P1-14.md。每次按可验收阶段自主开发、测试并正常推送；执行前检查主线和其他分支，勿覆盖旧工作。只写 tools/arnis/、docs/qa/P1-14-ARNIS.md、必要的独立测试数据源码和自己的报告。Codex 负责 Rust 地形、tools/terrain/、共享契约和最终集成。暂不修改 GUI、会话、工作流、依赖清单、调度文件或其他分支。
 
 ## 先查后写
 

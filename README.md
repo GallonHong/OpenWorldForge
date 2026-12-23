@@ -4,7 +4,9 @@
 
 OpenWorldForge is an early-stage desktop editor for Minecraft worlds. The desktop build edits local working copies and exports verified copies of imported Bedrock structures.
 
-> **P1-09 · Java 蓝图交换。** 打开 Java 区域 `.mca`、Sponge 蓝图 `.schem`、Litematica `.litematic`、Java 模板 `.nbt`、基岩结构 `.mcstructure`、工程 `.owfedit` 或石门示例。按 B 框选，Ctrl + C 复制，点选目标后 Ctrl + V 预览。支持移动、旋转镜像、线性阵列和洪水填充。Ctrl + S 保存工程，基岩结构和三种 Java 蓝图均可导出经回读校验的同格式副本。原文件保持只读。查看[操作与限制](docs/EDITING.md)、[资源包管理](docs/RESOURCE_PACKS.md)及[输入范围](docs/VOXEL_PREVIEW.md)。
+> **P1-13 · 本地素材库。** 从底栏打开[素材库](docs/EDITING.md#本地素材库p1-13)，添加并收藏结构。下次启动可在另一工程选择版本，拖到方块表面预览，确认后应用。查看 [Windows 验收与限制](docs/qa/P1-13-ASSET-LIBRARY.md)。
+
+> **编辑与交换。** 打开 Java 区域 `.mca`、Sponge 蓝图 `.schem`、Litematica `.litematic`、Java 模板 `.nbt`、基岩结构 `.mcstructure`、工程 `.owfedit` 或石门示例。按 B 框选，Ctrl + C 复制，点选目标后 Ctrl + V 预览。支持移动、旋转镜像、线性阵列和洪水填充。Ctrl + S 保存工程，基岩结构和三种 Java 蓝图均可导出经回读校验的同格式副本。原文件保持只读。查看[操作与限制](docs/EDITING.md)、[资源包管理](docs/RESOURCE_PACKS.md)及[输入范围](docs/VOXEL_PREVIEW.md)。
 
 **参与开发或交给 AI 前**，请读 [AGENTS.md](AGENTS.md) 和[复用决策表](docs/REUSE.md)。已有模块、并行开发边界、上游版本和验证样本均可从仓库内找到。
 
