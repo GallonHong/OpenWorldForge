@@ -39,6 +39,10 @@ export function buildCatalogFromBridgeSnapshot(raw: BridgeSnapshotRaw): BlockCat
     unmapped_target: 0,
     entity_restricted: 0,
     invalid_property: 0,
+    unsupported_version: 0,
+    unsupported_target_format: 0,
+    cross_platform_unverified: 0,
+    state_type_mismatch: 0,
   };
 
   // Java entries: 1,003 unique IDs, one card per ID (stair orientations collapsed into properties).
@@ -53,6 +57,7 @@ export function buildCatalogFromBridgeSnapshot(raw: BridgeSnapshotRaw): BlockCat
       name,
       defaultValue,
       allowedValues: [...allowedValues],
+      valueTypes: ['string'],
     }));
     const stateCount = fields.reduce((acc, [, , values]) => acc * values.length, 1);
     javaTotalStates += stateCount;
@@ -85,16 +90,24 @@ export function buildCatalogFromBridgeSnapshot(raw: BridgeSnapshotRaw): BlockCat
       stateCount,
       properties,
       writable,
+      hasCrossPlatformMapping: !anyUnmapped,
       restrictedReasons: reasons,
     });
   }
 
   // Bedrock entries: 696 distinct identifiers, 8,169 total states.
-  const bedrockGroups = new Map<string, { count: number; propValues: Map<string, Set<string>> }>();
+  const bedrockGroups = new Map<
+    string,
+    {
+      count: number;
+      propValues: Map<string, Set<string>>;
+      propTypes: Map<string, Set<'string' | 'number' | 'boolean'>>;
+    }
+  >();
   for (const [name, states] of raw.bedrockPalette) {
     let g = bedrockGroups.get(name);
     if (!g) {
-      g = { count: 0, propValues: new Map() };
+      g = { count: 0, propValues: new Map(), propTypes: new Map() };
       bedrockGroups.set(name, g);
     }
     g.count += 1;
@@ -105,6 +118,13 @@ export function buildCatalogFromBridgeSnapshot(raw: BridgeSnapshotRaw): BlockCat
         g.propValues.set(k, set);
       }
       set.add(String(v));
+      let tSet = g.propTypes.get(k);
+      if (!tSet) {
+        tSet = new Set();
+        g.propTypes.set(k, tSet);
+      }
+      const vt = typeof v === 'boolean' ? 'boolean' : typeof v === 'number' ? 'number' : 'string';
+      tSet.add(vt);
     }
   }
 
@@ -116,7 +136,8 @@ export function buildCatalogFromBridgeSnapshot(raw: BridgeSnapshotRaw): BlockCat
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([name, vals]) => {
         const sorted = [...vals].sort();
-        return { name, defaultValue: sorted[0] ?? '', allowedValues: sorted };
+        const types = [...(g.propTypes.get(name) ?? [])].sort();
+        return { name, defaultValue: sorted[0] ?? '', allowedValues: sorted, valueTypes: types };
       });
     const reasons: RestrictedReason[] = [];
     if (isEntityRestricted(bareId)) reasons.push('entity_restricted');
@@ -136,6 +157,7 @@ export function buildCatalogFromBridgeSnapshot(raw: BridgeSnapshotRaw): BlockCat
       stateCount: g.count,
       properties,
       writable,
+      hasCrossPlatformMapping: false,
       restrictedReasons: reasons,
     });
   }
@@ -143,6 +165,7 @@ export function buildCatalogFromBridgeSnapshot(raw: BridgeSnapshotRaw): BlockCat
   const javaMap = new Map(javaEntries.map((e) => [e.id, e]));
   const bedrockMap = new Map(bedrockEntries.map((e) => [e.id, e]));
 
+  const bedrockVersionStr = String(raw.bedrockVersion ?? 18087969);
   return {
     stats: {
       javaUniqueIds: javaEntries.length,
@@ -154,6 +177,10 @@ export function buildCatalogFromBridgeSnapshot(raw: BridgeSnapshotRaw): BlockCat
       bedrockWritableIds,
       bedrockRestrictedIds,
       restrictedReasonCounts: reasonCounts,
+    },
+    supportedVersions: {
+      java: ['1.20', '1.20.1'],
+      bedrock: [bedrockVersionStr, '1.20'],
     },
     java: javaEntries,
     bedrock: bedrockEntries,

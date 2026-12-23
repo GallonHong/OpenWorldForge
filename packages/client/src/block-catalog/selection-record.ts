@@ -1,7 +1,9 @@
 // Canonical typed selection record validation & per-project 9-slot hotbar persistence.
 import type {
   BlockCatalog,
+  MaterialAllowedOp,
   MaterialSelectionRecord,
+  MaterialValidationOptions,
   MaterialValidationResult,
   ProjectHotbarState,
   RestrictedReason,
@@ -18,6 +20,7 @@ export function canonicalIdentityKey(
 export function validateMaterialSelection(
   catalog: BlockCatalog,
   record: MaterialSelectionRecord,
+  options: MaterialValidationOptions = {},
 ): MaterialValidationResult {
   const identityKey = canonicalIdentityKey(record);
   const entry = catalog.byPlatformId[record.platform].get(record.id);
@@ -31,6 +34,7 @@ export function validateMaterialSelection(
     };
   }
 
+  // Validate property existence, value type, and allowed values.
   const propDefs = new Map(entry.properties.map((p) => [p.name, p]));
   for (const [k, v] of Object.entries(record.properties)) {
     const def = propDefs.get(k);
@@ -38,16 +42,27 @@ export function validateMaterialSelection(
       return {
         ok: false,
         identityKey,
-        allowedOps: [],
+        allowedOps: ['sample'],
         restrictedReasons: ['invalid_property'],
         message: `方块 ${record.id} 不支持属性 ${k}`,
+      };
+    }
+    const actualType =
+      typeof v === 'boolean' ? 'boolean' : typeof v === 'number' ? 'number' : 'string';
+    if (def.valueTypes && def.valueTypes.length > 0 && !def.valueTypes.includes(actualType)) {
+      return {
+        ok: false,
+        identityKey,
+        allowedOps: ['sample'],
+        restrictedReasons: ['state_type_mismatch'],
+        message: `属性 ${k} 类型不匹配：预期 ${def.valueTypes.join('|')}，实际为 ${actualType}`,
       };
     }
     if (!def.allowedValues.includes(String(v))) {
       return {
         ok: false,
         identityKey,
-        allowedOps: [],
+        allowedOps: ['sample'],
         restrictedReasons: ['invalid_property'],
         message: `属性 ${k}=${String(v)} 不在合法范围 (${def.allowedValues.join(', ')})`,
       };
@@ -55,22 +70,87 @@ export function validateMaterialSelection(
   }
 
   const reasons: RestrictedReason[] = [...entry.restrictedReasons];
-  const allowedOps: ('place' | 'fill' | 'replace' | 'export')[] = entry.writable
-    ? reasons.includes('lossy_group')
-      ? ['place', 'fill', 'replace']
-      : ['place', 'fill', 'replace', 'export']
-    : [];
+  const supportedVersions = catalog.supportedVersions?.[record.platform] ?? [];
+  const versionOk = Boolean(record.version) && supportedVersions.includes(record.version);
+  if (!versionOk) {
+    reasons.push('unsupported_version');
+    return {
+      ok: false,
+      identityKey,
+      allowedOps: ['sample'],
+      restrictedReasons: [...new Set(reasons)],
+      message: `版本 ${record.version || '(空)'} 不在 ${record.platform} 已证明支持范围 (${supportedVersions.join(', ')})，仅允许取样`,
+    };
+  }
 
+  if (record.targetFormat !== 'schem' && record.targetFormat !== 'mcstructure') {
+    reasons.push('unsupported_target_format');
+    return {
+      ok: false,
+      identityKey,
+      allowedOps: ['sample', 'place', 'fill', 'replace'],
+      restrictedReasons: [...new Set(reasons)],
+      message: `不支持的目标格式 ${String(record.targetFormat)}`,
+    };
+  }
+
+  if (!entry.writable) {
+    return {
+      ok: false,
+      identityKey,
+      allowedOps: ['sample'],
+      restrictedReasons: [...new Set(reasons)],
+      message: `受限方块（${reasons.join(', ')}），禁止批量写入`,
+    };
+  }
+
+  const isSamePlatform =
+    (record.platform === 'java' && record.targetFormat === 'schem') ||
+    (record.platform === 'bedrock' && record.targetFormat === 'mcstructure');
+
+  const allowedOps: MaterialAllowedOp[] = ['sample', 'place', 'fill', 'replace'];
+  if (isSamePlatform) {
+    if (!reasons.includes('lossy_group')) {
+      allowedOps.push('export');
+    }
+    return {
+      ok: true,
+      identityKey,
+      allowedOps,
+      restrictedReasons: [...new Set(reasons)],
+      message:
+        reasons.length > 0
+          ? `同版可放置，但存在限制：${reasons.join(', ')}`
+          : '合法同版可写与可导出方块状态',
+    };
+  }
+
+  // Cross-platform export requires reliable mapping + explicit opt-in capability; Rust remains authoritative.
+  const canMapCrossPlatform =
+    record.platform === 'java' &&
+    record.targetFormat === 'mcstructure' &&
+    entry.hasCrossPlatformMapping === true &&
+    !reasons.includes('unmapped_target') &&
+    !reasons.includes('lossy_group');
+
+  if (canMapCrossPlatform && options.allowCrossPlatformExport === true) {
+    allowedOps.push('export');
+    return {
+      ok: true,
+      identityKey,
+      allowedOps,
+      restrictedReasons: [...new Set(reasons)],
+      message: '已显式授权跨平台导出提示（最终映射与写入校验归 Rust）',
+    };
+  }
+
+  reasons.push('cross_platform_unverified');
   return {
-    ok: entry.writable,
+    ok: false,
     identityKey,
     allowedOps,
-    restrictedReasons: reasons,
-    message: entry.writable
-      ? reasons.length > 0
-        ? `可放置，但存在跨平台限制：${reasons.join(', ')}`
-        : '合法可写方块状态'
-      : `受限方块（${reasons.join(', ')}），禁止批量写入`,
+    restrictedReasons: [...new Set(reasons)],
+    message: `跨平台导出受限（${record.platform} → ${record.targetFormat}），需可靠映射与显式授权，且最终校验归 Rust`,
   };
 }
 

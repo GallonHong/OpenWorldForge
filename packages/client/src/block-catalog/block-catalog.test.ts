@@ -89,4 +89,80 @@ describe('block-catalog (P1-22)', () => {
     expect(reopened.get('proj-a').favorites).toEqual(['minecraft:blue_wool']);
     expect(reopened.get('proj-b').slots[0]).toBeNull();
   });
+
+  it('enforces version, target format, cross-platform opt-in, same-name differences, and state value types', () => {
+    const catalog = buildCatalogFromBridgeSnapshot(loadFullSnapshot());
+
+    // Unknown version + cross-platform mcstructure must NOT be exportable (only sample).
+    const unknownVer = validateMaterialSelection(catalog, {
+      platform: 'java',
+      version: 'unknown',
+      id: 'minecraft:stone',
+      properties: {},
+      targetFormat: 'mcstructure',
+    });
+    expect(unknownVer.ok).toBe(false);
+    expect(unknownVer.allowedOps).toEqual(['sample']);
+    expect(unknownVer.restrictedReasons).toContain('unsupported_version');
+
+    // Supported Java 1.20.1 + schem is writable and exportable.
+    const samePlatform = validateMaterialSelection(catalog, {
+      platform: 'java',
+      version: '1.20.1',
+      id: 'minecraft:stone',
+      properties: {},
+      targetFormat: 'schem',
+    });
+    expect(samePlatform.ok).toBe(true);
+    expect(samePlatform.allowedOps).toContain('export');
+
+    // Cross-platform Java -> mcstructure denied by default; allowed only with explicit opt-in & mapping.
+    const crossDefault = validateMaterialSelection(catalog, {
+      platform: 'java',
+      version: '1.20.1',
+      id: 'minecraft:stone',
+      properties: {},
+      targetFormat: 'mcstructure',
+    });
+    expect(crossDefault.ok).toBe(false);
+    expect(crossDefault.allowedOps).not.toContain('export');
+    expect(crossDefault.restrictedReasons).toContain('cross_platform_unverified');
+
+    const crossOptIn = validateMaterialSelection(
+      catalog,
+      {
+        platform: 'java',
+        version: '1.20.1',
+        id: 'minecraft:stone',
+        properties: {},
+        targetFormat: 'mcstructure',
+      },
+      { allowCrossPlatformExport: true },
+    );
+    expect(crossOptIn.ok).toBe(true);
+    expect(crossOptIn.allowedOps).toContain('export');
+    expect(crossOptIn.message).toContain('Rust');
+
+    // Same block name across platforms differs in property schema & value types.
+    const bedrockStone = validateMaterialSelection(catalog, {
+      platform: 'bedrock',
+      version: '18087969',
+      id: 'minecraft:stone',
+      properties: { stone_type: 'stone' },
+      targetFormat: 'mcstructure',
+    });
+    expect(bedrockStone.ok).toBe(true);
+    expect(bedrockStone.allowedOps).toContain('export');
+
+    // State type mismatch: Java oak_stairs waterlogged expects string 'false', not boolean false.
+    const typeMismatch = validateMaterialSelection(catalog, {
+      platform: 'java',
+      version: '1.20.1',
+      id: 'minecraft:oak_stairs',
+      properties: { facing: 'north', half: 'bottom', shape: 'straight', waterlogged: false },
+      targetFormat: 'schem',
+    });
+    expect(typeMismatch.ok).toBe(false);
+    expect(typeMismatch.restrictedReasons).toContain('state_type_mismatch');
+  });
 });

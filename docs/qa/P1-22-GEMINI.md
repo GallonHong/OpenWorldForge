@@ -21,3 +21,12 @@
 ## 3. 尚未验证项
 
 - 主入口 `apps/desktop/src/main.tsx` 接线、Rust 状态资格校验联调、真实资源包缩略图渲染与 Windows WebView2 E2E 交由 Codex。
+
+## 4. 第 2 版返工 · 版本、目标格式、跨平台能力与属性类型校验
+
+- 复现前现象（`3a5bd10`）：对 Java `minecraft:stone`、`properties: {}`、`version: 'unknown'`、`targetFormat: 'mcstructure'` 仍返回 `ok: true` 且含 `'export'`。
+- 修复内容：
+  - 区分 `'sample'` / `'place'` / `'fill'` / `'replace'` / `'export'` 操作权限；新增 `'unsupported_version'`、`'unsupported_target_format'`、`'cross_platform_unverified'`、`'state_type_mismatch'` 原因码。
+  - 校验源平台支持版本集合（从 `bridge_data.json` 读取 `bedrockVersion`）、属性期望值类型（Java 字符串 vs 基岩布尔/整型）与目标格式。
+  - 跨平台导出默认拒绝并标记 `'cross_platform_unverified'`，仅在可靠映射且显式传入 `allowCrossPlatformExport: true` 时提示可用并注明最终校验归 Rust。
+- 新增回归：未知版本、同版导出、跨平台默认拒绝与显式授权、同名异平台属性差异及状态值类型不匹配。

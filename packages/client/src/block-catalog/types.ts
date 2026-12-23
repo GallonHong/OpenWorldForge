@@ -7,14 +7,26 @@ export type PropertyValue = string | number | boolean;
 
 export type PropertyMap = Readonly<Record<string, PropertyValue>>;
 
+export type RestrictedReason =
+  | 'lossy_group'
+  | 'unmapped_target'
+  | 'entity_restricted'
+  | 'invalid_property'
+  | 'unsupported_version'
+  | 'unsupported_target_format'
+  | 'cross_platform_unverified'
+  | 'state_type_mismatch';
+
+export type MaterialAllowedOp = 'sample' | 'place' | 'fill' | 'replace' | 'export';
+
+export type PropertyValueType = 'string' | 'number' | 'boolean';
+
 export interface BlockPropertyDef {
   readonly name: string;
   readonly defaultValue: string;
   readonly allowedValues: readonly string[];
+  readonly valueTypes?: readonly PropertyValueType[];
 }
-
-export type RestrictedReason =
-  'lossy_group' | 'unmapped_target' | 'entity_restricted' | 'invalid_property';
 
 export interface CatalogBlockEntry {
   readonly platform: Platform;
@@ -26,6 +38,7 @@ export interface CatalogBlockEntry {
   readonly stateCount: number;
   readonly properties: readonly BlockPropertyDef[];
   readonly writable: boolean;
+  readonly hasCrossPlatformMapping?: boolean;
   readonly restrictedReasons: readonly RestrictedReason[];
 }
 
@@ -51,6 +64,10 @@ export interface CatalogStats {
 
 export interface BlockCatalog {
   readonly stats: CatalogStats;
+  readonly supportedVersions: {
+    readonly java: readonly string[];
+    readonly bedrock: readonly string[];
+  };
   readonly java: readonly CatalogBlockEntry[];
   readonly bedrock: readonly CatalogBlockEntry[];
   readonly byPlatformId: {
@@ -71,9 +88,14 @@ export interface MaterialSelectionRecord {
 export interface MaterialValidationResult {
   readonly ok: boolean;
   readonly identityKey: string;
-  readonly allowedOps: readonly ('place' | 'fill' | 'replace' | 'export')[];
+  readonly allowedOps: readonly MaterialAllowedOp[];
   readonly restrictedReasons: readonly RestrictedReason[];
   readonly message: string;
+}
+
+export interface MaterialValidationOptions {
+  /** Must be explicitly true to allow cross-platform export hint (final authority remains Rust). */
+  readonly allowCrossPlatformExport?: boolean;
 }
 
 export interface ThumbnailSlotState {
