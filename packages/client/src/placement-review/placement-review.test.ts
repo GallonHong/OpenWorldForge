@@ -88,6 +88,49 @@ describe('placement-review (P1-27)', () => {
     });
     expect(allBlocked.ok).toBe(false);
     expect(allBlocked.code).toBe('all_entrances_blocked');
+    expect(allBlocked.searchExhausted).toBe(false);
     expect(allBlocked.blockedCoords.length).toBeGreaterThan(0);
+  });
+
+  it('distinguishes budget exhaustion from proven no-path across budgets 19, 20, and 500 with a request-wide budget', () => {
+    const masterBefore = JSON.stringify(WAREHOUSE_FIXTURES.annotated_single_entrance);
+    const reproCtx = {
+      baseRevision: 1,
+      expectedRevision: 1,
+      roadAnchors: [[10, 0] as const],
+      blockedCells: [] as const,
+      manualPorchCells: [] as const,
+      waterCells: [] as const,
+      foundationMinY: 61,
+    };
+
+    const b19 = planWarehousePlacement(WAREHOUSE_FIXTURES.annotated_single_entrance, [0, 65, 0], {
+      ...reproCtx,
+      searchBudget: 19,
+    });
+    expect(b19.ok).toBe(false);
+    expect(b19.zeroWrite).toBe(true);
+    expect(b19.code).toBe('search_budget_exceeded');
+    expect(b19.searchExhausted).toBe(true);
+    expect(b19.checkedNodes).toBeLessThanOrEqual(19);
+
+    const b20 = planWarehousePlacement(WAREHOUSE_FIXTURES.annotated_single_entrance, [0, 65, 0], {
+      ...reproCtx,
+      searchBudget: 20,
+    });
+    expect(b20.ok).toBe(false);
+    expect(b20.zeroWrite).toBe(true);
+    expect(b20.code).toBe('search_budget_exceeded');
+    expect(b20.searchExhausted).toBe(true);
+    expect(b20.checkedNodes).toBeLessThanOrEqual(20);
+
+    const b500 = planWarehousePlacement(WAREHOUSE_FIXTURES.annotated_single_entrance, [0, 65, 0], {
+      ...reproCtx,
+      searchBudget: 500,
+    });
+    expect(b500.ok).toBe(true);
+    expect(b500.alternatives.length).toBeGreaterThanOrEqual(1);
+    expect(b500.checkedNodes).toBeLessThanOrEqual(500);
+    expect(JSON.stringify(WAREHOUSE_FIXTURES.annotated_single_entrance)).toBe(masterBefore);
   });
 });

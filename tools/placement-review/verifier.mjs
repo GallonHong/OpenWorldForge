@@ -41,12 +41,40 @@ export function verifyPlacementReviewContract() {
       baseRevision: 2,
     },
   );
-  const budget = planWarehousePlacement(
+  const budget19 = planWarehousePlacement(
     WAREHOUSE_FIXTURES.annotated_single_entrance,
-    [-14, 65, -2],
+    [0, 65, 0],
     {
       ...ctx,
-      searchBudget: 5,
+      roadAnchors: [[10, 0]],
+      blockedCells: [],
+      waterCells: [],
+      manualPorchCells: [],
+      searchBudget: 19,
+    },
+  );
+  const budget20 = planWarehousePlacement(
+    WAREHOUSE_FIXTURES.annotated_single_entrance,
+    [0, 65, 0],
+    {
+      ...ctx,
+      roadAnchors: [[10, 0]],
+      blockedCells: [],
+      waterCells: [],
+      manualPorchCells: [],
+      searchBudget: 20,
+    },
+  );
+  const budget500 = planWarehousePlacement(
+    WAREHOUSE_FIXTURES.annotated_single_entrance,
+    [0, 65, 0],
+    {
+      ...ctx,
+      roadAnchors: [[10, 0]],
+      blockedCells: [],
+      waterCells: [],
+      manualPorchCells: [],
+      searchBudget: 500,
     },
   );
   const s = new PlacementReviewSession();
@@ -58,10 +86,17 @@ export function verifyPlacementReviewContract() {
       fallback.alternatives[0].rotation !== 0 &&
       missing.code === 'missing_entrance_marker' &&
       stale.code === 'stale_request' &&
-      budget.code === 'search_budget_exceeded' &&
+      budget19.code === 'search_budget_exceeded' &&
+      budget20.code === 'search_budget_exceeded' &&
+      budget500.ok &&
       undone,
     fallbackRotation: fallback.alternatives[0]?.rotation ?? null,
-    failureCodes: [missing.code, stale.code, budget.code],
+    failureCodes: [missing.code, stale.code, budget19.code, budget20.code],
+    checkedNodes: {
+      b19: budget19.checkedNodes,
+      b20: budget20.checkedNodes,
+      b500: budget500.checkedNodes,
+    },
     undone,
   };
 }

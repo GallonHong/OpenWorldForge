@@ -41,5 +41,7 @@ export interface PlacementPlanResult {
   readonly code?: PlacementFailureCode;
   readonly alternatives: readonly PlacementCandidate[];
   readonly blockedCoords: readonly Point2[];
+  readonly checkedNodes: number;
+  readonly searchExhausted: boolean;
   readonly message: string;
 }

@@ -14,7 +14,10 @@ test('P1-27 verifies fallback orientation, failure codes, protection, and single
     'missing_entrance_marker',
     'stale_request',
     'search_budget_exceeded',
+    'search_budget_exceeded',
   ]);
+  assert.ok(res.checkedNodes.b19 <= 19);
+  assert.ok(res.checkedNodes.b20 <= 20);
   assert.equal(res.undone, true);
 });
 

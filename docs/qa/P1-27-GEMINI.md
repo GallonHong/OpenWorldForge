@@ -19,3 +19,9 @@
 ## 3. 尚未验证项
 
 - Rust 寻路/地基事务核心、主入口接线与 Windows WebView2 E2E 交由 Codex。
+
+## 4. 第 2 版返工 · 区分搜索预算耗尽与已证明无路
+
+- 复现前现象（`6b20194`）：单入口仓库置于 `[0,65,0]`、道路锚点 `[10,0]` 无阻挡时，预算 `19` 报超限，预算 `20` 误报 `all_entrances_blocked`，预算 `500` 成功。
+- 修复内容：移除硬编码 `searchBudget < 20`，改为整次请求累计共享预算；`findManhattanPath` 明确返回 `found` / `exhausted` / `no_path` 与 `checkedNodes`；无可行方案时只要触发过预算耗尽即返回 `search_budget_exceeded`（`searchExhausted: true`），绝不误报无解；结果附 `checkedNodes` 与 `searchExhausted`。
+- 新增回归：复现用例预算 `19`、`20` 均报 `search_budget_exceeded` 且 `checkedNodes <= budget`，预算 `500` 成功，真实全阻断仍报 `all_entrances_blocked`。

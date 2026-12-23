@@ -64,23 +64,30 @@ export function transformEntranceOffset(
   }
 }
 
+type PathSearchResult =
+  | { readonly status: 'found'; readonly path: Point2[]; readonly checkedNodes: number }
+  | { readonly status: 'exhausted'; readonly checkedNodes: number }
+  | { readonly status: 'no_path'; readonly checkedNodes: number };
+
 function findManhattanPath(
   start: Point2,
   goal: Point2,
   blocked: ReadonlySet<string>,
   water: ReadonlySet<string>,
-  maxSteps: number,
-): Point2[] | null {
+  remainingBudget: number,
+): PathSearchResult {
   const queue: Array<{ p: Point2; path: Point2[] }> = [{ p: start, path: [start] }];
   const visited = new Set<string>([p2Key(start)]);
-  let visitedCount = 0;
+  let checkedNodes = 0;
 
   while (queue.length > 0) {
-    if (visitedCount >= maxSteps) return null;
+    if (checkedNodes >= remainingBudget) {
+      return { status: 'exhausted', checkedNodes };
+    }
     const cur = queue.shift()!;
-    visitedCount += 1;
+    checkedNodes += 1;
     if (cur.p[0] === goal[0] && cur.p[1] === goal[1]) {
-      return cur.path;
+      return { status: 'found', path: cur.path, checkedNodes };
     }
     for (const [dx, dz] of [
       [1, 0],
@@ -96,12 +103,12 @@ function findManhattanPath(
       queue.push({ p: next, path: [...cur.path, next] });
     }
   }
-  return null;
+  return { status: 'no_path', checkedNodes };
 }
 
 /**
- * Generates up to 3 distinct feasible warehouse placements without mutating the master asset,
- * deep strata (y < foundationMinY), under-bridge water, or manual porch blocks.
+ * Generates up to 3 distinct feasible warehouse placements using a single request-wide search budget
+ * without mutating the master asset, deep strata (y < foundationMinY), water, or manual porch blocks.
  */
 export function planWarehousePlacement(
   master: WarehouseAssetMaster,
@@ -115,6 +122,8 @@ export function planWarehousePlacement(
       code: 'stale_request',
       alternatives: [],
       blockedCoords: [],
+      checkedNodes: 0,
+      searchExhausted: false,
       message: `请求已过期（期望 r${ctx.expectedRevision}，当前 r${ctx.baseRevision}）`,
     };
   }
@@ -125,17 +134,21 @@ export function planWarehousePlacement(
       code: 'missing_entrance_marker',
       alternatives: [],
       blockedCoords: [],
+      checkedNodes: 0,
+      searchExhausted: false,
       message: '仓库母版缺少入口标记，无法规划接路',
     };
   }
-  if (ctx.searchBudget < 20) {
+  if (!Number.isSafeInteger(ctx.searchBudget) || ctx.searchBudget <= 0) {
     return {
       ok: false,
       zeroWrite: true,
       code: 'search_budget_exceeded',
       alternatives: [],
       blockedCoords: [],
-      message: `搜索预算 ${ctx.searchBudget} 过低（至少需要 20）`,
+      checkedNodes: 0,
+      searchExhausted: true,
+      message: `搜索预算 ${ctx.searchBudget} 非法或过低（须为正整数）`,
     };
   }
 
@@ -144,6 +157,8 @@ export function planWarehousePlacement(
   const manualKeys = new Set(ctx.manualPorchCells.map((p) => `${p[0]},${p[1]},${p[2]}`));
   const blockedHits: Point2[] = [];
   const alternatives: PlacementCandidate[] = [];
+  let totalChecked = 0;
+  let searchExhausted = false;
 
   for (const rotation of [0, 90, 180, 270] as RotationDeg[]) {
     for (const entrance of master.entrances) {
@@ -154,11 +169,22 @@ export function planWarehousePlacement(
         continue;
       }
       for (const anchor of ctx.roadAnchors) {
-        const path = findManhattanPath(start, anchor, blocked, water, ctx.searchBudget);
-        if (!path) {
+        const remaining = ctx.searchBudget - totalChecked;
+        if (remaining <= 0) {
+          searchExhausted = true;
+          break;
+        }
+        const search = findManhattanPath(start, anchor, blocked, water, remaining);
+        totalChecked += search.checkedNodes;
+        if (search.status === 'exhausted') {
+          searchExhausted = true;
+          break;
+        }
+        if (search.status === 'no_path') {
           blockedHits.push(start);
           continue;
         }
+        const path = search.path;
         // Only shallow surface leveling at foundationMinY; preserve deep strata & manual porch cells.
         const earthworkWrites: Point3[] = [];
         const padY = Math.max(ctx.foundationMinY, origin[1] - 1);
@@ -178,17 +204,33 @@ export function planWarehousePlacement(
         });
         break;
       }
+      if (searchExhausted) break;
     }
+    if (searchExhausted) break;
   }
 
   if (alternatives.length === 0) {
+    if (searchExhausted) {
+      return {
+        ok: false,
+        zeroWrite: true,
+        code: 'search_budget_exceeded',
+        alternatives: [],
+        blockedCoords: blockedHits,
+        checkedNodes: totalChecked,
+        searchExhausted: true,
+        message: `整次请求搜索预算耗尽（已检查 ${totalChecked}/${ctx.searchBudget} 个节点，未证明无路，零写入）`,
+      };
+    }
     return {
       ok: false,
       zeroWrite: true,
       code: 'all_entrances_blocked',
       alternatives: [],
       blockedCoords: blockedHits,
-      message: '全部入口路径受阻，无法安全接路（零写入）',
+      checkedNodes: totalChecked,
+      searchExhausted: false,
+      message: `全部入口路径已确认受阻或无可达路线（已检查 ${totalChecked} 个节点，零写入）`,
     };
   }
 
@@ -198,7 +240,11 @@ export function planWarehousePlacement(
     zeroWrite: false,
     alternatives: alternatives.slice(0, 3),
     blockedCoords: blockedHits,
-    message: `已生成 ${Math.min(3, alternatives.length)} 个可行方案`,
+    checkedNodes: totalChecked,
+    searchExhausted,
+    message: searchExhausted
+      ? `已在预算内找到 ${Math.min(3, alternatives.length)} 个方案（搜索未穷尽，已检查 ${totalChecked}/${ctx.searchBudget}）`
+      : `已生成 ${Math.min(3, alternatives.length)} 个可行方案（已检查 ${totalChecked} 个节点）`,
   };
 }
 
