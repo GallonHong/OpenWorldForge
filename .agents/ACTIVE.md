@@ -1,19 +1,18 @@
-# P1-14 · 地形分区与真实地理导入
+# P1-15 · MCP 编辑事务、真实世界补齐与建筑规划
 
 ```text
-Round: P1-14
+Round: P1-15
+Next: P1-16
 Revision: 1
 State: ACTIVE
-gemini: feature/p1-14-arnis
-codex: feature/p1-14-terrain
+gemini: feature/p1-15-arnis-buildings
+codex: feature/p1-15-mcp-session
 ```
 
-[P1-13](rounds/P1-13.md) 已完成。按[协作约定](./WORKFLOW.md)运行 `node tools/agent-check.mjs gemini` 或 `node tools/agent-check.mjs codex`，无需 `--next`。首次开发从最新 origin/main 起步，已有任务沿用原分支与修订，保留已交付的地形工作。
+[P1-14 已验收](rounds/P1-14.md) · [塔桥实测](../docs/qa/P1-14-WINDOWS.md) · [协作约定](WORKFLOW.md) · [路线图](ROADMAP.md)
 
-[Codex 地形](./tasks/P1-14-codex.md) · [Gemini 地理导入](./tasks/P1-14-gemini.md) · [共享样本与坐标](./contracts/P1-14.md)
+从含本任务的最新 origin/main 起步，记录实际 SHA。按角色运行 `node tools/agent-check.mjs codex` 或 `node tools/agent-check.mjs gemini`，写入前领取本机锁。
 
-目标为两个可独立重放的输入。一个生成有水位与坡度的跨页地形样本，一个从 Arnis 获取真实地点的可检查输出。未来在素材库汇合，本轮不修改素材库、编辑事务或默认工程格式。
-
-## 集成注意
-
-地形 `0320c33` 与 Arnis `4c72b0b` 已分别交付。复核各自分支新提交及 CI 后，再集成 [Windows 修复 3907f46](https://github.com/GallonHong/OpenWorldForge/commit/3907f467a48acc999c17d4b3c09edfca273ff105)（`feature/p1-14-windows-integration`，包含 Arnis 原交付）。执行 `node --test tools/arnis/arnis.test.mjs` 和 `cargo test --locked -p owf-world --test terrain`。真实地标仍需独立验收，塔桥离线样本未还原专用模型。
+- [Codex](tasks/P1-15-codex.md) 负责 Rust 会话与 MCP 的一致性、失败恢复和最终联调。
+- [Gemini](tasks/P1-15-gemini.md) 先做基岩子区块、桥下铺面、塔桥证据和重放差异，再做 AI 建筑规划器与返工样本。任务可分阶段交付。
+- [共用契约](contracts/P1-15.md)规定第一扇窗户的受限改建。双方各自完成报告且对应 CI 通过后，可按 `--next` 独立领取[已授权的 P1-16](rounds/P1-16.md)。不提前切换另一角色，不自动启动 P1-17。
