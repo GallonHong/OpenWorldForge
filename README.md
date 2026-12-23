@@ -40,10 +40,10 @@ pnpm dev
 
 1. [架构与取舍](docs/ARCHITECTURE.md) · 查看模块边界、数据所有权和 MCP 如何接入。
 2. [编辑契约与样本](docs/CONTRACTS.md) · 对齐坐标、权限、候选与撤销语义。
-3. [路线图与首轮任务](docs/ROADMAP.md) · 从一个可独立验收的小任务开始。
+3. [开发路线图](docs/ROADMAP.md) · 查看阶段依赖、演示目标和验收条件。
 4. [贡献指南](CONTRIBUTING.md) · 了解如何提案、分支协作和提交证据。
 5. [界面设计规范](docs/UI_GUIDELINES.md) · 查看设计变量、基础组件、键盘交互与面板示例。
-6. [产品提案 · 统一素材库与创作模式](docs/prd/001-asset-library.md) · 了解本地导入、AI 创作、世界存档、3D 模型与真实世界的计划交互和验收场景。
+6. [产品需求 · PRD 001–005](docs/prd/README.md) · 查看[素材库](docs/prd/001-asset-library.md)、[地形与水系](docs/prd/002-terrain-and-water.md)、[PCG 节点](docs/prd/003-procedural-generation.md)、[建筑与城市](docs/prd/004-buildings-and-cities.md)及[生态演替](docs/prd/005-ecology.md)。
 7. [协作任务中心](.agents/ACTIVE.md) · 查看当前轮次、共享契约和分支分工。Mac 端见[一次性接入说明](.agents/MAC.md)。
 
 ## 许可与素材
