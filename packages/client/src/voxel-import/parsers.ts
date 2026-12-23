@@ -1,7 +1,16 @@
 // Self-contained GLB (glTF 2.0 binary) and OBJ parsers with strict safety & budget checks.
 // Strictly forbids external URIs, network fetches, and path traversal.
-import type { MaterialInfo, MeshGeometry, Rgba, Triangle, Vec3, VoxelImportBudgets } from './types';
+import type {
+  DecodedTextureRef,
+  MaterialInfo,
+  MeshGeometry,
+  Rgba,
+  Triangle,
+  Vec3,
+  VoxelImportBudgets,
+} from './types';
 import { DEFAULT_VOXEL_BUDGETS } from './types';
+import { decodePngRgba } from './png';
 
 const GLB_MAGIC = 0x46546c67; // "glTF"
 const GLB_VERSION = 2;
@@ -202,6 +211,16 @@ function finalizeGeometry(
   };
 }
 
+interface GltfImage {
+  uri?: string;
+  mimeType?: string;
+  bufferView?: number;
+}
+
+interface GltfTexture {
+  source?: number;
+}
+
 interface GltfAccessor {
   bufferView?: number;
   byteOffset?: number;
@@ -220,17 +239,21 @@ interface GltfBufferView {
 interface GltfJson {
   asset?: { version?: string };
   buffers?: { uri?: string; byteLength: number }[];
-  images?: { uri?: string }[];
+  images?: GltfImage[];
+  textures?: GltfTexture[];
   bufferViews?: GltfBufferView[];
   accessors?: GltfAccessor[];
   materials?: {
     name?: string;
     alphaMode?: 'OPAQUE' | 'MASK' | 'BLEND';
-    pbrMetallicRoughness?: { baseColorFactor?: number[] };
+    pbrMetallicRoughness?: {
+      baseColorFactor?: number[];
+      baseColorTexture?: { index: number };
+    };
   }[];
   meshes?: {
     primitives?: {
-      attributes?: { POSITION?: number; COLOR_0?: number };
+      attributes?: { POSITION?: number; COLOR_0?: number; TEXCOORD_0?: number };
       indices?: number;
       material?: number;
       mode?: number;
@@ -322,15 +345,30 @@ function readAccessorValues(json: GltfJson, bin: Uint8Array, accessorIdx: number
   return out;
 }
 
-/**
- * Parse a self-contained GLB (glTF 2.0 binary) without external fetches or scripts.
- */
-export function parseGlb(
+function decodeDataUriBytes(uri: string, maxBytes: number): { mime: string; bytes: Uint8Array } {
+  const m = /^data:([^;,]+)?;base64,([A-Za-z0-9+/=\s]+)$/.exec(uri);
+  if (!m) {
+    throw new Error(`不支持的 data URI 格式：${uri.slice(0, 48)}`);
+  }
+  const mime = (m[1] ?? 'application/octet-stream').toLowerCase();
+  const b64 = m[2]!.replace(/\s+/g, '');
+  const estimated = Math.floor((b64.length * 3) / 4);
+  if (estimated > maxBytes) {
+    throw new Error(`内嵌 base64 贴图估算大小 ${estimated} 字节超过预算 ${maxBytes}`);
+  }
+  const binStr = globalThis.atob(b64);
+  const out = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) out[i] = binStr.charCodeAt(i);
+  if (out.byteLength > maxBytes) {
+    throw new Error(`内嵌贴图大小 ${out.byteLength} 字节超过预算 ${maxBytes}`);
+  }
+  return { mime, bytes: out };
+}
+
+function readGlbChunks(
   bytes: Uint8Array,
-  sourceName = 'model.glb',
-  budgetOverrides?: Partial<VoxelImportBudgets>,
-): MeshGeometry {
-  const budgets = { ...DEFAULT_VOXEL_BUDGETS, ...budgetOverrides };
+  budgets: VoxelImportBudgets,
+): { json: GltfJson; binBytes: Uint8Array } {
   if (bytes.byteLength === 0 || bytes.byteLength > budgets.maxFileBytes) {
     throw new Error(`GLB 文件大小无效（须在 1..${budgets.maxFileBytes} 字节之间）`);
   }
@@ -386,6 +424,119 @@ export function parseGlb(
   for (const img of json.images ?? []) {
     if (img.uri !== undefined) assertSafeUri(img.uri, 'image');
   }
+  return { json, binBytes };
+}
+
+/**
+ * Decode embedded PNG images referenced by a GLB's `textures`/`images` array.
+ * Rejects oversized buffers or pixel counts BEFORE inflating.
+ */
+export async function decodeGlbTextures(
+  bytes: Uint8Array,
+  budgetOverrides?: Partial<VoxelImportBudgets>,
+): Promise<{
+  readonly textures: readonly (DecodedTextureRef | null)[];
+  readonly warnings: readonly string[];
+}> {
+  const budgets = { ...DEFAULT_VOXEL_BUDGETS, ...budgetOverrides };
+  const { json, binBytes } = readGlbChunks(bytes, budgets);
+  const warnings: string[] = [];
+  const textures: (DecodedTextureRef | null)[] = [];
+  const decodedImages = new Map<number, DecodedTextureRef | null>();
+
+  for (let ti = 0; ti < (json.textures?.length ?? 0); ti++) {
+    const tex = json.textures![ti]!;
+    const imgIdx = tex.source;
+    if (imgIdx === undefined) {
+      textures.push(null);
+      continue;
+    }
+    if (decodedImages.has(imgIdx)) {
+      textures.push(decodedImages.get(imgIdx) ?? null);
+      continue;
+    }
+    const img = json.images?.[imgIdx];
+    if (!img) {
+      warnings.push(`glTF texture[${ti}] 引用缺失的 image[${imgIdx}]`);
+      decodedImages.set(imgIdx, null);
+      textures.push(null);
+      continue;
+    }
+    let raw: Uint8Array | null = null;
+    let mime = (img.mimeType ?? '').toLowerCase();
+    if (img.bufferView !== undefined) {
+      const bv = json.bufferViews?.[img.bufferView];
+      if (!bv || bv.buffer !== 0) {
+        throw new Error(`glTF image[${imgIdx}] bufferView 无效或引用外部缓冲区`);
+      }
+      if (bv.byteLength > budgets.maxTextureBytes) {
+        throw new Error(
+          `内嵌贴图 ${imgIdx} 大小 ${bv.byteLength} 字节超过预算 ${budgets.maxTextureBytes}`,
+        );
+      }
+      const start = bv.byteOffset ?? 0;
+      if (start < 0 || start + bv.byteLength > binBytes.byteLength) {
+        throw new Error(`glTF image[${imgIdx}] 超出 BIN 块边界`);
+      }
+      raw = binBytes.subarray(start, start + bv.byteLength);
+    } else if (img.uri !== undefined) {
+      const decoded = decodeDataUriBytes(img.uri, budgets.maxTextureBytes);
+      mime = decoded.mime;
+      raw = decoded.bytes;
+    }
+
+    if (!raw) {
+      decodedImages.set(imgIdx, null);
+      textures.push(null);
+      continue;
+    }
+
+    const looksPng =
+      raw.byteLength >= 8 &&
+      raw[0] === 0x89 &&
+      raw[1] === 0x50 &&
+      raw[2] === 0x4e &&
+      raw[3] === 0x47;
+    if (mime !== 'image/png' && !looksPng) {
+      warnings.push(
+        `unsupported_image_mime: 内嵌贴图[${imgIdx}] 格式 ${mime || 'unknown'} 暂不支持（当前仅解码 PNG），回退为 baseColorFactor`,
+      );
+      decodedImages.set(imgIdx, null);
+      textures.push(null);
+      continue;
+    }
+
+    const decoded = await decodePngRgba(raw, {
+      maxBytes: budgets.maxTextureBytes,
+      maxPixels: budgets.maxTexturePixels,
+    });
+    decodedImages.set(imgIdx, decoded);
+    textures.push(decoded);
+  }
+  return { textures, warnings };
+}
+
+function readUvAccessor(json: GltfJson, bin: Uint8Array, accessorIdx: number): number[] {
+  const accessor = json.accessors?.[accessorIdx];
+  const raw = readAccessorValues(json, bin, accessorIdx);
+  if (!accessor || accessor.type !== 'VEC2') {
+    throw new Error(`glTF TEXCOORD_0 accessor ${accessorIdx} 须为 VEC2`);
+  }
+  if (accessor.componentType === 5121) return raw.map((v) => v / 255);
+  if (accessor.componentType === 5123) return raw.map((v) => v / 65535);
+  return raw;
+}
+
+/**
+ * Parse a self-contained GLB (glTF 2.0 binary) without external fetches or scripts.
+ */
+export function parseGlb(
+  bytes: Uint8Array,
+  sourceName = 'model.glb',
+  budgetOverrides?: Partial<VoxelImportBudgets>,
+): MeshGeometry {
+  const budgets = { ...DEFAULT_VOXEL_BUDGETS, ...budgetOverrides };
+  const { json, binBytes } = readGlbChunks(bytes, budgets);
 
   const materials = json.materials ?? [];
   if (materials.length > budgets.maxMaterials) {
@@ -437,12 +588,17 @@ export function parseGlb(
           prim.attributes?.COLOR_0 !== undefined
             ? typeWidth(json.accessors![prim.attributes.COLOR_0]!.type)
             : 0;
+        const uvs =
+          prim.attributes?.TEXCOORD_0 !== undefined
+            ? readUvAccessor(json, binBytes, prim.attributes.TEXCOORD_0)
+            : null;
 
         const mat = prim.material !== undefined ? materials[prim.material] : undefined;
         const base = mat?.pbrMetallicRoughness?.baseColorFactor ?? [0.72, 0.72, 0.72, 1];
         const baseRgba: Rgba = [base[0] ?? 0.72, base[1] ?? 0.72, base[2] ?? 0.72, base[3] ?? 1];
         const alphaMode = mat?.alphaMode ?? 'OPAQUE';
         const materialName = mat?.name ?? 'default';
+        const textureIndex = mat?.pbrMetallicRoughness?.baseColorTexture?.index;
 
         const indices =
           prim.indices !== undefined
@@ -461,6 +617,11 @@ export function parseGlb(
             positions[vi * 3 + 1]!,
             positions[vi * 3 + 2]!,
           ]);
+        };
+
+        const getUv = (vi: number): readonly [number, number] | undefined => {
+          if (!uvs || vi * 2 + 1 >= uvs.length) return undefined;
+          return [uvs[vi * 2]!, uvs[vi * 2 + 1]!];
         };
 
         const getColor = (i0: number, i1: number, i2: number): Rgba => {
@@ -510,7 +671,20 @@ export function parseGlb(
             degenerateSkipped += 1;
             continue;
           }
-          triangles.push({ a, b, c, color: getColor(i0, i1, i2), alphaMode, materialName });
+          const uvA = getUv(i0);
+          const uvB = getUv(i1);
+          const uvC = getUv(i2);
+          triangles.push({
+            a,
+            b,
+            c,
+            color: getColor(i0, i1, i2),
+            alphaMode,
+            materialName,
+            ...(textureIndex !== undefined && uvA && uvB && uvC
+              ? { textureIndex, uvA, uvB, uvC }
+              : {}),
+          });
         }
       }
     }
@@ -536,6 +710,28 @@ export function parseGlb(
     hasMirroredTransform,
     warnings,
   );
+}
+
+/**
+ * Parse a self-contained GLB and decode its embedded PNG baseColor textures.
+ */
+export async function parseGlbWithTextures(
+  bytes: Uint8Array,
+  sourceName = 'model.glb',
+  budgetOverrides?: Partial<VoxelImportBudgets>,
+): Promise<MeshGeometry> {
+  const geometry = parseGlb(bytes, sourceName, budgetOverrides);
+  const { textures, warnings } = await decodeGlbTextures(bytes, budgetOverrides);
+  const denseTextures = textures.filter((t): t is DecodedTextureRef => t !== null);
+  if (denseTextures.length === 0 && warnings.length === 0) return geometry;
+  const aligned: DecodedTextureRef[] = textures.map(
+    (t) => t ?? { width: 1, height: 1, rgba: new Uint8Array([255, 255, 255, 255]) },
+  );
+  return {
+    ...geometry,
+    warnings: [...geometry.warnings, ...warnings],
+    textures: aligned,
+  };
 }
 
 /**

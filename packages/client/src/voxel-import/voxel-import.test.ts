@@ -5,6 +5,8 @@ import {
   convertModelToSchematic,
   createFixtureGlb,
   createFixtureObj,
+  createOversizedTextureGlb,
+  createTexturedFixtureGlb,
   parseGlb,
   parseObj,
   toLibraryFile,
@@ -169,5 +171,66 @@ describe('voxel-import (P1-16)', () => {
     });
     expect(a.report.output.schemSha256).toBe(b.report.output.schemSha256);
     expect(Buffer.from(a.bytes).equals(Buffer.from(b.bytes))).toBe(true);
+  });
+
+  it('decodes embedded PNG UV textures, maps distinct regions, and enforces texture budgets', async () => {
+    const texturedGlb = await createTexturedFixtureGlb();
+    const res = await convertModelToSchematic(texturedGlb, {
+      name: 'textured-wall.glb',
+      scale: 1,
+      targetMin: [-17, 64, 0],
+    });
+    expect(res.report.output.roundtripVerified).toBe(true);
+    const doc = await decodeSchematic(res.bytes);
+    const leftBlock = doc.blocks.find((b) => b.x === 0 && b.y === 0 && b.z === 0);
+    const rightBlock = doc.blocks.find((b) => b.x === 3 && b.y === 0 && b.z === 0);
+    expect(leftBlock).toBeDefined();
+    expect(rightBlock).toBeDefined();
+    // Left half of the embedded PNG is warm opaque brick/terracotta; right half is translucent cyan glass.
+    expect(leftBlock?.state).not.toBe(rightBlock?.state);
+    expect(rightBlock?.state).toContain('glass');
+
+    // Oversized PNG header must be rejected BEFORE inflating IDAT.
+    const oversizedGlb = await createOversizedTextureGlb();
+    await expect(
+      convertModelToSchematic(oversizedGlb, {
+        name: 'oversized.glb',
+        budgets: { maxTexturePixels: 1_000_000 },
+      }),
+    ).rejects.toThrow(/超过预算/);
+
+    // Explicit maxTextureBytes rejection.
+    await expect(
+      convertModelToSchematic(texturedGlb, {
+        name: 'tiny-tex-budget.glb',
+        budgets: { maxTextureBytes: 16 },
+      }),
+    ).rejects.toThrow(/超过预算/);
+  });
+
+  it('applies rotationYDeg and mirrorX transforms and reports sparse vs dense performance', async () => {
+    const rotated = await convertModelToSchematic(createFixtureGlb('porch'), {
+      name: 'porch-rot90.glb',
+      rotationYDeg: 90,
+      mirrorX: true,
+      targetMin: [-20, 64, -10],
+    });
+    expect(rotated.report.output.roundtripVerified).toBe(true);
+    expect(rotated.report.transform.rotationYDeg).toBe(90);
+    expect(rotated.report.transform.mirrorX).toBe(true);
+    // 3x2x5 rotated 90 deg around Y swaps width and length to 5x2x3.
+    expect(rotated.report.output.size).toEqual({ width: 5, height: 2, length: 3 });
+
+    // Dense 12x12x12 solid fill comparison (scale 3 on 4x4x4 cube).
+    const dense = await convertModelToSchematic(createFixtureGlb('cube'), {
+      name: 'dense-cube.glb',
+      scale: 3,
+      fillMode: 'solid',
+    });
+    expect(dense.report.output.size).toEqual({ width: 12, height: 12, length: 12 });
+    expect(dense.report.output.solidBlocks).toBe(1728);
+    expect(dense.report.performance.estimatedPeakBytes).toBeGreaterThan(
+      rotated.report.performance.estimatedPeakBytes,
+    );
   });
 });

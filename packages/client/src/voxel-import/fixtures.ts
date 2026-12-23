@@ -513,3 +513,131 @@ export function createFixtureObj(kind: 'porch' | 'railing' | 'cube' | 'open-box'
   if (kind === 'cube') return buildObjFromFixture(CLOSED_CUBE_FIXTURE);
   return buildObjFromFixture(OPEN_BOX_FIXTURE);
 }
+
+/**
+ * Assemble a minimal self-contained GLB embedding a PNG image in its BIN chunk and TEXCOORD_0 UVs.
+ */
+async function packTexturedWallGlb(pngBytes: Uint8Array): Promise<Uint8Array> {
+  // 4-voxel wide x 2-voxel tall wall lying on Z=0.5 plane (from X=0..4, Y=0..2).
+  const pos = new Float32Array([0.1, 0.1, 0.5, 3.9, 0.1, 0.5, 3.9, 1.9, 0.5, 0.1, 1.9, 0.5]);
+  const uv = new Float32Array([0, 1, 1, 1, 1, 0, 0, 0]);
+  const idx = new Uint16Array([0, 1, 2, 0, 2, 3]);
+
+  const posBytes = new Uint8Array(pos.buffer);
+  const uvBytes = new Uint8Array(uv.buffer);
+  const idxBytes = new Uint8Array(idx.buffer);
+  const pad4 = (n: number) => (n + 3) & ~3;
+
+  const offPos = 0;
+  const offUv = pad4(offPos + posBytes.byteLength);
+  const offIdx = pad4(offUv + uvBytes.byteLength);
+  const offImg = pad4(offIdx + idxBytes.byteLength);
+  const binLen = pad4(offImg + pngBytes.byteLength);
+  const bin = new Uint8Array(binLen);
+  bin.set(posBytes, offPos);
+  bin.set(uvBytes, offUv);
+  bin.set(idxBytes, offIdx);
+  bin.set(pngBytes, offImg);
+
+  const gltf = {
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [
+      {
+        primitives: [
+          {
+            attributes: { POSITION: 0, TEXCOORD_0: 1 },
+            indices: 2,
+            material: 0,
+          },
+        ],
+      },
+    ],
+    materials: [
+      {
+        name: 'textured-wall',
+        alphaMode: 'OPAQUE',
+        pbrMetallicRoughness: {
+          baseColorFactor: [1, 1, 1, 1],
+          baseColorTexture: { index: 0 },
+        },
+      },
+    ],
+    textures: [{ source: 0 }],
+    images: [{ mimeType: 'image/png', bufferView: 3 }],
+    bufferViews: [
+      { buffer: 0, byteOffset: offPos, byteLength: posBytes.byteLength },
+      { buffer: 0, byteOffset: offUv, byteLength: uvBytes.byteLength },
+      { buffer: 0, byteOffset: offIdx, byteLength: idxBytes.byteLength },
+      { buffer: 0, byteOffset: offImg, byteLength: pngBytes.byteLength },
+    ],
+    accessors: [
+      {
+        bufferView: 0,
+        componentType: 5126,
+        count: 4,
+        type: 'VEC3',
+        min: [0.1, 0.1, 0.5],
+        max: [3.9, 1.9, 0.5],
+      },
+      { bufferView: 1, componentType: 5126, count: 4, type: 'VEC2' },
+      { bufferView: 2, componentType: 5123, count: 6, type: 'SCALAR' },
+    ],
+    buffers: [{ byteLength: binLen }],
+  };
+
+  const jsonRaw = new TextEncoder().encode(JSON.stringify(gltf));
+  const jsonLen = pad4(jsonRaw.byteLength);
+  const jsonChunk = new Uint8Array(jsonLen);
+  jsonChunk.fill(0x20);
+  jsonChunk.set(jsonRaw, 0);
+
+  const totalLen = 12 + 8 + jsonLen + 8 + binLen;
+  const out = new Uint8Array(totalLen);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, 0x46546c67, true);
+  dv.setUint32(4, 2, true);
+  dv.setUint32(8, totalLen, true);
+  dv.setUint32(12, jsonLen, true);
+  dv.setUint32(16, 0x4e4f534a, true);
+  out.set(jsonChunk, 20);
+  const binHeader = 20 + jsonLen;
+  dv.setUint32(binHeader, binLen, true);
+  dv.setUint32(binHeader + 4, 0x004e4942, true);
+  out.set(bin, binHeader + 8);
+  return out;
+}
+
+/**
+ * Create a 4x2 wall GLB with an embedded 2x1 PNG texture:
+ * left half = warm brick red opaque, right half = translucent cyan glass.
+ */
+export async function createTexturedFixtureGlb(): Promise<Uint8Array> {
+  const { encodePngRgba } = await import('./png');
+  // 2x1 RGBA: pixel 0 = terracotta/brick red, pixel 1 = translucent glass (#FF00FF sentinel or cyan alpha)
+  const rgba = new Uint8Array([152, 92, 66, 255, 168, 224, 236, 128]);
+  const png = await encodePngRgba(2, 1, rgba);
+  return packTexturedWallGlb(png);
+}
+
+/**
+ * Create a GLB whose embedded PNG header claims oversized dimensions (4096x4096)
+ * so budget rejection is verified BEFORE inflating IDAT.
+ */
+export async function createOversizedTextureGlb(): Promise<Uint8Array> {
+  const fakePng = new Uint8Array(8 + 25 + 12);
+  fakePng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  const dv = new DataView(fakePng.buffer);
+  dv.setUint32(8, 13, false); // IHDR length
+  fakePng.set([0x49, 0x48, 0x44, 0x52], 12); // "IHDR"
+  dv.setUint32(16, 4096, false);
+  dv.setUint32(20, 4096, false);
+  fakePng[24] = 8; // bitDepth
+  fakePng[25] = 6; // RGBA
+  // trailing IEND placeholder
+  dv.setUint32(33, 0, false);
+  fakePng.set([0x49, 0x45, 0x4e, 0x44], 37);
+  return packTexturedWallGlb(fakePng);
+}

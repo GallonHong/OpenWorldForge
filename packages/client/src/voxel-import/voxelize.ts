@@ -10,6 +10,55 @@ import type {
   VoxelProgressEvent,
 } from './types';
 import { DEFAULT_VOXEL_BUDGETS } from './types';
+import { sampleTextureRgba } from './png';
+
+function sampleTriangleColor(
+  t: Triangle,
+  a: Vec3,
+  b: Vec3,
+  c: Vec3,
+  center: Vec3,
+  textures: MeshGeometry['textures'],
+): Rgba {
+  if (
+    t.textureIndex === undefined ||
+    !t.uvA ||
+    !t.uvB ||
+    !t.uvC ||
+    !textures ||
+    t.textureIndex >= textures.length
+  ) {
+    return t.color;
+  }
+  const tex = textures[t.textureIndex];
+  if (!tex) return t.color;
+  // Project voxel center onto triangle plane and compute clamped barycentric weights.
+  const v0 = sub(b, a);
+  const v1 = sub(c, a);
+  const v2 = sub(center, a);
+  const d00 = dot(v0, v0);
+  const d01 = dot(v0, v1);
+  const d11 = dot(v1, v1);
+  const d20 = dot(v2, v0);
+  const d21 = dot(v2, v1);
+  const denom = d00 * d11 - d01 * d01;
+  let w1 = 1 / 3;
+  let w2 = 1 / 3;
+  if (Math.abs(denom) > 1e-12) {
+    w1 = Math.max(0, Math.min(1, (d11 * d20 - d01 * d21) / denom));
+    w2 = Math.max(0, Math.min(1, (d00 * d21 - d01 * d20) / denom));
+    const sum = w1 + w2;
+    if (sum > 1) {
+      w1 /= sum;
+      w2 /= sum;
+    }
+  }
+  const w0 = 1 - w1 - w2;
+  const u = w0 * t.uvA[0] + w1 * t.uvB[0] + w2 * t.uvC[0];
+  const v = w0 * t.uvA[1] + w1 * t.uvB[1] + w2 * t.uvC[1];
+  const s = sampleTextureRgba(tex, u, v);
+  return [s[0] * t.color[0], s[1] * t.color[1], s[2] * t.color[2], s[3] * t.color[3]];
+}
 
 export interface VoxelCell {
   readonly x: number;
@@ -236,25 +285,27 @@ export function voxelizeGeometry(
     for (let y = y0; y <= y1; y++) {
       for (let z = z0; z <= z1; z++) {
         for (let x = x0; x <= x1; x++) {
-          if (!triangleOverlapsBox(a, b, c, [x + 0.5, y + 0.5, z + 0.5], 0.5)) continue;
+          const center: Vec3 = [x + 0.5, y + 0.5, z + 0.5];
+          if (!triangleOverlapsBox(a, b, c, center, 0.5)) continue;
+          const sampled = sampleTriangleColor(t, a, b, c, center, geometry.textures);
           const idx = indexOf(x, y, z);
           const prev = surface.get(idx);
-          const isBlend = t.alphaMode === 'BLEND' || t.color[3] < 0.85;
+          const isBlend = t.alphaMode === 'BLEND' || sampled[3] < 0.85;
           if (!prev) {
             surface.set(idx, {
-              r: t.color[0],
-              g: t.color[1],
-              b: t.color[2],
-              a: t.color[3],
+              r: sampled[0],
+              g: sampled[1],
+              b: sampled[2],
+              a: sampled[3],
               count: 1,
               blend: isBlend,
               material: t.materialName,
             });
           } else {
-            prev.r += t.color[0];
-            prev.g += t.color[1];
-            prev.b += t.color[2];
-            prev.a += t.color[3];
+            prev.r += sampled[0];
+            prev.g += sampled[1];
+            prev.b += sampled[2];
+            prev.a += sampled[3];
             prev.count += 1;
             prev.blend = prev.blend || isBlend;
           }

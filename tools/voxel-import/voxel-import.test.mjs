@@ -84,3 +84,87 @@ test('CLI produces deterministic OBJ conversion and records sparse vs dense perf
     assert.ok(r1.report.performance.estimatedPeakBytes > 0);
   });
 });
+
+test('CLI rework-plan reads lowConfidenceCells, skips protected Y=64 ground, and passes P1-15 validator', async () => {
+  await withTempDir(async (dir) => {
+    const glb = join(dir, 'porch.glb');
+    const schem = join(dir, 'porch.schem');
+    const reportPath = join(dir, 'porch.report.json');
+    const planPath = join(dir, 'rework.plan.json');
+
+    runCli(['fixture', 'porch', '--format', 'glb', '--out', glb]);
+    const conv = runCli([
+      'convert',
+      glb,
+      '--out',
+      schem,
+      '--report',
+      reportPath,
+      '--offset',
+      '-17,64,-1',
+      '--palette',
+      'minecraft:stone,minecraft:oak_planks',
+    ]);
+    assert.ok(conv.report.materialReport.lowConfidenceCells.length > 0);
+
+    const plan = runCli([
+      'rework-plan',
+      reportPath,
+      '--protect-ground',
+      '--block',
+      'minecraft:stone_bricks',
+      '--out',
+      planPath,
+    ]);
+    assert.equal(plan.ok, true);
+    assert.equal(plan.candidate.schema, 1);
+    assert.equal(plan.validation.ok, true);
+    assert.equal(plan.requiresKnownGround, true);
+    assert.equal(plan.lowConfidenceCount, plan.plannedCount + plan.skippedProtected.length);
+    assert.ok(plan.skippedProtected.every((s) => s.world[1] === 64));
+    assert.ok(plan.candidate.operations.every((op) => op.min[1] >= 65));
+    assert.equal(existsSync(planPath), true);
+  });
+});
+
+test('CLI benchmarks sparse open porch vs dense 12x12x12 solid cube', async () => {
+  await withTempDir(async (dir) => {
+    const porchGlb = join(dir, 'porch.glb');
+    const cubeGlb = join(dir, 'cube.glb');
+    runCli(['fixture', 'porch', '--format', 'glb', '--out', porchGlb]);
+    runCli(['fixture', 'cube', '--format', 'glb', '--out', cubeGlb]);
+
+    const sparse = runCli(['convert', porchGlb, '--out', join(dir, 'porch.schem')]);
+    const dense = runCli([
+      'convert',
+      cubeGlb,
+      '--out',
+      join(dir, 'cube-dense.schem'),
+      '--scale',
+      '3',
+      '--fill',
+      'solid',
+    ]);
+    assert.equal(dense.report.output.solidBlocks, 1728);
+    assert.ok(
+      dense.report.performance.estimatedPeakBytes > sparse.report.performance.estimatedPeakBytes,
+    );
+    console.log(
+      'SPARSE_VS_DENSE:',
+      JSON.stringify({
+        sparse: {
+          blocks: sparse.report.output.solidBlocks,
+          volume: sparse.report.output.totalVolume,
+          durationMs: sparse.report.performance.durationMs,
+          peakBytes: sparse.report.performance.estimatedPeakBytes,
+        },
+        dense: {
+          blocks: dense.report.output.solidBlocks,
+          volume: dense.report.output.totalVolume,
+          durationMs: dense.report.performance.durationMs,
+          peakBytes: dense.report.performance.estimatedPeakBytes,
+        },
+      }),
+    );
+  });
+});

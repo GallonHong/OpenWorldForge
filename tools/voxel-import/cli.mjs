@@ -20,6 +20,7 @@ registerHooks({
 const { convertModelToSchematic, createFixtureGlb, createFixtureObj } =
   await import('../../packages/client/src/voxel-import/index.ts');
 const { decodeSchematic } = await import('../../packages/client/src/archivox/index.ts');
+const { planLowConfidenceRework } = await import('./building-rework.mjs');
 
 const HELP = `OpenWorldForge 智能方块化 CLI (P1-16, Node 24, 离线零外部依赖)
 
@@ -27,6 +28,7 @@ const HELP = `OpenWorldForge 智能方块化 CLI (P1-16, Node 24, 离线零外�
   node tools/voxel-import/cli.mjs convert <input.glb|obj> --out <out.schem> [选项]
   node tools/voxel-import/cli.mjs fixture <porch|railing|cube|open-box> --format <glb|obj> --out <file>
   node tools/voxel-import/cli.mjs verify <file.schem>
+  node tools/voxel-import/cli.mjs rework-plan <report.json> [--block minecraft:stone_bricks] [--protect-ground]
 
 选项:
   --out <path>          输出路径（拒绝覆盖已有文件与路径穿越）
@@ -69,6 +71,10 @@ function parseFlags(argv) {
     }
     const eq = tok.indexOf('=');
     const key = eq >= 0 ? tok.slice(2, eq) : tok.slice(2);
+    if (key === 'protect-ground' && eq < 0) {
+      flags[key] = 'true';
+      continue;
+    }
     const val = eq >= 0 ? tok.slice(eq + 1) : argv[++i];
     if (val === undefined) throw new Error(`参数 --${key} 缺少值`);
     flags[key] = val;
@@ -194,7 +200,31 @@ async function main() {
     return;
   }
 
-  throw new Error(`未知子命令：${sub}（支持：convert、fixture、verify）`);
+  if (sub === 'rework-plan') {
+    const reportArg = positionals[0];
+    if (!reportArg) throw new Error('rework-plan 子命令需要转换报告 JSON 路径');
+    const reportPath = assertSafePath(reportArg, '转换报告');
+    const report = JSON.parse(readFileSync(reportPath, 'utf8'));
+    const [ox, oy, oz] = report.output?.offset ?? [0, 0, 0];
+    const { width, length } = report.output?.size ?? { width: 1, length: 1 };
+    const protectedZones =
+      rawArgs.includes('--protect-ground') || flags['protect-ground'] === 'true'
+        ? [{ min: [ox, oy, oz], max: [ox + width - 1, oy, oz + length - 1] }]
+        : [];
+    const blockId = flags.block ?? 'minecraft:stone_bricks';
+    const plan = planLowConfidenceRework(report, {
+      replacementBlock: { id: blockId },
+      protectedZones,
+      requestId: flags['request-id'] ?? 'voxel-low-confidence-rework',
+    });
+    const outPath = flags.out
+      ? writeNewBytes(flags.out, JSON.stringify(plan, null, 2) + '\n')
+      : null;
+    console.log(JSON.stringify({ ...plan, out: outPath }, null, 2));
+    return;
+  }
+
+  throw new Error(`未知子命令：${sub}（支持：convert、fixture、verify、rework-plan）`);
 }
 
 main().catch((err) => {

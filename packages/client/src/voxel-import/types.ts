@@ -14,6 +14,8 @@ export interface VoxelImportBudgets {
   readonly maxGridCells: number;
   readonly maxAxisCells: number;
   readonly maxMaterials: number;
+  readonly maxTextureBytes: number;
+  readonly maxTexturePixels: number;
 }
 
 export const DEFAULT_VOXEL_BUDGETS: VoxelImportBudgets = Object.freeze({
@@ -23,7 +25,15 @@ export const DEFAULT_VOXEL_BUDGETS: VoxelImportBudgets = Object.freeze({
   maxGridCells: 65_536,
   maxAxisCells: 128,
   maxMaterials: 256,
+  maxTextureBytes: 8 * 1024 * 1024,
+  maxTexturePixels: 2_097_152,
 });
+
+export interface DecodedTextureRef {
+  readonly width: number;
+  readonly height: number;
+  readonly rgba: Uint8Array;
+}
 
 export interface MaterialInfo {
   readonly name: string;
@@ -39,6 +49,10 @@ export interface Triangle {
   readonly color: Rgba;
   readonly alphaMode: 'OPAQUE' | 'MASK' | 'BLEND';
   readonly materialName: string;
+  readonly uvA?: readonly [number, number];
+  readonly uvB?: readonly [number, number];
+  readonly uvC?: readonly [number, number];
+  readonly textureIndex?: number;
 }
 
 export interface MeshGeometry {
@@ -54,6 +68,7 @@ export interface MeshGeometry {
   readonly isClosedMesh: boolean;
   readonly boundaryEdgeCount: number;
   readonly warnings: readonly string[];
+  readonly textures?: readonly DecodedTextureRef[];
 }
 
 export interface PaletteEntry {

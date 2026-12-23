@@ -3,7 +3,7 @@
 import { createSchematic, decodeSchematic, encodeSchematic } from '../archivox';
 import type { SceneBlock } from '../archivox/scene';
 import { createColorMatcher, VANILLA_PALETTE } from './palette';
-import { parseGlb, parseObj } from './parsers';
+import { parseGlbWithTextures, parseObj } from './parsers';
 import type {
   LibraryReadyFile,
   LowConfidenceCell,
@@ -62,7 +62,7 @@ export async function convertModelToSchematic(
   options.onProgress?.({ phase: 'parse', completed: 0, total: 1 });
   const geometry =
     format === 'glb'
-      ? parseGlb(rawBytes, sourceName, options.budgets)
+      ? await parseGlbWithTextures(rawBytes, sourceName, options.budgets)
       : parseObj(
           typeof input === 'string' ? input : new TextDecoder().decode(rawBytes),
           sourceName,
