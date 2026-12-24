@@ -22,12 +22,13 @@
     2–5 MB         2–5 MB         2–5 MB        2–5 MB        2–5 MB
 ```
 
-### 5 个硬路由专家的核心优势
+### 5 个硬路由专家 + 双轴 LoRA 扩展（Role-LoRA × Style-LoRA）
 
 1. **小数据也能雕出高细节**：底座学牢通用 3D 建筑语法后，单个 Role-LoRA 只需 **50–100 个 4–5 分精品**就能专项精修；
-2. **单点升级零回退**：后续补充新门廊或新窗户时，几分钟内只需单独重训 `doorway_expert` 或 `window_expert`，其他专家 100% 不退化；
-3. **MPS 推理零额外开销**：调用时按 `part_role` 直接硬路由切换/合并对应 LoRA（`.safetensors`，仅 2–5 MB）；
-4. **天然适配社区生态**：未来可让建筑作者用几十个精品样本训出自己的 3 MB 风格/部件 LoRA 分享加载。
+2. **双轴 LoRA 正交叠加**：除了按部件分工的 **Role-LoRA**（`wall_expert` / `window_expert` / `doorway_expert` / `roof_expert` / `prop_expert`），还可按建筑流派叠加 **Style-LoRA**（如 `style_gothic` 哥特玫瑰花窗与飞扶壁、`style_east_asian` 中式飞檐、`style_modern` 现代商综），单风格仅需 **80–150 个精品切片**（约 **3 MB `.safetensors`**），**无需重训共享底座**；
+3. **单点升级零回退**：后续补充新门廊、新窗户或新流派时，只需几分钟单独重训对应 LoRA，其他类别 100% 不退化；
+4. **MPS 推理零额外开销**：调用时按 `part_role` 与目标风格直接硬路由切换/合并对应 LoRA 权重；
+5. **天然适配社区生态**：未来可让建筑作者用几十个精品样本训出自己的 3 MB 风格/部件 LoRA 分享加载。
 
 ### M5 Max（128GB 统一内存）参数甜点区
 
@@ -96,12 +97,33 @@ Minecraft 建筑的“高级感”主要来自**凹凸景深 + 微几何方块**
 
 ---
 
-## 五、下一步最先落地的代码模块
+## 五、双模式能力：GLB 宏观蓝图 + 粗白模精雕重铸（Coarse-to-Fine Refinement）
+
+大型 3D 模型（如 `.glb`）擅长奇幻轮廓、流线曲面和哥特大教堂等**宏观骨架**，但直接体素化往往是缺乏 MC 景深细节的“低模马赛克”。`part-gen` 共享底座天然可扩展为**「从零生成 + 看粗白模精雕 MC 细节」双模式**，且**不需要额外收集配对数据集**：
+
+1. **自监督退化造训练对（零额外人工标注）**：
+   - 训练时对每一份干净的 `owf-part-v1` 精品样本在线生成“故意糊化版”——把活板门、倒置楼梯、半砖、灯笼、花盆、栅栏、玻璃板等精细方块抹平/粗量化为 4–5 类粗占位块（`air` / `coarse_wall` / `coarse_roof` / `coarse_opening` / `coarse_frame`），模拟 GLB 直接体素化后的粗糙壳体；
+   - **输入** = 粗白模轮廓，**目标** = 原版满细节 MC 语义结构槽。
+2. **Condition Dropout（一次训练同时双修）**：
+   - 共享底座训练时随机 **50% 概率喂入粗白模条件**、**50% 概率将条件全置空**；
+   - 推理时不给白模 = **从零生成部件**；给 GLB 粗白模 = **严格贴合轮廓雕出真正 MC 细节**。
+3. **整栋精品自动表皮 `16³` 切片（补齐连续上下文）**：
+   - 若只用孤立 `parts/` 训练，滑窗扫描大建筑时容易在“半面墙 + 半截屋檐 + 转角”处发懵；
+   - 直接复用 `small_buildings/` 与 `large_buildings/` 中 **4–5 分精品整栋建筑**，由训练程序在其外立面表皮自动随机裁剪大量 `16×16×16` 窗口，**零额外人工成本**补齐真实接缝上下文。
+4. **端到端 GLB 推理流水线**：
+   - 复用仓库现有 [`packages/client/src/voxel-import/`](../../packages/client/src/voxel-import/index.ts) 导入 `.glb`；
+   - 按 **门高 = 3 格 / 层高 = 4–6 格** 标定缩放比例并做中空化 + 自动插楼板（确保内部可进入）；
+   - 只扫描外立面表皮执行 `16×16×16` 滑窗精雕（步长 `12`、重叠 `4` 格固定前一块已生成边界做 MaskGIT Outpainting 无缝衔接）；
+   - 最后统一套用同一套 **Style Pack** 换肤与连通性/悬空门禁校验。
+
+---
+
+## 六、下一步最先落地的代码模块
 
 按最小可运行原则逐步实现：
 
-1. `vocab.py`：~50–80 个「语义角色 + 微几何形态/朝向」Token 词表、细节 Loss 权重表，以及 90°/180°/270° 旋转+镜像时的朝向属性联动表；
-2. `dataset.py`：直接读取统一格式 **`owf-part-v1`**（`.owfpart.json` / `dataset.jsonl`，严格校验 `palette + blocks` 体素真值，拒绝渲染用 `quads`），训练前一次性映射为 `(16, 16, 16)` `uint8` 语义槽张量常驻 M5 Max 统一内存（1,000 个样本仅数 MB），并按 `quality_score` 分层与筛选 `expert`；
-3. `model.py`：轻量单阶段 3D MaskGIT / Transformer 底座 + 可插拔硬路由 Role-LoRA 适配层；
-4. `train.py`：面向 Apple Silicon PyTorch MPS 的训练脚本（支持 `v0-sanity` 单批过拟合、`v1-base-dense` 全量底座训练与 `v2-role-lora` 单专家微调）；
+1. `vocab.py`：~50–80 个「语义角色 + 微几何形态/朝向」Token 词表、4–5 类粗白模退化映射、细节 Loss 权重表，以及 90°/180°/270° 旋转+镜像时的朝向属性联动表；
+2. `dataset.py`：直接读取统一格式 **`owf-part-v1`**（`.owfpart.json` / `dataset.jsonl`，严格校验 `palette + blocks` 体素真值，拒绝渲染用 `quads`），支持 `parts/` 直接加载与 `small_buildings/` / `large_buildings/` 4–5 分精品**外立面自动随机 `16³` 切片**、在线自监督粗白模退化（Condition Dropout），并一次性缓存语义槽张量至 M5 Max 统一内存；
+3. `model.py`：轻量单阶段 3D MaskGIT / Transformer 底座（预留可选粗轮廓条件通道）+ 可插拔硬路由 Role-LoRA / Style-LoRA 适配层；
+4. `train.py`：面向 Apple Silicon PyTorch MPS 的训练脚本（支持 `v0-sanity` 单批过拟合、`v1-base-dense` 双模式底座训练、`v2-role-lora` 单专家微调与后续 `Style-LoRA` 微调）；
 5. `export.py`：语义槽体素经默认材质表 / 指定 Style Pack 直接反向导出为标准 **`owf-part-v1`**（可无缝导入 OpenWorldForge 编辑器预览拼装，再导出 `.mcstructure` / `.schem`），含并行采样与连通性/悬空门禁。

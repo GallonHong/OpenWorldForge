@@ -132,13 +132,15 @@
 
 ## 第 4 步：最终本地交付目录与两阶段验收
 
+> **重要：4–5 分精品整栋建筑转好后千万保留别删！** 它们除了能人工切出 `parts/`，后续还会由训练程序自动在外立面随机裁剪 `16³` 连续表皮窗口（包含墙+窗+屋檐+转角上下文），专门用于训练 **「3D 模型（GLB）粗白模 → MC 满细节精雕」** 能力——**不用额外人工标注**。
+
 ### 交付目录结构
 
 ```text
 owf-dataset-v0/
 ├── parts/                    # <= 16x16x16 的 <id>.owfpart.json（最优先）
-├── small_buildings/          # 17..32 格的 <id>.owfpart.json
-├── large_buildings/          # > 32 格的 <id>.owfpart.json（仅作拆解母体）
+├── small_buildings/          # 17..32 格的 <id>.owfpart.json（保留精品供表皮精雕训练）
+├── large_buildings/          # > 32 格的 <id>.owfpart.json（拆解母体 + 保留精品供表皮精雕训练）
 ├── stats/                    # <id>.json
 ├── renders/                  # <id>.png（1024x1024 四视图）
 ├── annotations/              # <id>.json（GPT 视觉标注原始输出）
