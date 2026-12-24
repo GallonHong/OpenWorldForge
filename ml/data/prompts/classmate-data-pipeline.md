@@ -13,8 +13,8 @@
 
 **不要把几百个 `.mcstructure` 直接拖进 GPT 聊天框让它盲猜！** 正确姿势是两层配合：
 
-- **本地 Python 脚本干粗活**：解析 `.mcstructure`、裁掉多余空气、过滤脏方块、哈希去重、按尺寸分桶、统计 Top-12 方块、导出四视图缩略图。
-- **GPT 干脑力活**：先让 GPT 帮你写出上面的 Python 脚本；再用 GPT 的**视觉能力**同时看「四视图拼图 + `stats.json` 方块统计」，批量生成结构化 JSON 标注。
+- **本地脚本干粗活**：将 `.mcstructure` / `.schem` / `.litematic` / `.nbt` 统一解码并转为 OpenWorldForge **`owf-part-v1` 格式**（规范化 `palette` + 稀疏非空气 `blocks` 体素真值，**不要**用渲染面片 `quads`），同时完成去空气裁边、过滤脏方块、哈希去重、按尺寸分桶、统计 Top-12 方块与导出四视图缩略图。
+- **GPT 干脑力活**：先让 GPT 帮你写出上面的脚本；再用 GPT 的**视觉能力**同时看「四视图拼图 + `stats.json` 方块统计」，批量生成结构化 JSON 标注，并合并写入每条样本的 `text` / `part_role` / `expert` / `quality_score` 字段。
 
 ---
 
@@ -27,25 +27,27 @@
 ### Prompt A（可直接复制给 GPT）
 
 ```text
-你是一名 Python 3D 体素数据工程师。我有一批 Minecraft 基岩版的 .mcstructure 文件，准备用来制作 3D 建筑/部件生成模型的训练数据集。
+你是一名 Python 3D 体素数据工程师。我有一批 Minecraft 建筑文件（主要为基岩版 .mcstructure，也可能包含 .schem / .litematic / .nbt），准备统一转换为 OpenWorldForge 的训练格式 `owf-part-v1`（规范化 palette + 稀疏 blocks 体素真值 + text）。
 
-请帮我写一个本地可运行的 Python 脚本 `prepare_mcstructure.py`，要求：
-1. 读取输入目录下的所有 .mcstructure 文件（Bedrock 小端 NBT 格式，支持读取 structure.block_indices 与 palette.default.block_palette；如果存在含水层/双层索引请正确取主方块层并保留安全兜底）。
+请帮我写一个本地可运行的 Python 脚本 `prepare_owf_parts.py`，要求：
+1. 读取输入目录下的 .mcstructure 文件（Bedrock 小端 NBT 格式，支持读取 structure.block_indices 与 palette.default.block_palette；如有双层/含水层索引请取主方块层并保留安全兜底），并预留适配器以便接入 .schem / .litematic / .nbt。
 2. 自动剔除四周多余的 minecraft:air 和 minecraft:structure_void（Tight Crop），并过滤或记录剔除 command_block、barrier、structure_block。
 3. 计算每个裁剪后结构的非空气体素哈希值（SHA-256）用于去重；完全重复的文件跳过并在日志中记录。
-4. 按裁剪后的最大边长 max(W, H, D) 自动分桶复制到输出目录：
+4. 按裁剪后的最大边长 max(W, H, D) 自动分桶导出到输出目录：
    - parts/ (最大边 <= 16)
    - small_buildings/ (17 <= 最大边 <= 32)
    - large_buildings/ (最大边 > 32)
-5. 为每个结构导出两份配套文件：
-   - stats/<id>.json：包含 id、original_filename、bucket、size [W, H, D]、non_air_blocks、fill_ratio、sha256、top_blocks（占比 Top-12 的核心方块名及数量）、detected_features（是否包含光源、玻璃、楼梯/半砖屋顶、水、农作物）。
+5. 为每个结构导出统一的 `owf-part-v1` 骨架 JSON（<id>.owfpart.json，严格对齐仓库 ml/data/templates/owf-part.schema.json，不使用渲染表面 quads）：
+   - 包含 schema: "owf-part-v1"、id、source_format、bucket、front_axis（默认 "unknown" 或 "+Z"）、size [W, H, D]、sha256；
+   - palette：规范化方块调色板 [{ "id": "minecraft:...", "properties": {...} }]，索引 0 固定为 minecraft:air；
+   - blocks：稀疏非空气体素真值列表 [[x, y, z, palette_index], ...]；
+   - 标注字段（part_role / expert / style_tags / roof_type / front_facing_visible / quality_score / issues / text）先填默认值或留待步骤 3 合并写入。
+6. 同时导出两份配套辅助文件用于 GPT 视觉标注：
+   - stats/<id>.json：包含 id、source_format、bucket、size [W, H, D]、non_air_blocks、fill_ratio、sha256、top_blocks（占比 Top-12 的核心方块名及数量）、detected_features（是否包含光源、玻璃、楼梯/半砖屋顶、水、农作物）。
    - renders/<id>.png：将正视图（+Z 看向 -Z）、右视图、俯视图和等轴测 3D 体素视角拼成一张 1024x1024 的四视图缩略图；为常见 Minecraft 方块配置合理的近似 RGB 颜色，用纯白或浅灰背景确保轮廓和屋檐清晰可辨。
-6. 生成总表 manifest.csv，表头严格使用：
-   id,original_filename,bucket,width,height,depth,non_air_blocks,sha256,front_axis,source_name,source_url,license,trainable,quality_score,status,notes
-   其中 source_name/source_url/license/trainable/front_axis/quality_score 留空或填默认值 pending，方便我后续补填。
 
 请给出：
-1. 完整可运行的 `prepare_mcstructure.py` 代码；
+1. 完整可运行的 `prepare_owf_parts.py` 代码；
 2. 依赖安装命令（如 amulet-nbt 或 nbtlib、numpy、pillow、matplotlib）；
 3. 一条可以直接复制执行的运行示例命令。
 ```
@@ -124,7 +126,7 @@
 ]
 ```
 
-> **质检过滤规则**：`quality_score` 满分 5 分；**低于 3 分**或存在严重截断/大块泥土底座的样本，移动至 `rejected/` 留档，不要混入正式训练集。
+> **质检过滤与合并规则**：`quality_score` 满分 5 分；**低于 3 分**或存在严重截断/大块泥土底座的样本，移动至 `rejected/` 留档，不要混入正式训练集。通过质检的标注 JSON 会合并写回对应的 `<id>.owfpart.json`（映射为 `text` / `part_role` / `expert` / `quality_score` / `palette_summary` 等字段，参考 [`../templates/owf-part.example.json`](../templates/owf-part.example.json)），最终按行打包成训练直接读取的 `dataset.jsonl`。
 
 ---
 
@@ -134,12 +136,13 @@
 
 ```text
 owf-dataset-v0/
-├── parts/                    # <= 16x16x16（最优先）
-├── small_buildings/          # 17..32 格
-├── large_buildings/          # > 32 格（仅作拆解母体）
+├── parts/                    # <= 16x16x16 的 <id>.owfpart.json（最优先）
+├── small_buildings/          # 17..32 格的 <id>.owfpart.json
+├── large_buildings/          # > 32 格的 <id>.owfpart.json（仅作拆解母体）
 ├── stats/                    # <id>.json
 ├── renders/                  # <id>.png（1024x1024 四视图）
-├── annotations/              # <id>.json（通过 GPT 标注并核对）
+├── annotations/              # <id>.json（GPT 视觉标注原始输出）
+├── dataset.jsonl             # 合并体素 + text 后的最终训练文件（每行一条 owf-part-v1）
 └── rejected/                 # 质量分 < 3 或残缺样本（隔离存放）
 ```
 

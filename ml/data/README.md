@@ -5,19 +5,45 @@
 - **短期直接可用**：清洗并标注好的 `.mcstructure`（及其他常见 MC 建筑格式经统一转换后的体素结构）可直接支撑 OpenWorldForge 模块化部件库、蓝图库与 Style Pack 设计；
 - **中长期直接训练**：直接用于训练 [`ml/part-gen`](../part-gen/README.md) 的**共享 Dense 3D 底座 + 5 个硬路由 Role-LoRA 专家**。
 
-> **多格式说明**：除基岩版 `.mcstructure` 外，其他常见 Minecraft 建筑格式（如 `.schem` / `.litematic` / Java `.nbt` 等）均可先转换为 OpenWorldForge 统一体素格式，再进入本规范的同一套清洗与标注管线。
+> **多格式说明**：除基岩版 `.mcstructure` 外，其他常见 Minecraft 建筑格式（如 `.schem` / `.litematic` / Java `.nbt` 等）均可复用项目现有解码与映射能力（如 `packages/client/src/blueprints.ts`、`crates/session/src/editing/asset.rs`），统一转换为 **`owf-part-v1`（规范化 `palette + blocks` 体素真值 + `text`）**，再进入同一套训练与拼装管线。
 
 ---
 
-## 一、给同学的完整执行手册与模板
+## 一、统一训练与交换格式：`owf-part-v1`
+
+项目统一采用 **`owf-part-v1`** 作为所有建筑部件/小建筑的训练与交换格式（单文件 `<id>.owfpart.json` 或按行打包进 `dataset.jsonl`）：
+
+- Schema 定义：[`templates/owf-part.schema.json`](./templates/owf-part.schema.json)
+- 真实示例：[`templates/owf-part.example.json`](./templates/owf-part.example.json)
+
+### 为什么选「项目统一体素真值 + `text`」
+
+1. **彻底消除基岩/Java 方块名分裂**：所有源格式先归一化为标准 `palette`（`minecraft:<id>` + `properties`，索引 `0` 固定为 `minecraft:air`）与稀疏非空气 `blocks`（`[x, y, z, palette_idx]`），训练代码永远只读 1 种格式；
+2. **复用现有变换与拼装链路**：结构与 `blueprints.ts` 的 `Delta` 天然同构，直接复用已验证的 90°/180°/270° 旋转镜像朝向联动；生成的部件零成本回流编辑器；
+3. **切记不要用渲染用的 `pages[].quads`**：[`contracts/voxel.schema.json`](../../contracts/voxel.schema.json) 中的 `quads` 是给 Three.js 渲染用的表面面片缓存（已剔除内部被遮挡方块），**不能用于训练**；训练必须使用完整的 `palette` + 稀疏 `blocks` 体素真值。
+
+### 两步生成流水线
+
+```text
+原始 MC 文件（.mcstructure / .schem / .litematic / .nbt）
+    ↓（统一解码、归一化 BlockState、Tight Crop、去重、导出四视图与 stats）
+统一体素骨架 owf-part-v1 + stats/<id>.json + renders/<id>.png
+    ↓（GPT 看四视图 + stats 输出符合 annotation.schema.json 的标注 JSON）
+合并写入 text / part_role / expert / quality_score / issues → 完整 owf-part-v1 / dataset.jsonl
+```
+
+---
+
+## 二、给同学的完整执行手册与模板
 
 - 完整执行手册：[`prompts/classmate-data-pipeline.md`](./prompts/classmate-data-pipeline.md)
 - 版权与来源台账模板：[`templates/manifest.template.csv`](./templates/manifest.template.csv)
-- 结构化标注 JSON Schema：[`templates/annotation.schema.json`](./templates/annotation.schema.json)
+- GPT 视觉标注 JSON Schema：[`templates/annotation.schema.json`](./templates/annotation.schema.json)
+- 统一训练格式 Schema 与示例：[`templates/owf-part.schema.json`](./templates/owf-part.schema.json) / [`templates/owf-part.example.json`](./templates/owf-part.example.json)
 
 ---
 
-## 二、尺寸分桶标准
+## 三、尺寸分桶标准
 
 所有样本完成 Tight Crop（剔除四周 `minecraft:air` 与 `minecraft:structure_void`）后，按最大边长 `max(W, H, D)` 分桶：
 
@@ -29,7 +55,7 @@
 
 ---
 
-## 三、Hero Parts 采集优先级与黄金配比
+## 四、Hero Parts 采集优先级与黄金配比
 
 核心原则：**模型只学「审美密度高、规则写不死」的视觉锚点（Hero Parts）；高度重复、可任意拉伸的规则几何交给确定性程序生成。**
 
@@ -58,7 +84,7 @@
 
 ---
 
-## 四、`part_role` → Role-LoRA 专家映射表
+## 五、`part_role` → Role-LoRA 专家映射表
 
 共享 Dense 3D 底座吃**全部合规 `parts/`** 学习通用 3D 建筑语法；在此基础上，5 个硬路由 Role-LoRA 专家各自只吃对应 `part_role` 的 **`quality_score >= 4`（4–5 分精品）** 进行专项微调：
 
@@ -74,7 +100,7 @@
 
 ---
 
-## 五、清洗、景深切片与标注核心标准
+## 六、清洗、景深切片与标注核心标准
 
 1. **保留 3–5 格厚度景深（极重要）**：墙段、窗户、门廊切片必须同时包含**外挑装饰层**（柱子/活板门/花箱/阳台/吊灯）+ **墙窗主层** + **内退层**（室内窗台/暖光），**严禁**只切 1 格厚的“纸片墙”。
 2. **脏方块过滤**：剔除或标记 `command_block`、`barrier`、`structure_block`、红石测试电路及大块多余纯草皮/泥土底座。
@@ -88,7 +114,7 @@
 
 ---
 
-## 六、两阶段验收门槛
+## 七、两阶段验收门槛
 
 1. **第一阶段（试跑抽检）**：先交付 **30 个 `parts/` + 20 个 `small_buildings/`** 全套产出，重点核验：
    - Tight Crop 是否误伤屋檐、灯笼、活板门、花盆等外挑细节；

@@ -65,7 +65,7 @@ Minecraft 建筑的“高级感”主要来自**凹凸景深 + 微几何方块**
 
 | 里程碑 | 数据门槛 | 目标与验收标准 |
 | --- | --- | --- |
-| **`v0-sanity`（管线与过拟合验证）** | 30–50 个试跑样本 | 打通 `.mcstructure` → 语义槽张量 → 90°/180°/270° 旋转+镜像增强（**×8**，含朝向联动）→ PyTorch MPS 单批过拟合；确认 loss 下降、反向导出 `.mcstructure` 显示正确 |
+| **`v0-sanity`（管线与过拟合验证）** | 30–50 个试跑样本（`owf-part-v1`） | 打通 `owf-part-v1`（`dataset.jsonl` / `.owfpart.json`）→ 语义槽 `(16, 16, 16)` `uint8` 张量缓存 → 90°/180°/270° 旋转+镜像增强（**×8**，含朝向联动）→ PyTorch MPS 单批过拟合；确认 loss 下降、反向导出 `owf-part-v1` 可在编辑器加载并导出 `.mcstructure` / `.schem` |
 | **`v1-base-dense`（共享 Dense 底座）** | 300–500 个高质量 `parts/`（可选叠加程序化预训练） | 带 `part_role` 与包围盒尺寸条件的通用底座，能稳定生成全部核心类别的 `≤16³` 语义结构槽骨架 |
 | **`v2-role-lora`（5 个硬路由专家）** | 每个专家 50–100 个 4–5 分精品切片 | 冻结底座，分别微调 `wall_expert` / `window_expert` / `doorway_expert` / `roof_expert` / `prop_expert`（单专家 2–5 MB `.safetensors`），对比底座验证微结构细节显著提升 |
 | **`v3-text-part`（文本条件 + 产品对接）** | 500+ 精品部件 + 中英文 caption（建议配合合成预训练） | 接入冻结的轻量文本编码器支持 `Text + part_role + bbox → 16³`，并全面对接 OpenWorldForge 模块化拼装与 Style Pack 一键换肤 |
@@ -101,7 +101,7 @@ Minecraft 建筑的“高级感”主要来自**凹凸景深 + 微几何方块**
 按最小可运行原则逐步实现：
 
 1. `vocab.py`：~50–80 个「语义角色 + 微几何形态/朝向」Token 词表、细节 Loss 权重表，以及 90°/180°/270° 旋转+镜像时的朝向属性联动表；
-2. `dataset.py`：Bedrock `.mcstructure`（及统一转换后的其他格式）解析、Tight Crop、朝向对齐、按 `manifest.csv` 过滤 `trainable=true` 与 `quality_score` 分层；
+2. `dataset.py`：直接读取统一格式 **`owf-part-v1`**（`.owfpart.json` / `dataset.jsonl`，严格校验 `palette + blocks` 体素真值，拒绝渲染用 `quads`），训练前一次性映射为 `(16, 16, 16)` `uint8` 语义槽张量常驻 M5 Max 统一内存（1,000 个样本仅数 MB），并按 `quality_score` 分层与筛选 `expert`；
 3. `model.py`：轻量单阶段 3D MaskGIT / Transformer 底座 + 可插拔硬路由 Role-LoRA 适配层；
 4. `train.py`：面向 Apple Silicon PyTorch MPS 的训练脚本（支持 `v0-sanity` 单批过拟合、`v1-base-dense` 全量底座训练与 `v2-role-lora` 单专家微调）；
-5. `export.py`：语义槽体素经默认材质表 / 指定 Style Pack 反向导出为 `.mcstructure`，含并行采样与连通性/悬空门禁。
+5. `export.py`：语义槽体素经默认材质表 / 指定 Style Pack 直接反向导出为标准 **`owf-part-v1`**（可无缝导入 OpenWorldForge 编辑器预览拼装，再导出 `.mcstructure` / `.schem`），含并行采样与连通性/悬空门禁。

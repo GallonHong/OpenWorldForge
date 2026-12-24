@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openworldforge.local/schemas/owf-part-v1.schema.json",
+  "title": "OpenWorldForge Unified Training Part v1 (owf-part-v1)",
+  "description": "OpenWorldForge 统一体素真值 + text 标注格式。通吃 .mcstructure / .schem / .litematic / .nbt，直接对接 ml/part-gen 训练与编辑器模块化拼装。注意：绝不使用渲染表面缓存 pages[].quads。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "id",
+    "source_format",
+    "bucket",
+    "front_axis",
+    "size",
+    "palette",
+    "blocks",
+    "part_role",
+    "expert",
+    "style_tags",
+    "roof_type",
+    "front_facing_visible",
+    "quality_score",
+    "issues",
+    "text"
+  ],
+  "$defs": {
+    "xyz": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      }
+    }
+  },
+  "properties": {
+    "schema": {
+      "const": "owf-part-v1"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "样本唯一编号，如 part_0001 或 bld_0001。"
+    },
+    "source_format": {
+      "type": "string",
+      "enum": ["mcstructure", "schem", "litematic", "nbt", "owf"],
+      "description": "原始来源格式。"
+    },
+    "bucket": {
+      "type": "string",
+      "enum": ["parts", "small_buildings", "large_buildings"],
+      "description": "按裁剪后最大边长分桶：<=16 / 17..32 / >32。"
+    },
+    "front_axis": {
+      "type": "string",
+      "enum": ["+Z", "-Z", "+X", "-X", "unknown"],
+      "description": "正立面朝向；推荐统一旋转为 +Z。"
+    },
+    "size": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 512
+      },
+      "description": "Tight Crop 后的尺寸 [W, H, D]。"
+    },
+    "palette": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8192,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "properties"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 3,
+            "description": "规范化 BlockState ID（如 minecraft:spruce_stairs），与项目 blueprints.ts / asset.rs 对齐。"
+          },
+          "properties": {
+            "type": "object",
+            "additionalProperties": {
+              "anyOf": [{ "type": "string" }, { "type": "integer" }, { "type": "boolean" }]
+            },
+            "description": "规范化方块属性字典，如 { facing: 'north', half: 'top' }。"
+          }
+        }
+      },
+      "description": "规范化方块调色板，索引 0 固定为 minecraft:air。"
+    },
+    "blocks": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 4,
+        "maxItems": 4,
+        "prefixItems": [
+          { "type": "integer", "minimum": 0 },
+          { "type": "integer", "minimum": 0 },
+          { "type": "integer", "minimum": 0 },
+          { "type": "integer", "minimum": 1, "maximum": 8191 }
+        ],
+        "items": false
+      },
+      "description": "稀疏非空气体素真值列表，每项为 [x, y, z, palette_index]。"
+    },
+    "part_role": {
+      "type": "string",
+      "enum": [
+        "wall",
+        "corner",
+        "window",
+        "balcony",
+        "doorway",
+        "stair",
+        "roof",
+        "chimney",
+        "tower",
+        "lamp",
+        "stall",
+        "well",
+        "gazebo",
+        "bridge",
+        "farm",
+        "house",
+        "other"
+      ],
+      "description": "细分功能角色，与 annotation.schema.json 枚举严格一致。"
+    },
+    "expert": {
+      "type": "string",
+      "enum": [
+        "wall_expert",
+        "window_expert",
+        "doorway_expert",
+        "roof_expert",
+        "prop_expert",
+        "none"
+      ],
+      "description": "对应的硬路由 Role-LoRA 专家名称。"
+    },
+    "style_tags": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "minItems": 1,
+      "uniqueItems": true,
+      "description": "风格标签列表，如 survival_cozy、medieval、victorian、east_asian。"
+    },
+    "roof_type": {
+      "type": "string",
+      "enum": ["gable", "hip", "flat", "gambrel", "pagoda", "none", "mixed"],
+      "description": "屋顶形态；无屋顶部件选 none。"
+    },
+    "front_facing_visible": {
+      "type": "string",
+      "enum": ["yes", "no", "uncertain"],
+      "description": "四视图中的正视图是否清晰展示样本正立面。"
+    },
+    "quality_score": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5,
+      "description": "1-5 整数质量分；4-5 分精品用于 Role-LoRA 微调，低于 3 分隔离到 rejected/。"
+    },
+    "issues": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "质检问题列表，无问题则为空数组。"
+    },
+    "text": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["en_short", "en_detailed", "zh"],
+      "properties": {
+        "en_short": {
+          "type": "string",
+          "minLength": 5,
+          "description": "10-15 词精炼英文标签，适合检索与轻量文本条件训练。"
+        },
+        "en_detailed": {
+          "type": "string",
+          "minLength": 15,
+          "description": "2-3 句精准英文描述，涵盖体块比例、层级、屋顶、材质与立面装饰。"
+        },
+        "zh": {
+          "type": "string",
+          "minLength": 5,
+          "description": "1-2 句简洁中文描述，便于检索与复核。"
+        }
+      }
+    },
+    "core_bounds": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "$ref": "#/$defs/xyz" },
+      "description": "可选：参与确定性网格拼接的主体占用包围盒 [min, max]。"
+    },
+    "overhang": {
+      "type": "array",
+      "minItems": 6,
+      "maxItems": 6,
+      "items": { "type": "integer", "minimum": 0 },
+      "description": "可选：外挑允许距离 [north, south, west, east, up, down]。"
+    },
+    "sha256": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "description": "可选：非空气规范体素内容 SHA-256 哈希，用于去重。"
+    },
+    "palette_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["primary", "secondary", "accent"],
+      "properties": {
+        "primary": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "secondary": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "accent": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      },
+      "description": "可选：主材/辅材/点缀摘要，来自 GPT 视觉标注。"
+    }
+  }
+}
