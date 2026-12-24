@@ -44,6 +44,7 @@
         "tower",
         "lamp",
         "stall",
+        "cart",
         "well",
         "gazebo",
         "bridge",
@@ -51,7 +52,7 @@
         "house",
         "other"
       ],
-      "description": "结构或微设施的细分功能角色，对应 5 个硬路由 Role-LoRA 专家分组：wall_expert(wall, corner)、window_expert(window, balcony)、doorway_expert(doorway, stair)、roof_expert(roof, chimney, tower)、prop_expert(lamp, stall, well, gazebo, bridge, farm)。"
+      "description": "结构或微设施的细分功能角色，对应 5 个硬路由 Role-LoRA 专家分组：wall_expert(wall, corner)、window_expert(window, balcony)、doorway_expert(doorway, stair)、roof_expert(roof, chimney, tower)、prop_expert(lamp, stall, cart, well, gazebo, bridge, farm)。"
     },
     "style_tags": {
       "type": "array",
