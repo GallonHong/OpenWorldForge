@@ -7,6 +7,7 @@ pub mod instances;
 pub mod palette;
 pub mod roads;
 pub mod selection_set;
+pub mod site_analysis;
 pub mod terrain;
 pub mod tools;
 
