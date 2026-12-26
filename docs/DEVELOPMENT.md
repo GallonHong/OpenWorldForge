@@ -66,3 +66,5 @@ pnpm dev:web
 本机执行 `pnpm build` 后用 `pnpm test:desktop`。测试通过 [独立窗口启动器](../tools/desktop-tests/isolated-window.ps1)在独立的 Windows 桌面和单独的 WebView2 配置目录中启动本次构建。不会切换系统正在使用的桌面、移动个人窗口或启动游戏。真实 IPC、窗口关闭提醒和画布检查照常执行。为了在无前台显示器的桌面上稳定渲染，只有测试进程使用 SwiftShader。此结果不能用来推断独显性能。
 
 可用 `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -File tools/desktop-tests/isolated-window.ps1 -Probe` 单独验证创建权限。若环境不允许创建独立桌面，报错退出，保留无界面测试和远端 Windows 检查，不自动改到用户正在使用的显示器。测试只在其独立桌面上按进程和标题查找本次编辑器实例，正常发送关闭请求并核实退出码。失败时关闭测试管道回收该实例。脚本没有前台切换功能。
+
+GitHub 托管的 Windows 作业已具备一次性隔离虚拟机，运行相同的原生用例时直接使用该虚拟机的桌面。启动条件同时检查 GitHub Actions 与 github-hosted 标识。普通本机、仅设置 CI 的机器和自托管运行器均走独立桌面，创建失败时不会改在当前屏幕打开。

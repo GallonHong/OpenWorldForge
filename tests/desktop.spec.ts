@@ -27,16 +27,24 @@ async function withDesktop(
 ) {
   const port = await testPort();
   const endpoint = 'http://127.0.0.1:' + port;
+  // A GitHub-hosted job already has a disposable Windows VM. Local and
+  // self-hosted runs must never fall back to a foreground application.
+  const hosted =
+    process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted';
   const child = spawn(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-WindowStyle',
-      'Hidden',
-      '-File',
-      resolve('tools/desktop-tests/isolated-window.ps1'),
-    ],
+    hosted
+      ? resolve(process.env.CARGO_TARGET_DIR ?? 'target', 'release/openworldforge.exe')
+      : 'powershell.exe',
+    hosted
+      ? []
+      : [
+          '-NoProfile',
+          '-NonInteractive',
+          '-WindowStyle',
+          'Hidden',
+          '-File',
+          resolve('tools/desktop-tests/isolated-window.ps1'),
+        ],
     {
       env: {
         ...process.env,
@@ -44,14 +52,28 @@ async function withDesktop(
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
           '--remote-debugging-port=' +
           port +
-          ' --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling' +
-          ' --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader',
+          (hosted
+            ? ' --enable-unsafe-swiftshader'
+            : ' --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling' +
+              ' --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader'),
       },
       windowsHide: true,
     },
   );
   const requestClose = () => {
-    child.stdin.write('close\n');
+    if (hosted) {
+      const sent = execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `(Get-Process -Id ${child.pid}).CloseMainWindow()`,
+        ],
+        { windowsHide: true },
+      );
+      expect(sent.toString().trim()).toBe('True');
+    } else child.stdin.write('close\n');
   };
   let startupError: Error | undefined;
   child.stderr.on('data', (chunk) => process.stderr.write(chunk));
@@ -101,7 +123,8 @@ async function withDesktop(
     // EOF also cleans up the exact child owned by the launcher if an assertion threw.
     if (child.pid && child.exitCode === null) {
       const closed = once(child, 'close');
-      child.stdin.end();
+      if (hosted) child.kill();
+      else child.stdin.end();
       await closed;
     }
   }
@@ -1887,6 +1910,14 @@ test('P1-22 offline catalog and typed slots survive project reload and resamplin
     await expect(page.locator('.state-title')).toContainText('oak_stairs');
     await b('吸取方块').click();
     await expect(page.getByText(/已吸取 minecraft:oak_stairs/)).toBeVisible();
+    await expect
+      .poll(() =>
+        page
+          .locator('.edit-panel')
+          .filter({ has: f('编辑材质') })
+          .evaluate((el) => el.scrollWidth - el.clientWidth),
+      )
+      .toBe(0);
     await b('方块库').click();
     await expect(f('facing')).toHaveValue('east');
     await search.fill('minecraft:chest');
