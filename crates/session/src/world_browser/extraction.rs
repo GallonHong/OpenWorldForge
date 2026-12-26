@@ -156,3 +156,52 @@ pub(super) fn extract(
     result.entities.sort_unstable();
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use owf_world::block::BlockState;
+
+    #[test]
+    fn bedrock_diagnostics_are_per_cell_and_single_layer_preserves_types() {
+        let mut v = Volume::new("bedrock");
+        let state = BlockState::new("minecraft:oak_stairs")
+            .unwrap()
+            .with_property("upside_down_bit", true)
+            .unwrap()
+            .with_property("weirdo_direction", 2)
+            .unwrap();
+        let id = v.register(state).unwrap();
+        v.known_pages.insert([-1, 4, 32]);
+        v.known_pages.insert([0, 4, 32]);
+        v.put([-2, 65, 512], id).unwrap();
+        v.extraction_losses.insert([-1, 65, 512], "附加层");
+        v.entity_cells.insert([0, 65, 512]);
+        let sample = |subtract| {
+            extract(
+                &v,
+                Request {
+                    generation: 2,
+                    bounds: [[-2, 65, 512], [1, 65, 512]],
+                    subtract,
+                },
+                || false,
+            )
+        };
+        assert!(sample(vec![]).err().unwrap().contains("-1, 65, 512"));
+        assert!(
+            sample(vec![[[-1, 65, 512]; 2]])
+                .err()
+                .unwrap()
+                .contains("0, 65, 512")
+        );
+        let value =
+            serde_json::to_value(sample(vec![[[-1, 65, 512], [0, 65, 512]]]).unwrap()).unwrap();
+        assert_eq!(value["cells"], serde_json::json!([[0, 1], [3, 0]]));
+        assert_eq!(value["holes"], serde_json::json!([1, 2]));
+        assert_eq!(
+            value["palette"][1]["properties"],
+            serde_json::json!({"upside_down_bit":true,"weirdo_direction":2})
+        );
+    }
+}
