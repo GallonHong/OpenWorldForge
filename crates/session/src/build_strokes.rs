@@ -2,6 +2,7 @@
 //! snapshot, permissions, active material platform, history and final commit.
 mod bedrock;
 pub use bedrock::export_bedrock;
+pub(crate) use bedrock::export_sparse_bedrock;
 
 use crate::block_eligibility::{Material, evaluate};
 use owf_world::block::BlockState;

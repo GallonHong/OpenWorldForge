@@ -39,7 +39,7 @@ pub struct Measurement {
     conflict: Option<[i32; 3]>,
 }
 impl Editor {
-    fn resolve_selection(
+    pub(super) fn resolve_selection(
         &self,
         spec: &Spec,
     ) -> std::result::Result<Resolved, (&'static str, Option<[i32; 3]>)> {
