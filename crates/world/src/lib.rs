@@ -6,6 +6,7 @@ pub mod grid;
 pub mod instances;
 pub mod palette;
 pub mod roads;
+pub mod selection_set;
 pub mod terrain;
 pub mod tools;
 

@@ -1,4 +1,6 @@
 import * as T from 'three';
+import { maskOverlay } from './mask-overlay';
+import type { SelectionGesture, MaskSummary } from '@owf/client';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createStudy, type SceneId, type PartId } from './study';
 import { attachFlight } from './flight';
@@ -32,7 +34,8 @@ export type TerrainStrokeEvent = {
 };
 
 type Options = {
-  onSelection: (selection: Selection | null) => void;
+  onSelection: (selection: Selection | null, gesture?: SelectionGesture, hit?: BlockHit) => void;
+  onSelectionDrag?: (selection: Selection | null, gesture?: SelectionGesture) => void;
   onBlock: (hit: BlockHit | null) => void;
   onPick: (id: SceneId) => void;
   onRotate: (directions: { x: number; y: number; z: number }[]) => void;
@@ -109,7 +112,24 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   lockedBox.visible = false;
   let previewing = false;
   scene.add(frameBox, fillBox, lockedBox);
+  const mask = maskOverlay(scene);
+  let maskSummary: MaskSummary | null = null;
   let boxing = false;
+  let modeWhenBoxing: SelectionGesture = 'replace';
+  let gesture: SelectionGesture = 'replace';
+  let dragHit: BlockHit | undefined;
+  let savedRange: Selection | null = null;
+  const dashMat = new T.LineDashedMaterial({
+    color: 0xff887d,
+    dashSize: 0.25,
+    gapSize: 0.14,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const dash = new T.LineSegments(new T.EdgesGeometry(fillBox.geometry), dashMat);
+  dash.renderOrder = 6;
+  dash.visible = false;
+  scene.add(dash);
   let range: Selection | null = null;
   let start: XYZ | undefined;
   let dragging: number | undefined;
@@ -266,11 +286,23 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   }
   function highlight(selection: Selection | null) {
     range = selection;
-    frameBox.visible = fillBox.visible = !!selection;
+    const draggingBox = dragging !== undefined;
+    const subtract = draggingBox && gesture === 'subtract';
+    const tint = subtract ? 0xff887d : draggingBox && gesture === 'add' ? 0x69dfae : 0x44c7ff;
+    (frameBox.material as T.LineBasicMaterial).color.setHex(tint);
+    fillBox.material.color.setHex(tint);
+    fillBox.visible = !!selection && (draggingBox || !maskSummary);
+    frameBox.visible = fillBox.visible && !subtract;
+    dash.visible = !!selection && subtract;
     if (selection && voxels) {
       frameBox.box.copy(voxels.rangeBox(selection.min, selection.max)).expandByScalar(0.018);
       frameBox.box.getCenter(fillBox.position);
       frameBox.box.getSize(fillBox.scale);
+      if (subtract) {
+        dash.position.copy(fillBox.position);
+        dash.scale.copy(fillBox.scale);
+        dash.computeLineDistances();
+      }
     }
     render();
   }
@@ -329,13 +361,19 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     down = null;
     cast(e);
     const hit = voxels.pick(raycaster);
-    if (!hit) {
-      selectBlock(null);
-      return;
-    }
+    if (!hit) return;
+    canvas.focus({ preventScroll: true });
     const previous = range?.min ?? block?.at;
-    selectBlock(hit);
-    start = e.shiftKey && previous ? previous : hit.at;
+    gesture = e.altKey
+      ? 'subtract'
+      : e.ctrlKey || e.metaKey
+        ? 'add'
+        : e.shiftKey && previous
+          ? 'adjust'
+          : modeWhenBoxing;
+    savedRange = range;
+    dragHit = hit;
+    start = gesture === 'adjust' && previous ? previous : hit.at;
     dragging = e.pointerId;
     canvas.setPointerCapture(dragging);
     extend(e);
@@ -352,15 +390,33 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       max[i] = Math.max(start[i]!, end[i]!);
     }
     highlight({ min, max });
+    options.onSelectionDrag?.({ min, max }, gesture);
+  }
+  function cancelSelectionDrag() {
+    if (dragging === undefined) return false;
+    const id = dragging;
+    dragging = undefined;
+    start = undefined;
+    dragHit = undefined;
+    if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+    highlight(savedRange);
+    options.onSelectionDrag?.(null);
+    return true;
   }
   function finish(e: PointerEvent) {
     if (dragging !== e.pointerId) return;
-    if (e.type === 'pointerup') extend(e);
-    else highlight(null);
-    dragging = undefined;
-    start = undefined;
-    options.onSelection(range);
+    if (e.type !== 'pointerup') {
+      cancelSelectionDrag();
+      return;
+    }
+    extend(e);
+    const selection = range,
+      hit = dragHit;
+    cancelSelectionDrag();
+    if (selection && hit) options.onSelection(selection, gesture, hit);
   }
+  window.addEventListener('blur', cancelSelectionDrag);
+  canvas.addEventListener('pointercancel', finish, true);
   canvas.addEventListener('pointerdown', terrainDown, true);
   canvas.addEventListener('pointermove', terrainHover);
   canvas.addEventListener('pointerup', terrainUp, true);
@@ -455,7 +511,10 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       cast({ clientX, clientY });
       return voxels.pick(raycaster);
     },
-    setBoxMode(value: boolean) {
+    cancelSelectionDrag,
+    setBoxMode(value: boolean, mode: SelectionGesture = 'replace') {
+      if (!value) cancelSelectionDrag();
+      modeWhenBoxing = mode;
       boxing = value;
     },
     setTerrainBrush(config: TerrainBrushConfig | null) {
@@ -476,7 +535,16 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       syncLeftButton();
       render();
     },
-    setSelection: highlight,
+    setSelection(selection: Selection | null, summary: MaskSummary | null = null, hit?: BlockHit) {
+      if (hit) {
+        block = hit;
+        outline.visible = !!voxels && !summary;
+        if (voxels) outline.box.copy(voxels.cellBox(hit)).expandByScalar(0.015);
+      }
+      maskSummary = summary;
+      mask.draw(summary, voxels?.rangeBox);
+      highlight(selection);
+    },
     loadWorld(world: VoxelPreview | null, preserve = false) {
       const next = world
         ? buildVoxels(world, render, preserve ? voxels?.anchor : undefined)
@@ -497,8 +565,12 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       for (const mesh of model.meshes.values()) mesh.visible = !next;
       block = null;
       outline.visible = false;
-      frameBox.visible = fillBox.visible = preserve && !!range;
-      if (!preserve) range = null;
+      frameBox.visible = fillBox.visible = preserve && !!range && !maskSummary;
+      if (!preserve) {
+        range = null;
+        maskSummary = null;
+        mask.draw(null);
+      }
       (outline.material as T.LineBasicMaterial).depthTest = !next;
       outline.renderOrder = next ? 2 : 0;
       if (preserve) {
@@ -570,11 +642,13 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     focus(id: SceneId) {
       flight.stop();
       const box = voxels
-        ? range
-          ? frameBox.box
-          : block
-            ? voxels.cellBox(block)
-            : voxels.box
+        ? maskSummary?.bounds
+          ? voxels.rangeBox(...maskSummary.bounds)
+          : range
+            ? frameBox.box
+            : block
+              ? voxels.cellBox(block)
+              : voxels.box
         : model.bounds.get(id)!;
       const offset = camera.position.clone().sub(controls.target);
       box.getCenter(controls.target);
@@ -629,6 +703,11 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       innerRing.material.dispose();
       dragLineGeo.dispose();
       dragLineMat.dispose();
+      window.removeEventListener('blur', cancelSelectionDrag);
+      canvas.removeEventListener('pointercancel', finish, true);
+      mask.dispose();
+      dash.geometry.dispose();
+      dashMat.dispose();
       frameBox.dispose();
       fillBox.geometry.dispose();
       fillBox.material.dispose();

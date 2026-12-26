@@ -119,3 +119,11 @@ A01 是坐标和事务样本，不代表完整建筑模型。后续用自制几�
 `edit.district` 在候选阶段与该步已确认时包含 `writes`（每格坐标、归属、构件、方块 ID）、变更页、去重数量和范围。写入按页 XYZ，页内 `x + 16z + 256y`。沿用早期样本的比较摘要时只复制排序索引，在页内按 XYZ 对照，不能变更写入顺序或将此摘要用作审批凭据。`P_NORTH` 与 `P_SOUTH` 共享中线，归属不同或同格异值时全拒绝。保护、未知格、附加层、历史预算和实体规则继续由原会话处理。
 
 受限 stdio 宿主由操作者传入 `--riverbend-frame` 与独立 `--review-dir`。模型只见 `district_context`、`district_preview`、`district_cancel`、`district_commit`。宿主只读固定蓝图帧，工具没有文件参数或任意坐标。见[请求格式](../contracts/district-request.schema.json)、[样本](../contracts/district-request.example.json)、[实际验证及限制](qa/P1-20-CODEX.md)。
+
+### P1-21 · 按页多选
+
+[石门样本](../contracts/selection.example.json) 是 `selection_probe(token, selection)` 的第二个参数。请求含 `activeBoxId` 和 1 至 64 个按先后执行的 `ops`，每项含唯一正整数 `id`、`mode`（`replace/add/subtract`）、含两端的 `min/max` 整数格和 `nonAirOnly`。倒序端点按轴归一化。每一步去重后最多 65,536 格，累计框体扫描最多 262,144 格，含重复框。最终成员另作一次有界读取，未载入格不能推测为空气。
+
+只读返回 `activeBoxId、totalCells、nonAirCells、bounds、pageMasks、conflict`。空集的 bounds 为 null。每页由 `page、slots、count、nonAirCount` 构成，按页 XYZ 再按 `x + 16z + 256y` 严增。客户端校验坐标、顺序、每页与整体计数。conflict 是首个落在保护区的选中格，仅供预警。最终判定只检查实际写入。
+
+填充、精确状态替换与删除用 `{action:"masked", stroke, selection}`。复制与移动在原有 `source` 上附同一 `selection`，不提供时仍按旧单框处理。Rust 在当前令牌内重新解析选择，使用去重集合的最小角作锚点，拒绝不支持组合选区的工具。`clipboard_cells` 保存实际格数，`clipboard` 保留外接尺寸。工程历史只保留实际变更和必要的实体数据，重开不依赖临时选区或剪贴板。

@@ -17,6 +17,7 @@ import type { Brush, EditAction, Selection, VoxelPreview, XYZ, Orientation } fro
 import type { BlockHit } from '@owf/viewport';
 import { ToolButton } from '@owf/ui';
 import './edit.css';
+import { MaskDetails, type SelectedMask } from './SelectionTools';
 
 export function adjacentBlock(hit: BlockHit): XYZ {
   const at: XYZ = [...hit.at];
@@ -98,6 +99,8 @@ function VectorRow({
 }
 export function EditPanel({
   commands,
+  mask,
+  activate,
   hit,
   box,
   data,
@@ -106,6 +109,8 @@ export function EditPanel({
   busy,
 }: {
   commands: Ref<EditCommands>;
+  mask?: SelectedMask;
+  activate: (id: number) => void;
   hit: BlockHit | null;
   box: Selection | null;
   data: VoxelPreview;
@@ -120,7 +125,11 @@ export function EditPanel({
   const selected = hit ? data.palette[hit.state] : undefined;
   const brush = idx < 0 ? sample : brushes[idx]?.[1];
   const size = target ? sizeOf(target) : [];
-  const valid = target && size.every((n) => n > 0) && size.reduce((a, b) => a * b, 1) <= 65536;
+  const valid =
+    target &&
+    (mask
+      ? mask.summary.totalCells > 0
+      : size.every((n) => n > 0) && size.reduce((a, b) => a * b, 1) <= 65536);
   const [delta, setDelta] = useState<XYZ>([1, 0, 0]);
   const [step, setStep] = useState<XYZ>();
   const [copies, setCopies] = useState(2);
@@ -133,7 +142,11 @@ export function EditPanel({
   const [diagonal, connect] = useState(false);
   const [strict, strictBounds] = useState(false);
   const clip = data.edit?.clipboard;
-  const orientation = { rotation, mirror, include_air: air };
+  const orientation: Orientation =
+    mask && op === 'move'
+      ? { rotation: 0, mirror: 'none', include_air: air }
+      : { rotation, mirror, include_air: air };
+  const unsupported = !!mask && !['fill', 'match', 'move', 'paste'].includes(op);
   const moving = op === 'move' || op === 'transform';
   const paste = op === 'paste',
     array = op === 'array',
@@ -226,8 +239,16 @@ export function EditPanel({
     <div className="edit-panel">
       <div className="selection-head">
         <BoxSelect />
-        选区 <b>{valid ? size.join(' × ') + ' 格' : '范围无效或超过 65,536 格'}</b>
+        选区{' '}
+        <b>
+          {mask
+            ? mask.summary.totalCells + ' 格 · 非空气 ' + mask.summary.nonAirCells
+            : valid
+              ? size.join(' × ') + ' 格'
+              : '范围无效或超过 65,536 格'}
+        </b>
       </div>
+      {mask && <MaskDetails selected={mask} activate={activate} />}
       <div className="edit-row tool-picker">
         <ToolButton
           compact
@@ -249,21 +270,37 @@ export function EditPanel({
         <select aria-label="编辑方式" value={op} onChange={(e) => chooseMode(e.target.value)}>
           <optgroup label="方块">
             <option value="fill">填充选区</option>
-            <option value="shell">空心外壳</option>
-            <option value="walls">四面墙</option>
-            <option value="outline">立体边框</option>
-            <option value="line">对角连线</option>
+            <option value="shell" disabled={!!mask}>
+              空心外壳
+            </option>
+            <option value="walls" disabled={!!mask}>
+              四面墙
+            </option>
+            <option value="outline" disabled={!!mask}>
+              立体边框
+            </option>
+            <option value="line" disabled={!!mask}>
+              对角连线
+            </option>
             <option value="match">替换同状态</option>
-            <option value="place">贴面放置</option>
+            <option value="place" disabled={!!mask}>
+              贴面放置
+            </option>
           </optgroup>
           <optgroup label="选区工具">
             <option value="paste" disabled={!clip}>
               粘贴副本
             </option>
             <option value="move">移动选区</option>
-            <option value="transform">旋转与镜像</option>
-            <option value="array">线性阵列</option>
-            <option value="flood">洪水填充</option>
+            <option value="transform" disabled={!!mask}>
+              旋转与镜像
+            </option>
+            <option value="array" disabled={!!mask}>
+              线性阵列
+            </option>
+            <option value="flood" disabled={!!mask}>
+              洪水填充
+            </option>
           </optgroup>
         </select>
       </div>
@@ -280,7 +317,7 @@ export function EditPanel({
         ))
       )}
       {op === 'move' && <VectorRow label="位移" value={delta} update={setDelta} />}
-      {(paste || moving) && (
+      {(paste || (moving && !mask)) && (
         <div className="edit-row">
           <ToolButton
             compact
@@ -420,6 +457,7 @@ export function EditPanel({
             busy ||
             !valid ||
             needsHit ||
+            unsupported ||
             (paste && !clip) ||
             (array && (!Number.isInteger(copies) || copies < 1 || copies > 256))
           }
@@ -435,6 +473,7 @@ export function EditPanel({
           />
         )}
       </div>
+      {unsupported && <small>请选择填充、匹配替换或移动。</small>}
       {needsHit && <small>请重新点选源方块</small>}
     </div>
   );

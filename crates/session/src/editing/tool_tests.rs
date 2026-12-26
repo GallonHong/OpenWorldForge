@@ -493,3 +493,171 @@ fn sparse_65536_cell_asset_with_multiple_entities_stays_within_budget() {
     assert_eq!(meta.block_count, 16);
     assert!(meta.byte_cost < asset::MAX_ASSET_BYTES);
 }
+
+fn gate_spec() -> Json {
+    serde_json::from_str(include_str!("../../../../contracts/selection.example.json")).unwrap()
+}
+fn masked(selection: Json, id: &str) -> Json {
+    json!({"action":"masked","selection":selection,"stroke":{"min":[-4,70,0],"max":[4,71,0],"brush":{"id":id}}})
+}
+fn probe(e: &Editor, spec: Json) -> std::result::Result<Json, String> {
+    let spec = serde_json::from_value(spec).unwrap();
+    e.selection_probe(e.token, &spec)
+        .map(|v| serde_json::to_value(v).unwrap())
+}
+#[test]
+fn masked_gate_protection_and_reopen() {
+    let mut e = demo();
+    let token = e.token;
+    let before = snapshot(&e);
+    let s = gate_spec();
+    for (i, count) in [12, 14, 14, 13].into_iter().enumerate() {
+        let mut part = s.clone();
+        part["ops"].as_array_mut().unwrap().truncate(i + 1);
+        part["activeBoxId"] = json!(i + 1);
+        let result = probe(&e, part).unwrap();
+        assert_eq!(result["nonAirCells"], count);
+        assert_eq!(result["totalCells"], count);
+        assert_eq!(result["pageMasks"].as_array().unwrap().len(), 2);
+    }
+    assert_eq!(e.token, token);
+    assert_eq!(snapshot(&e), before);
+    run(
+        &mut e,
+        json!({"action":"protect","min":[0,70,0],"max":[0,70,0]}),
+    )
+    .unwrap();
+    assert!(probe(&e, s.clone()).unwrap()["conflict"].is_null());
+    let brush = masked(s.clone(), "minecraft:glass");
+    assert_eq!(run(&mut e, brush.clone()).unwrap().pending, 13);
+    assert!(probe(&e, s.clone()).is_err());
+    run(&mut e, json!({"action":"cancel"})).unwrap();
+    let mut match_request = brush.clone();
+    match_request["stroke"]["filter"] = json!({"id":"minecraft:stone_bricks"});
+    assert_eq!(run(&mut e, match_request).unwrap().pending, 13);
+    commit(&mut e);
+    assert_eq!(state(&e, [0, 70, 0]).name(), "gold_block");
+    assert_eq!(state(&e, [3, 70, 0]).name(), "glass");
+    assert!(state(&e, [3, 71, 0]).is_air());
+    let (mut e, _) = Editor::open(snapshot(&e), 0, 127).unwrap();
+    run(&mut e, json!({"action":"undo"})).unwrap();
+    assert_eq!(state(&e, [3, 70, 0]).name(), "stone_bricks");
+    run(&mut e, json!({"action":"unlock"})).unwrap();
+    run(
+        &mut e,
+        json!({"action":"protect","min":[4,70,0],"max":[4,70,0]}),
+    )
+    .unwrap();
+    assert_eq!(probe(&e, s.clone()).unwrap()["conflict"], json!([4, 70, 0]));
+    let saved = snapshot(&e);
+    assert!(run(&mut e, masked(s, "minecraft:air")).is_err());
+    assert_eq!(e.instance_conflict(), Some([4, 70, 0]));
+    assert_eq!(saved, snapshot(&e));
+}
+#[test]
+fn masked_copy_holes_air_move_overlap() {
+    let mut e = demo();
+    let s = json!({"activeBoxId":2,"ops":[
+        {"id":1,"mode":"replace","min":[0,78,0],"max":[3,78,0],"nonAirOnly":false},
+        {"id":2,"mode":"subtract","min":[2,78,0],"max":[2,78,0],"nonAirOnly":false}
+    ]});
+    let source = json!({"min":[0,78,0],"max":[3,78,0],"selection":s});
+    let orient = json!({"rotation":0,"mirror":"none","include_air":true});
+    for (x, id) in [
+        (0, "stone"),
+        (1, "glass"),
+        (2, "dirt"),
+        (12, "dirt"),
+        (13, "stone"),
+    ] {
+        put(&mut e, [x, 78, 0], json!({"id":format!("minecraft:{id}")}));
+    }
+    let copied = run(&mut e, json!({"action":"copy","source":source})).unwrap();
+    assert_eq!(copied.clipboard_cells, Some(3));
+    assert_eq!(copied.clipboard, Some([4, 1, 1]));
+    tool(
+        &mut e,
+        json!({"mode":"paste","target":[10,78,0],"orientation":orient,"empty":false}),
+    )
+    .unwrap();
+    commit(&mut e);
+    assert_eq!(state(&e, [12, 78, 0]).name(), "dirt");
+    assert!(state(&e, [13, 78, 0]).is_air());
+    assert_eq!(state(&e, [10, 78, 0]).name(), "stone");
+    assert!(tool(&mut e,json!({"mode":"array","source":source,"step":[4,0,0],"copies":1,"include_air":true,"empty":false})).is_err());
+    tool(
+        &mut e,
+        json!({"mode":"move","source":source,"delta":[1,0,0],"orientation":orient}),
+    )
+    .unwrap();
+    commit(&mut e);
+    assert!(state(&e, [0, 78, 0]).is_air());
+    assert_eq!(state(&e, [1, 78, 0]).name(), "stone");
+    assert_eq!(state(&e, [2, 78, 0]).name(), "glass");
+    run(&mut e, json!({"action":"undo"})).unwrap();
+    assert_eq!(state(&e, [2, 78, 0]).name(), "dirt");
+    assert_eq!(state(&e, [1, 78, 0]).name(), "glass");
+}
+#[test]
+fn masked_bad_input_is_atomic() {
+    let mut e = demo();
+    let saved = snapshot(&e);
+    let mut spec = gate_spec();
+    spec["activeBoxId"] = json!(20);
+    assert!(probe(&e, spec.clone()).is_err());
+    spec["activeBoxId"] = json!(1);
+    spec["ops"][0]["id"] = json!(2);
+    assert!(probe(&e, spec).is_err());
+    let spec = gate_spec();
+    assert!(
+        e.selection_probe(e.token + 5, &serde_json::from_value(spec.clone()).unwrap())
+            .is_err()
+    );
+    let mut malformed = masked(spec, "minecraft:glass");
+    malformed["stroke"]["pattern"] = json!("line");
+    assert!(run(&mut e, malformed).is_err());
+    let mut spec = gate_spec();
+    spec["ops"][0]["min"] = json!([-65, 70, 0]);
+    assert!(run(&mut e, masked(spec, "minecraft:glass")).is_err());
+    assert_eq!(e.instance_conflict(), Some([-65, 70, 0]));
+    assert_eq!(saved, snapshot(&e));
+}
+
+#[test]
+fn masked_unfiltered_gate_keeps_corners_posts_and_markers() {
+    let mut e = demo();
+    let mut s = json!({"activeBoxId":2,"ops":[
+        {"id":1,"mode":"replace","min":[-2,71,0],"max":[2,71,0],"nonAirOnly":false},
+        {"id":2,"mode":"add","min":[4,70,0],"max":[-4,70,0],"nonAirOnly":false}
+    ]});
+    assert_eq!(probe(&e, s.clone()).unwrap()["totalCells"], 14);
+    assert_eq!(
+        run(&mut e, masked(s.clone(), "minecraft:glass"))
+            .unwrap()
+            .pending,
+        14
+    );
+    commit(&mut e);
+    for x in [-3, 3] {
+        assert!(state(&e, [x, 71, 0]).is_air());
+        assert_eq!(state(&e, [x, 69, 0]).name(), "stone_bricks");
+        s["ops"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":x+6,"mode":"add","min":[x,69,0],"max":[x,69,0],"nonAirOnly":false}));
+    }
+    assert_eq!(probe(&e, s).unwrap()["totalCells"], 16);
+    run(&mut e, json!({"action":"undo"})).unwrap();
+    for at in [[0, 70, 4], [-3, 71, 4], [3, 71, 4]] {
+        put(&mut e, at, json!({"id":"minecraft:diamond_block"}));
+    }
+    let source = json!({"min":[-4,70,0],"max":[4,71,0],"selection":gate_spec()});
+    run(&mut e, json!({"action":"copy","source":source})).unwrap();
+    let status=tool(&mut e,json!({"mode":"paste","target":[-4,70,4],"orientation":{"rotation":0,"mirror":"none","include_air":true},"empty":false})).unwrap();
+    assert_eq!(status.pending, 13);
+    commit(&mut e);
+    for at in [[0, 70, 4], [-3, 71, 4], [3, 71, 4]] {
+        assert_eq!(state(&e, at).name(), "diamond_block");
+    }
+    assert_eq!(state(&e, [4, 70, 4]).name(), "stone_bricks");
+}

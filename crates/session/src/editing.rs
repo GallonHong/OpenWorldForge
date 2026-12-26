@@ -10,6 +10,7 @@ pub mod linked;
 pub mod road;
 pub use entity::{EntitySummary, ItemSummary};
 mod schematic;
+pub mod selection;
 pub use schematic::{SchematicDelta, SchematicEntityWrite};
 mod structure;
 pub mod terrain;
@@ -141,8 +142,13 @@ impl Stroke {
         }
         Ok(n as usize)
     }
-    fn apply(&self, world: &mut Volume) -> Result<Effect> {
-        let size = self.size()?;
+    fn batch(
+        &self,
+        world: &Volume,
+        selection: &Selection,
+    ) -> Result<owf_world::tools::IntentBatch> {
+        let budget = Budget::new(MAX_CELLS, MAX_CELLS);
+        let size = selection.len();
         if serde_json::to_vec(&self.brush)
             .map_err(|_| "无效笔刷")?
             .len()
@@ -151,16 +157,6 @@ impl Stroke {
         {
             return Err("笔刷数据过大，请缩小选区");
         }
-        let bounds = Box3i::new(self.min, self.max).map_err(|_| "无效选区")?;
-        let budget = Budget::new(MAX_CELLS, MAX_CELLS);
-        let selection = match self.pattern {
-            Pattern::Fill => Selection::from_box(bounds, budget),
-            Pattern::Shell => Selection::box_shell(bounds, 1, budget),
-            Pattern::Walls => Selection::box_walls(bounds, 1, budget),
-            Pattern::Outline => Selection::box_outline(bounds, 1, budget),
-            Pattern::Line => owf_world::tools::line(self.min, self.max, budget),
-        }
-        .map_err(|_| "选区无法生成或超出预算")?;
         let state = self.brush.state()?;
         let op = if let Some(filter) = &self.filter {
             BatchOp::Replace {
@@ -170,7 +166,7 @@ impl Stroke {
         } else {
             BatchOp::Set(state)
         };
-        let batch = apply_operation(&selection, &op, budget, |at| {
+        let batch = apply_operation(selection, &op, budget, |at| {
             tools::known(world, at).map(|id| world.states[id as usize].clone())
         })
         .map_err(|_| "选区包含未载入的格子或受保护的方块实体，整笔修改已拒绝")?;
@@ -181,6 +177,21 @@ impl Stroke {
         {
             return Err("目标位置已有方块");
         }
+        Ok(batch)
+    }
+    fn apply(&self, world: &mut Volume) -> Result<Effect> {
+        self.size()?;
+        let bounds = Box3i::new(self.min, self.max).map_err(|_| "无效选区")?;
+        let budget = Budget::new(MAX_CELLS, MAX_CELLS);
+        let selection = match self.pattern {
+            Pattern::Fill => Selection::from_box(bounds, budget),
+            Pattern::Shell => Selection::box_shell(bounds, 1, budget),
+            Pattern::Walls => Selection::box_walls(bounds, 1, budget),
+            Pattern::Outline => Selection::box_outline(bounds, 1, budget),
+            Pattern::Line => owf_world::tools::line(self.min, self.max, budget),
+        }
+        .map_err(|_| "选区无法生成或超出预算")?;
+        let batch = self.batch(world, &selection)?;
         let effect = Effect {
             changed: batch.stats.emitted,
             invalidate: affected(
@@ -256,6 +267,8 @@ pub struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clipboard: Option<[i32; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub clipboard_cells: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub destination: Option<[[i32; 3]; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
@@ -291,6 +304,10 @@ pub enum Action {
     },
     Unlock,
     Preview {
+        stroke: Stroke,
+    },
+    Masked {
+        selection: selection::Spec,
         stroke: Stroke,
     },
     District {
@@ -534,6 +551,9 @@ impl Editor {
             Action::Unlock => {
                 next.protected = None;
             }
+            Action::Masked { stroke, selection } => {
+                pending = Some(Step::Patch(self.mask_patch(&selection, &stroke)?));
+            }
             Action::Preview { stroke } => {
                 stroke.size()?;
                 if stroke.min[1] < low || stroke.max[1] > high {
@@ -722,7 +742,8 @@ impl Editor {
         }
         if !cancel && let Some([min, max]) = next.protected {
             let guard = Box3i::new(min, max).map_err(|_| "保护区无效")?;
-            if effect.cells.iter().any(|at| guard.contains(*at)) {
+            if let Some(at) = effect.cells.iter().find(|at| guard.contains(**at)) {
+                self.instance_conflict = Some(*at);
                 return Err("修改涉及受保护方块，整笔操作已取消");
             }
         }
@@ -781,6 +802,7 @@ impl Editor {
         }
         result.edit = Some(Status {
             clipboard: self.clipboard.as_ref().map(|c| c.size),
+            clipboard_cells: self.clipboard.as_ref().map(Snapshot::len),
             destination,
             warning,
             placement,
