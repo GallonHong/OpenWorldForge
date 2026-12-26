@@ -4,10 +4,10 @@
 //! [[x,y,z],[x,y,z]] bounds to review. Never persist source data or a snapshot.
 use owf_formats::structure::{BedrockStructure, CellValue, NbtValue};
 use owf_session::editing::extraction::bedrock_copy;
-use owf_session::recognition::{Action, Input, Review};
-use owf_session::world_browser::{Browser, MAX_OPEN, MAX_WINDOW};
+use owf_session::recognition::{Action, Input, Item, Review};
+use owf_session::world_browser::{Browser, MAX_OPEN, MAX_WINDOW, Snapshot};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, stdin};
 
 fn request(limit: usize) -> Vec<u8> {
@@ -18,6 +18,52 @@ fn request(limit: usize) -> Vec<u8> {
     let mut bytes = vec![0; len];
     stdin().read_exact(&mut bytes).unwrap();
     bytes
+}
+
+// Offline discovery only. Keep the source palette and raw cells out of the
+// process transcript. The caller consumes these derived heights in memory.
+fn columns(view: &Snapshot, center: [i32; 2]) {
+    if std::env::var_os("OWF_LOCAL_COLUMNS").is_none() {
+        return;
+    }
+    let materials: Vec<_> = view
+        .palette
+        .iter()
+        .map(|id| {
+            if id.contains("stairs") {
+                3
+            } else if [
+                "bricks",
+                "planks",
+                "slab",
+                "concrete",
+                "glass",
+                "quartz",
+                "terracotta",
+                "wool",
+                "tiles",
+                "copper",
+                "sandstone",
+            ]
+            .iter()
+            .any(|v| id.contains(v))
+            {
+                2
+            } else {
+                1
+            }
+        })
+        .collect();
+    let tiles: Vec<_> = view
+        .tiles
+        .iter()
+        .filter(|t| t.status == "loaded")
+        .map(|t| {
+            let classes: Vec<_> = t.ids.iter().map(|id| materials[*id as usize]).collect();
+            (t.chunk_x, t.chunk_z, &t.top, classes)
+        })
+        .collect();
+    println!("columns {}", json!({"center":center,"tiles":tiles}));
 }
 
 #[test]
@@ -33,12 +79,22 @@ fn review_loaded_window() {
             let budget: usize = var.parse().unwrap();
             assert!((1..=256).contains(&budget));
             let mut sampled = vec![];
-            for &center in chunks.iter().step_by(chunks.len().div_ceil(budget).max(1)) {
+            let centers: Vec<[i32; 2]> = match std::env::var("OWF_LOCAL_CENTERS") {
+                Ok(raw) => serde_json::from_str(&raw).unwrap(),
+                Err(_) => chunks
+                    .iter()
+                    .step_by(chunks.len().div_ceil(budget).max(1))
+                    .copied()
+                    .collect(),
+            };
+            assert!(centers.len() <= budget);
+            for center in centers {
                 let metadata = serde_json::to_vec(&json!({"generation":2,"token":opened.token,"mesh":false,"center":center,"records":[]})).unwrap();
                 let mut frame = (metadata.len() as u32).to_le_bytes().to_vec();
                 frame.extend(metadata);
                 let view = browser.surface(&frame, |_| false).unwrap();
                 if view.palette.len() > 5 {
+                    columns(&view, center);
                     let high = view.tiles.iter().flat_map(|t| &t.top).max().copied();
                     sampled.push((view.palette.len(), center, high));
                 }
@@ -78,8 +134,15 @@ fn review_loaded_window() {
     );
     let n = u32::from_le_bytes(raw[..4].try_into().unwrap()) as usize;
     let mut query: Value = serde_json::from_slice(&raw[4..4 + n]).unwrap();
+    if std::env::var_os("OWF_LOCAL_SURVEY").is_none() {
+        columns(
+            &window,
+            serde_json::from_value(query["center"].clone()).unwrap(),
+        );
+    }
+    let mut reference = None;
     for (i, b) in bounds.into_iter().enumerate() {
-        query["generation"] = json!(window.generation + 1 + i as u64);
+        query["generation"] = json!(window.generation + 1 + 2 * i as u64);
         query["extract"] = json!({"generation":window.generation,"bounds":b,"subtract":[]});
         let bytes = serde_json::to_vec(&query).unwrap();
         let mut data = (bytes.len() as u32).to_le_bytes().to_vec();
@@ -90,6 +153,9 @@ fn review_loaded_window() {
             Ok(extracted) => extracted,
             Err(e) => {
                 println!("review {}", json!({"bounds":b,"rejected":e}));
+                if std::env::var_os("OWF_LOCAL_OBSERVE").is_some() {
+                    observe(&browser, &mut query, &raw[4 + n..]);
+                }
                 continue;
             }
         };
@@ -129,12 +195,30 @@ fn review_loaded_window() {
         {
             prop_trial(&input, &brushes);
         }
+        let audit = std::env::var_os("OWF_LOCAL_AUDIT").map(|_| {
+            let mut grid = vec![usize::MAX; plane * input.size[1] as usize];
+            for &(i, id) in &input.cells {
+                grid[i] = id;
+            }
+            (input.min, input.size, grid, input.palette.clone())
+        });
         let start = std::time::Instant::now();
         match Review::open(input, || false) {
-            Err(e) => println!("review {}", json!({"bounds":b,"rejected":e})),
+            Err(e) => println!(
+                "review {}",
+                json!({"bounds":b,"rejected":e,"stage":"recognition"})
+            ),
             Ok(review) => {
                 let view = review.view();
                 let items = &view.candidates;
+                if let Some((min, size, grid, palette)) = audit {
+                    for item in items
+                        .iter()
+                        .filter(|c| c.parent.is_none() && !c.incomplete && c.reasons.is_empty())
+                    {
+                        audit_root(min, size, &grid, &palette, item, items, &mut reference);
+                    }
+                }
                 let mut counts = BTreeMap::new();
                 let mut reasons = BTreeMap::new();
                 for item in items {
@@ -155,6 +239,185 @@ fn review_loaded_window() {
         }
     }
     browser.close(opened.token).unwrap();
+}
+
+// Compare the actual member sets across nested windows. Dimensions and
+// counts alone cannot detect a shifted footprint or an unrelated structure.
+fn audit_root(
+    min: [i32; 3],
+    size: [i32; 3],
+    grid: &[usize],
+    palette: &[String],
+    item: &Item,
+    items: &[Item],
+    reference: &mut Option<BTreeSet<[i32; 3]>>,
+) {
+    let [w, _, d] = size.map(|v| v as usize);
+    let plane = w * d;
+    let point = |i: usize| {
+        [
+            min[0] + (i % w) as i32,
+            min[1] + (i / plane) as i32,
+            min[2] + (i / w % d) as i32,
+        ]
+    };
+    let members: BTreeSet<_> = item.cells.iter().map(|&i| point(i)).collect();
+    let lo = [0, 1, 2].map(|a| members.iter().map(|p| p[a]).min().unwrap());
+    let hi = [0, 1, 2].map(|a| members.iter().map(|p| p[a]).max().unwrap());
+    let mut floors = BTreeMap::new();
+    let mut doors = 0;
+    let mut glass = 0;
+    let mut roof = 0;
+    let mut outside = 0;
+    let mut greenery = 0;
+    let mut outside_layers = BTreeMap::new();
+    let mut thin_parts = 0;
+    let mut door_columns = BTreeMap::<_, Vec<_>>::new();
+    let mut cut = 0;
+    for &i in &item.cells {
+        let p = point(i);
+        let name = &palette[grid[i]];
+        doors += usize::from(name.ends_with("_door"));
+        if name.ends_with("_door") {
+            door_columns.entry((p[0], p[2])).or_default().push(p[1]);
+        }
+        thin_parts += usize::from(name.ends_with("_wall") || name.ends_with("_fence"));
+        glass += usize::from(name.contains("glass"));
+        *floors.entry(p[1] - lo[1]).or_insert(0usize) += 1;
+        if p[1] == lo[1] {
+            // Two explicit air cells with a higher member in this column.
+            if hi[1] - lo[1] >= 3
+                && grid[i + plane] == 0
+                && grid[i + 2 * plane] == 0
+                && (lo[1] + 3..=hi[1]).any(|y| members.contains(&[p[0], y, p[2]]))
+            {
+                roof += 1;
+            }
+            continue;
+        }
+        for (a, delta) in [(0, -1), (0, 1), (1, 1), (2, -1), (2, 1)] {
+            let mut q = p;
+            q[a] += delta;
+            if members.contains(&q) {
+                continue;
+            }
+            if q[a] < min[a] || q[a] >= min[a] + size[a] {
+                cut += 1;
+                continue;
+            }
+            let [x, y, z] = [0, 1, 2].map(|k| (q[k] - min[k]) as usize);
+            match grid[x + w * (z + d * y)] {
+                usize::MAX => cut += 1,
+                0 => {}
+                id => {
+                    outside += 1;
+                    *outside_layers.entry(q[1] - lo[1]).or_insert(0usize) += 1;
+                    let block = palette[id].split(':').next_back().unwrap();
+                    greenery += usize::from(
+                        block.ends_with("_leaves")
+                            || matches!(
+                                block,
+                                "leaves" | "leaves2" | "vine" | "short_grass" | "tall_grass"
+                            ),
+                    );
+                }
+            }
+        }
+    }
+    let first = reference.get_or_insert_with(|| members.clone());
+    let paired = door_columns
+        .values()
+        .filter(|ys| ys.len() == 2 && ys[0].abs_diff(ys[1]) == 1)
+        .count();
+    let other_roots: BTreeSet<_> = items
+        .iter()
+        .filter(|r| r.parent.is_none() && r.id != item.id)
+        .flat_map(|r| r.cells.iter().copied())
+        .collect();
+    let ready_roots: BTreeSet<_> = items
+        .iter()
+        .filter(|r| r.parent.is_none() && r.id != item.id && !r.incomplete && r.reasons.is_empty())
+        .flat_map(|r| r.cells.iter().copied())
+        .collect();
+    if std::env::var_os("OWF_LOCAL_RELATION").is_some() {
+        // Only the parent driver consumes these positions, in memory. Never
+        // write a member list or a coordinate to a public report.
+        println!("relation {}", json!({"origin":lo,"members":members}));
+    }
+    println!(
+        "audit {}",
+        json!({"members":members.len(),"size":([0,1,2].map(|a|hi[a]-lo[a]+1)),
+        "rootsOverlap":item.cells.iter().filter(|i|other_roots.contains(i)).count(),
+        "readyRootsOverlap":item.cells.iter().filter(|i|ready_roots.contains(i)).count(),
+        "pairedDoorColumns":paired,"fencesAndWalls":thin_parts,"contactLayers":outside_layers,
+        "layers":floors,"doors":doors,"glass":glass,"coveredHeadroom":roof,"unknownFacesAboveBase":cut,
+        "adjacentNonmembersAboveBase":outside,"greeneryFaces":greenery,
+        "symmetricDifference":members.symmetric_difference(first).count()})
+    );
+}
+
+// Only called after strict extraction failed. The driver pipes the local
+// occupancy mask and candidate references to the desktop's describeObservation
+// in memory. Never send names, palette states, source bytes or entity payloads.
+fn observe(browser: &Browser, query: &mut Value, body: &[u8]) {
+    query["generation"] = json!(query["generation"].as_u64().unwrap() + 1);
+    query["extract"]["observe"] = json!(true);
+    let header = serde_json::to_vec(query).unwrap();
+    let mut data = (header.len() as u32).to_le_bytes().to_vec();
+    data.extend(header);
+    data.extend(body);
+    let snapshot = browser.window(&data).unwrap();
+    assert!(snapshot.extraction.is_none());
+    let value = match snapshot.observation.unwrap() {
+        Ok(data) => serde_json::to_value(data).unwrap(),
+        Err(_) => {
+            println!("observation {}", json!({"rejected":true}));
+            return;
+        }
+    };
+    let input = Input {
+        min: serde_json::from_value(value["min"].clone()).unwrap(),
+        size: serde_json::from_value(value["size"].clone()).unwrap(),
+        palette: value["palette"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["id"].as_str().unwrap().into())
+            .collect(),
+        cells: serde_json::from_value(value["cells"].clone()).unwrap(),
+        history: vec![],
+    };
+    let blocked: Vec<(usize, String)> = serde_json::from_value(value["blocked"].clone()).unwrap();
+    let holes: Vec<usize> = serde_json::from_value(value["holes"].clone()).unwrap();
+    let mut seen = vec![false; input.size.iter().product::<i32>() as usize];
+    for slot in input
+        .cells
+        .iter()
+        .map(|c| c.0)
+        .chain(holes)
+        .chain(blocked.iter().map(|b| b.0))
+    {
+        assert!(!std::mem::replace(&mut seen[slot], true));
+    }
+    assert!(seen.into_iter().all(|v| v));
+    let solid: Vec<_> = input
+        .cells
+        .iter()
+        .filter_map(|&(s, i)| (i != 0).then_some(s))
+        .collect();
+    let result = Review::open(input, || false);
+    let candidates = result
+        .as_ref()
+        .map(|r| r.view().candidates)
+        .unwrap_or_default();
+    println!(
+        "observation {}",
+        json!({
+            "min":value["min"],"size":value["size"],"blocked":blocked,"solid":solid,
+            "candidates":candidates.iter().map(|c|json!({"name":c.kind,"cells":c.cells,"incomplete":c.incomplete,"parent":c.parent,"reasons":c.reasons})).collect::<Vec<_>>(),
+            "scanFailed": result.is_err()
+        })
+    );
 }
 
 // Optional Bedrock focus trial. Only accept a complete, free-standing

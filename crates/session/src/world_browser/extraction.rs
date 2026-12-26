@@ -8,7 +8,7 @@ use owf_formats::{
 use owf_world::{
     grid::split,
     selection_set::{Area, Mode, resolve},
-    tools::{Box3i, Budget, ToolError},
+    tools::{Box3i, Budget, Selection, ToolError},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -20,6 +20,8 @@ pub(super) struct Request {
     pub(super) generation: u64,
     pub(super) bounds: [Point; 2],
     subtract: Vec<[Point; 2]>,
+    #[serde(default)]
+    observe: bool,
 }
 #[derive(Serialize)]
 pub struct Extracted {
@@ -31,19 +33,74 @@ pub struct Extracted {
     entities: Vec<(usize, String)>,
 }
 
+/// Diagnostic-only response. The sparse members do not describe a transferable
+/// selection. A blocked slot belongs to neither the holes nor the observed cells.
+#[derive(Serialize)]
+pub struct Observation {
+    #[serde(flatten)]
+    data: Extracted,
+    blocked: Vec<(usize, &'static str)>,
+}
+
+#[derive(Default)]
+pub(super) struct Reply {
+    pub(super) extraction: Option<Result<Extracted, String>>,
+    pub(super) observation: Option<Result<Observation, String>>,
+}
+
+impl Request {
+    pub(super) fn evaluate(
+        self,
+        world: &Volume,
+        guard: Option<&'static str>,
+        cancelled: impl Fn() -> bool,
+    ) -> Reply {
+        let observe = self.observe;
+        let result = match guard {
+            Some(reason) => Err(reason.to_owned()),
+            None => collect(world, self, cancelled),
+        };
+        if observe {
+            Reply {
+                observation: Some(result),
+                extraction: None,
+            }
+        } else {
+            Reply {
+                extraction: Some(result.and_then(|view| {
+                    if !view.blocked.is_empty() {
+                        return Err("含未观测格的选区不能提取".into());
+                    }
+                    Ok(view.data)
+                })),
+                observation: None,
+            }
+        }
+    }
+}
+
 fn at_error(at: Point, reason: &str) -> String {
     format!("{reason}（{}, {}, {}）", at[0], at[1], at[2])
 }
 
-pub(super) fn extract(
+fn collect(
     world: &Volume,
     req: Request,
     cancelled: impl Fn() -> bool,
-) -> Result<Extracted, String> {
+) -> Result<Observation, String> {
     let [min, max] = req.bounds;
     let bounds = Box3i::new(min, max).map_err(|_| "请按最小角和最大角填写范围")?;
     if bounds.volume() > 65_536 || max[1].abs_diff(min[1]) >= 512 || req.subtract.len() > 63 {
         return Err("单栋最多 65,536 格、高 512 格，最多扣除 63 个范围".into());
+    }
+    if req.observe
+        && [0, 2].into_iter().any(|axis| {
+            min[axis].abs_diff(max[axis]) >= 128
+                || min[axis].unsigned_abs() > 30_000_000
+                || max[axis].unsigned_abs() > 30_000_000
+        })
+    {
+        return Err("观察选区坐标或大小越界".into());
     }
     let mut recipe = vec![Area {
         bounds,
@@ -94,55 +151,48 @@ pub(super) fn extract(
     };
     let mut palette = BTreeMap::from([(0, 0)]);
     let mut entity_bytes = 0;
+    let mut blocked = BTreeMap::new();
+    let mut pairs = Vec::new();
+    let index_at = |[x, y, z]: Point| {
+        ((x - min[0]) + size[0] * ((z - min[2]) + size[2] * (y - min[1]))) as usize
+    };
     for at in bounds.iter_canonical() {
         if cancelled() {
             return Err(super::CANCELLED.into());
         }
         let local = [0, 1, 2].map(|k| at[k] - min[k]);
-        let [x, y, z] = local;
-        let index = (x + size[0] * (z + size[2] * y)) as usize;
+        let index = index_at(at);
+        if req.observe && !world.known_pages.contains(&split(at).0) {
+            return Err(at_error(at, "观察范围包含未载入或损坏的页"));
+        }
         if !selected.cells.contains(at) {
             result.holes.push(index);
             continue;
         }
-        if let Some(reason) = world.extraction_losses.get(at) {
-            return Err(at_error(at, reason));
-        }
         let state_id = id(at);
         let state = &world.states[state_id as usize];
-        let expected = entity::expected_java_entity_id(state.id());
-        if world.entity_cells.contains(&at) || expected.is_some() {
-            let Some(raw) = world.java_entities.get(&at) else {
-                return Err(at_error(at, "缺少可无损迁移的方块实体，请扣除此格"));
-            };
-            if expected.is_none() {
-                return Err(at_error(at, "未支持该实体外壳"));
+        match entity_data(world, &selected.cells, at, local, req.observe) {
+            Ok(Some(bytes)) => {
+                entity_bytes += bytes.len();
+                if bytes.len() > entity::MAX_ENTITY_BYTES
+                    || entity_bytes > entity::MAX_TOTAL_ENTITY_BYTES
+                {
+                    return Err(at_error(at, "方块实体数据超限"));
+                }
+                result.entities.push((index, entity::b64_encode(&bytes)));
+                if req.observe
+                    && let Some(partner) = entity::java_double_chest_partner(state, at)
+                {
+                    pairs.push((index, index_at(partner)));
+                }
             }
-            if let Some(partner) = entity::java_double_chest_partner(state, at)
-                && (!selected.cells.contains(partner)
-                    || entity::java_double_chest_partner(
-                        &world.states[id(partner) as usize],
-                        partner,
-                    ) != Some(at))
-            {
-                return Err(at_error(at, "双箱必须成对提取"));
+            Ok(None) => {}
+            Err(Issue::Blocked(reason)) if req.observe => {
+                blocked.insert(index, reason);
+                continue;
             }
-            let mut data = read_be_root(raw, entity::entity_limits())
-                .map_err(|_| at_error(at, "实体 NBT 无效或超限"))?;
-            match entity::validate_java_entity(state.id(), &data) {
-                entity::EntityVerdict::Allow => {}
-                entity::EntityVerdict::Unsupported(msg)
-                | entity::EntityVerdict::SafetyBlocked(msg) => return Err(at_error(at, &msg)),
-            }
-            entity::rewrite_java_entity_pos(&mut data, local);
-            let bytes = write_be_root(&data).map_err(|_| at_error(at, "实体写出失败"))?;
-            entity_bytes += bytes.len();
-            if bytes.len() > entity::MAX_ENTITY_BYTES
-                || entity_bytes > entity::MAX_TOTAL_ENTITY_BYTES
-            {
-                return Err(at_error(at, "方块实体数据超限"));
-            }
-            result.entities.push((index, entity::b64_encode(&bytes)));
+            Err(Issue::Blocked(reason)) => return Err(at_error(at, reason)),
+            Err(Issue::Fatal(reason)) => return Err(at_error(at, &reason)),
         }
         let slot = *palette.entry(state_id).or_insert_with(|| {
             let slot = result.palette.len() as u16;
@@ -151,10 +201,84 @@ pub(super) fn extract(
         });
         result.cells.push((index, slot));
     }
+    // A valid half must not escape when the other half cannot be observed.
+    for (index, partner) in pairs {
+        if blocked.contains_key(&partner) {
+            blocked.insert(index, "双箱另一半不可迁移");
+        }
+    }
+    if !blocked.is_empty() {
+        result
+            .cells
+            .retain(|(index, _)| !blocked.contains_key(index));
+        result
+            .entities
+            .retain(|(index, _)| !blocked.contains_key(index));
+    }
     result.cells.sort_unstable();
     result.holes.sort_unstable();
     result.entities.sort_unstable();
-    Ok(result)
+    Ok(Observation {
+        data: result,
+        blocked: blocked.into_iter().collect(),
+    })
+}
+
+enum Issue {
+    Blocked(&'static str),
+    Fatal(String),
+}
+
+fn entity_data(
+    world: &Volume,
+    selected: &Selection,
+    at: Point,
+    local: Point,
+    observe: bool,
+) -> Result<Option<Vec<u8>>, Issue> {
+    if let Some(reason) = world.extraction_losses.get(at) {
+        return Err(Issue::Blocked(reason));
+    }
+    let state_at = |p| &world.states[world.grid.get(p).copied().unwrap_or(0) as usize];
+    let state = state_at(at);
+    let expected = entity::expected_java_entity_id(state.id());
+    if !world.entity_cells.contains(&at) && expected.is_none() {
+        return Ok(None);
+    }
+    let Some(raw) = world.java_entities.get(&at) else {
+        return Err(Issue::Blocked(if observe {
+            "缺少可无损迁移的方块实体"
+        } else {
+            "缺少可无损迁移的方块实体，请扣除此格"
+        }));
+    };
+    if expected.is_none() {
+        return Err(Issue::Blocked("未支持该实体外壳"));
+    }
+    if let Some(partner) = entity::java_double_chest_partner(state, at)
+        && (!selected.contains(partner)
+            || entity::java_double_chest_partner(state_at(partner), partner) != Some(at))
+    {
+        return Err(Issue::Blocked("双箱必须成对提取"));
+    }
+    let mut data = read_be_root(raw, entity::entity_limits())
+        .map_err(|_| Issue::Fatal("实体 NBT 无效或超限".into()))?;
+    match entity::validate_java_entity(state.id(), &data) {
+        entity::EntityVerdict::Allow => {}
+        entity::EntityVerdict::Unsupported(_) if observe => {
+            return Err(Issue::Blocked("未支持该 Java 方块实体"));
+        }
+        entity::EntityVerdict::SafetyBlocked(_) if observe => {
+            return Err(Issue::Blocked("该方块实体受安全限制，禁止迁移"));
+        }
+        entity::EntityVerdict::Unsupported(msg) | entity::EntityVerdict::SafetyBlocked(msg) => {
+            return Err(Issue::Fatal(msg));
+        }
+    }
+    entity::rewrite_java_entity_pos(&mut data, local);
+    write_be_root(&data)
+        .map(Some)
+        .map_err(|_| Issue::Fatal("实体写出失败".into()))
 }
 
 #[cfg(test)]
@@ -178,15 +302,15 @@ mod tests {
         v.extraction_losses.insert([-1, 65, 512], "附加层");
         v.entity_cells.insert([0, 65, 512]);
         let sample = |subtract| {
-            extract(
-                &v,
-                Request {
-                    generation: 2,
-                    bounds: [[-2, 65, 512], [1, 65, 512]],
-                    subtract,
-                },
-                || false,
-            )
+            Request {
+                generation: 2,
+                bounds: [[-2, 65, 512], [1, 65, 512]],
+                subtract,
+                observe: false,
+            }
+            .evaluate(&v, None, || false)
+            .extraction
+            .unwrap()
         };
         assert!(sample(vec![]).err().unwrap().contains("-1, 65, 512"));
         assert!(
@@ -202,6 +326,98 @@ mod tests {
         assert_eq!(
             value["palette"][1]["properties"],
             serde_json::json!({"upside_down_bit":true,"weirdo_direction":2})
+        );
+    }
+
+    #[test]
+    fn observation_blocks_both_halves_and_never_copies_one_half_or_dangerous_data() {
+        use owf_formats::structure::{NbtRoot, NbtValue as N};
+        let mut world = Volume::new("java");
+        for x in [-1, 0] {
+            world.known_pages.insert([x, 4, 0]);
+            let state = BlockState::new("minecraft:chest")
+                .unwrap()
+                .with_property("type", if x == -1 { "left" } else { "right" })
+                .unwrap()
+                .with_property("facing", "north")
+                .unwrap();
+            let id = world.register(state).unwrap();
+            world.put([x, 64, 0], id).unwrap();
+            world.entity_cells.insert([x, 64, 0]);
+        }
+        let raw = |id: &str| {
+            write_be_root(&NbtRoot {
+                name: String::new(),
+                entries: vec![
+                    ("Id".into(), N::String(id.into())),
+                    ("Data".into(), N::Compound(vec![])),
+                ],
+            })
+            .unwrap()
+            .into()
+        };
+        let observe = |v: &Volume| {
+            Request {
+                generation: 2,
+                bounds: [[-1, 64, 0], [1, 64, 0]],
+                subtract: vec![],
+                observe: true,
+            }
+            .evaluate(v, None, || false)
+            .observation
+            .unwrap()
+        };
+        world
+            .java_entities
+            .insert([-1, 64, 0], raw("minecraft:chest"));
+        let partial = observe(&world).unwrap();
+        assert_eq!(partial.blocked[0], (0, "双箱另一半不可迁移"));
+        assert_eq!(partial.blocked[1].0, 1);
+        assert!(partial.data.entities.is_empty() && partial.data.holes.is_empty());
+        assert_eq!(partial.data.cells, [(2, 0)]);
+        world
+            .java_entities
+            .insert([0, 64, 0], raw("minecraft:chest"));
+        let complete = observe(&world).unwrap();
+        assert!(complete.blocked.is_empty());
+        assert_eq!(complete.data.entities.len(), 2);
+        world
+            .java_entities
+            .insert([-1, 64, 0], raw("minecraft:command_block"));
+        let guarded = observe(&world).unwrap();
+        assert_eq!(guarded.blocked.len(), 2);
+        assert!(guarded.blocked[0].1.contains("安全限制"));
+        assert!(guarded.data.entities.is_empty());
+        world.java_entities.insert([-1, 64, 0], vec![10, 0].into());
+        assert!(observe(&world).err().unwrap().contains("NBT 无效"));
+    }
+
+    #[test]
+    fn observation_requires_valid_bounds_known_pages_and_a_live_request() {
+        let mut world = Volume::new("bedrock");
+        world.known_pages.insert([0, 0, 0]);
+        world.entity_cells.insert([0, 0, 0]);
+        let probe = |at, cancelled| {
+            Request {
+                generation: 1,
+                bounds: [at, at],
+                subtract: vec![],
+                observe: true,
+            }
+            .evaluate(&world, None, || cancelled)
+            .observation
+            .unwrap()
+        };
+        let only_blocked = probe([0, 0, 0], false).unwrap();
+        assert!(only_blocked.data.cells.is_empty() && only_blocked.data.holes.is_empty());
+        assert_eq!(only_blocked.blocked.len(), 1);
+        assert!(probe([0, 0, 0], true).err().unwrap().contains("取消"));
+        assert!(probe([16, 0, 0], false).err().unwrap().contains("未载入"));
+        assert!(
+            probe([i32::MAX, 0, 0], false)
+                .err()
+                .unwrap()
+                .contains("越界")
         );
     }
 }

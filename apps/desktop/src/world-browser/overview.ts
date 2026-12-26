@@ -1,3 +1,5 @@
+import type { Marker } from '../../../../packages/client/src/world-browser/preflight';
+import type { ExtractionBox } from '../../../../packages/client/src/world-browser/extraction';
 import type {
   SurfaceAtlas,
   Sheet,
@@ -157,6 +159,8 @@ export function drawOverview(
   rubber?: [Pair, Pair],
   atlas?: SurfaceAtlas,
   heat = true,
+  blocked?: readonly Marker[],
+  highlighted?: ExtractionBox,
 ) {
   const w = canvas.clientWidth,
     h = canvas.clientHeight;
@@ -271,6 +275,18 @@ export function drawOverview(
     };
     for (const [i, [a, b]] of [marks.bounds, ...marks.subtract].entries()) {
       frame([a[0], a[2]], [b[0], b[2]], i ? '#ff887d' : '#44c7ff');
+    }
+    if (highlighted) {
+      const [a, b] = highlighted;
+      frame([a[0], a[2]], [b[0], b[2]], '#84e8a3');
+    }
+    if (blocked) {
+      c.fillStyle = '#ff5b55';
+      const size = Math.max(3, scale);
+      for (const {
+        at: [x, , z],
+      } of blocked)
+        c.fillRect(px(x + 0.5) - size / 2, py(z + 0.5) - size / 2, size, size);
     }
     if (rubber) frame(...rubber, '#ffe68c');
   }

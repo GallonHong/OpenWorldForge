@@ -118,7 +118,7 @@ impl Browser {
         }
         // Resolve all holes, paired entities, local NBT origins and the aggregate
         // selection budget exactly once, even when a pair crosses a window seam.
-        let extraction = extraction::extract(&combined, req, cancelled);
+        let result = req.evaluate(&combined, None, cancelled);
         if cancelled() {
             return Err(CANCELLED);
         }
@@ -128,7 +128,8 @@ impl Browser {
             tiles: vec![],
             palette: vec![],
             preview: None,
-            extraction: Some(extraction),
+            extraction: result.extraction,
+            observation: result.observation,
             mesh_error: None,
         })
     }

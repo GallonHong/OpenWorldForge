@@ -77,6 +77,8 @@ pub struct Snapshot {
     pub preview: Option<Preview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extraction: Option<std::result::Result<extraction::Extracted, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation: Option<std::result::Result<extraction::Observation, String>>,
     pub mesh_error: Option<&'static str>,
 }
 
@@ -301,17 +303,24 @@ impl Browser {
             java_window(center, inputs, cancelled)?
         };
         let volume = result.volume;
-        let extraction = extract.map(|req| {
-            let [lo, hi] = req.bounds;
-            if result.tiles.iter().any(|t| {
-                t.diagnostic == Some(BedrockIndex::DUPLICATE_ENTITY)
-                    && (lo[0].div_euclid(16)..=hi[0].div_euclid(16)).contains(&t.at[0])
-                    && (lo[2].div_euclid(16)..=hi[2].div_euclid(16)).contains(&t.at[1])
-            }) {
-                return Err(BedrockIndex::DUPLICATE_ENTITY.to_owned());
-            }
-            extraction::extract(&volume, req, cancelled)
-        });
+        let extraction::Reply {
+            extraction,
+            observation,
+        } = extract
+            .map(|req| {
+                let [lo, hi] = req.bounds;
+                let conflict = result.tiles.iter().any(|t| {
+                    t.diagnostic == Some(BedrockIndex::DUPLICATE_ENTITY)
+                        && (lo[0].div_euclid(16)..=hi[0].div_euclid(16)).contains(&t.at[0])
+                        && (lo[2].div_euclid(16)..=hi[2].div_euclid(16)).contains(&t.at[1])
+                });
+                req.evaluate(
+                    &volume,
+                    conflict.then_some(BedrockIndex::DUPLICATE_ENTITY),
+                    cancelled,
+                )
+            })
+            .unwrap_or_default();
         let mut tiles = Vec::with_capacity(9);
         for tile in result.tiles {
             if cancelled() {
@@ -364,7 +373,10 @@ impl Browser {
         if current.generation != generation || generation <= current.cancelled {
             return Err(CANCELLED);
         }
-        if extraction.is_none() && ((mesh_y.is_none() && !keep_on_empty) || preview.is_some()) {
+        if extraction.is_none()
+            && observation.is_none()
+            && ((mesh_y.is_none() && !keep_on_empty) || preview.is_some())
+        {
             current.published = Some(Published {
                 generation,
                 center,
@@ -374,6 +386,7 @@ impl Browser {
         }
         Ok(Snapshot {
             extraction,
+            observation,
             token,
             generation,
             tiles,

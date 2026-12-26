@@ -9,7 +9,7 @@ import {
 
 // W05. Four adjacent Anvil chunks, each in a separate region file.
 // Select [-2,64,510]..[2,65,514] and remove the lamp at [0,65,512].
-export async function writeExtractionFixture(root: string, changed = false) {
+export async function writeExtractionFixture(root: string, changed = false, probe = false) {
   await mkdir(root);
   await mkdir(join(root, 'region'));
   const version = new Int32(3465);
@@ -67,6 +67,26 @@ export async function writeExtractionFixture(root: string, changed = false) {
         };
       entities.push(entity);
     }
+    if (probe) {
+      // A supported 9×9 shell across four region seams and one unrelated
+      // chest with no entity payload in the outer margin at (-6,73,506).
+      words.fill(0n);
+      words.fill(0x1111111111111111n, 8 * 16, 9 * 16);
+      entities.length = 0;
+      for (let dz = 0; dz < 16; dz++)
+        for (let dx = 0; dx < 16; dx++) {
+          const u = cx * 16 + dx,
+            v = cz * 16 + dz - 512;
+          const extent = Math.max(Math.abs(u), Math.abs(v));
+          for (let y = 9; y <= 13; y++) {
+            const roof = y === 13 && extent <= 4;
+            const wall = extent === 4 && !(v === -4 && u === 0 && y <= 10);
+            const catalog = roof || wall ? 2 : u === -6 && v === -6 && y === 9 ? 3 : 0;
+            if (catalog)
+              words[y * 16 + dz] = words[y * 16 + dz]! | (BigInt(catalog) << BigInt(dx * 4));
+          }
+        }
+    }
     const chunk = await write(
       {
         DataVersion: version,
@@ -77,7 +97,17 @@ export async function writeExtractionFixture(root: string, changed = false) {
           {
             Y: new Int8(4),
             block_states: {
-              palette: [{ Name: 'minecraft:air' }, { Name: 'minecraft:stone' }, block],
+              palette: probe
+                ? [
+                    { Name: 'minecraft:air' },
+                    { Name: 'minecraft:stone' },
+                    { Name: 'minecraft:oak_planks' },
+                    {
+                      Name: 'minecraft:chest',
+                      Properties: { type: 'single', facing: 'south', waterlogged: 'false' },
+                    },
+                  ]
+                : [{ Name: 'minecraft:air' }, { Name: 'minecraft:stone' }, block],
               data: words,
             },
           },

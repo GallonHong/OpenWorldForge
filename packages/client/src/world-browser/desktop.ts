@@ -6,6 +6,8 @@ import {
   outsideWindow,
   selectionSize,
   validateExtraction,
+  validateObservation,
+  type ObservedWindow,
   type Extracted,
   type ExtractionSelection,
   type WorldExtraction,
@@ -35,6 +37,7 @@ interface Reply {
   preview?: unknown;
   meshError?: string;
   extraction?: { Ok: Extracted } | { Err: string };
+  observation?: { Ok: ObservedWindow } | { Err: string };
 }
 export interface BrowserTile {
   chunkX: number;
@@ -511,12 +514,13 @@ export class DesktopWorld {
     }
   }
 
-  async extract(
+  private async readSelection(
     view: BrowserView,
     selection: ExtractionSelection,
     signal: AbortSignal,
+    observe: boolean,
     expected?: string,
-  ): Promise<WorldExtraction> {
+  ) {
     selectionSize(selection);
     const published = this.published;
     const local = this.cache.getGeneration();
@@ -546,6 +550,7 @@ export class DesktopWorld {
           bounds: selection.bounds,
           subtract: selection.subtract,
           generation: published.generation,
+          ...(observe ? { observe: true } : {}),
         },
       },
       parts,
@@ -555,13 +560,40 @@ export class DesktopWorld {
       !current() ||
       reply.token !== this.opened.token ||
       reply.generation !== generation ||
-      !reply.extraction
+      (observe
+        ? !reply.observation || !!reply.extraction
+        : !reply.extraction || !!reply.observation)
     )
       throw new Error('单栋提取结果已过期');
-    if ('Err' in reply.extraction) throw new Error(reply.extraction.Err);
-    validateExtraction(reply.extraction.Ok, selection);
+    return { reply, fingerprint };
+  }
+
+  async observe(view: BrowserView, selection: ExtractionSelection, signal: AbortSignal) {
+    const { reply } = await this.readSelection(view, selection, signal, true);
+    const response = reply.observation!;
+    if ('Err' in response) throw new Error(response.Err);
+    validateObservation(response.Ok, selection);
+    return response.Ok;
+  }
+
+  async extract(
+    view: BrowserView,
+    selection: ExtractionSelection,
+    signal: AbortSignal,
+    expected?: string,
+  ): Promise<WorldExtraction> {
+    const { reply, fingerprint } = await this.readSelection(
+      view,
+      selection,
+      signal,
+      false,
+      expected,
+    );
+    const response = reply.extraction!;
+    if ('Err' in response) throw new Error(response.Err);
+    validateExtraction(response.Ok, selection);
     return {
-      ...reply.extraction.Ok,
+      ...response.Ok,
       source: { ...this.source.descriptor },
       fingerprint,
       dataVersion: this.source.dataVersion,

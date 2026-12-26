@@ -18,7 +18,7 @@ export interface Hotspot {
 }
 export type Point2 = readonly [number, number];
 export const AIR = -2147483648;
-const built =
+export const built =
   /(?:^|_)(?:bricks?|tiles|planks|glass|pane|concrete|terracotta|slab|stairs|lantern|fence|wall|wool|carpet|bookshelf|door|trapdoor|torch|rail|furnace|quartz|chiseled|polished|copper|crafting_table)(?:_|$)/;
 const joinery =
   /(?:^|_)(?:stairs|slab|door|trapdoor|glass|pane|lantern|fence|bookshelf|carpet|torch|furnace|crafting_table)(?:_|$)/;

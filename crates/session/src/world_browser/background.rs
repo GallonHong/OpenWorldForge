@@ -135,6 +135,7 @@ impl Browser {
             palette,
             preview: None,
             extraction: None,
+            observation: None,
             mesh_error: None,
         })
     }

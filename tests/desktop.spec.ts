@@ -3178,3 +3178,114 @@ if (process.env.OWF_P0_LOCAL_PART && process.env.OWF_P0_BEDROCK_FILE)
       );
     });
   });
+
+test('P0 roof probe separates a blocked margin and strictly rechecks the new box', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(95000);
+  await withDesktop(info.outputPath('probe'), async (page) => {
+    const root = info.outputPath('Envelope');
+    await writeExtractionFixture(root, false, true);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const label = (name: string) => page.getByLabel(name, { exact: true });
+    await button('浏览完整世界').click();
+    await page.locator('[data-world-folder]').setInputFiles(root);
+    await button('提取建筑').click();
+    await button('点屋顶选楼').click();
+    await label('主世界地图').click();
+    await expect(label('范围起点X')).toHaveValue('-6');
+    await expect(label('范围起点Y')).toHaveValue('64');
+    await expect(label('范围终点Y')).toHaveValue('79');
+    await expect(label('范围终点Z')).toHaveValue('518');
+    await button('预检边界').click();
+    await expect(page.locator('.wb-probe')).toContainText('受阻 1 格');
+    await expect(page.locator('.wb-blockers')).toContainText('-6, 73, 506');
+    await expect(button('送入单栋工作台')).toHaveCount(0);
+    await button('核对选区').click();
+    await expect(page.locator('.wb-panel [role=alert]')).toContainText('实体');
+    await expect(button('送入单栋工作台')).toHaveCount(0);
+    await button('框回此栋').click();
+    await expect(label('范围起点X')).toHaveValue('-5');
+    await button('恢复原框').click();
+    await expect(label('范围起点X')).toHaveValue('-6');
+    await button('预检边界').click();
+    await button('框回此栋').click();
+    await button('核对选区').click();
+    await button('送入单栋工作台').click();
+    await expect(page.locator('.ex-head')).toBeVisible();
+  });
+});
+
+const trialRoofs = process.env.OWF_P0_ROOFS;
+if (trialRoofs)
+  for (const [platform, key] of [
+    ['Java', 'OWF_P0_JAVA_ROOT'],
+    ['Bedrock', 'OWF_P0_BEDROCK_FILE'],
+  ] as const) {
+    const path = process.env[key];
+    const points = (JSON.parse(trialRoofs) as Record<string, [number, number][]>)[platform];
+    if (path && points?.length)
+      test('P0 targeted roof checks ' + platform, async ({}, info) => {
+        test.setTimeout(180000);
+        await withDesktop(info.outputPath('own-world'), async (page) => {
+          const button = (name: string) => page.getByRole('button', { name, exact: true });
+          const label = (name: string) => page.getByLabel(name, { exact: true });
+          await button('浏览完整世界').click();
+          await page
+            .locator(platform === 'Java' ? '[data-world-folder]' : '[data-mcworld]')
+            .setInputFiles(path);
+          const panel = page.locator('.wb-extraction');
+          let usable = 0;
+          for (const [index, [x, z]] of points.entries()) {
+            await label('世界 X').fill(String(x));
+            await label('世界 Z').fill(String(z));
+            await button('定位').click();
+            await expect(page.locator('.wb-progress')).toHaveCount(0);
+            await button('提取建筑').click();
+            await button('重置到中心').click();
+            await button('点屋顶选楼').click();
+            await label('主世界地图').click();
+            await expect(page.locator('.wb-progress')).toHaveCount(0);
+            const located = await panel.getByText(/屋面线索/).isVisible();
+            if (located) {
+              await button('预检边界').click();
+              await expect(page.locator('.wb-progress')).toHaveCount(0);
+            }
+            const preflight = await page.locator('.wb-probe').allTextContents();
+            if (preflight.length) usable++;
+            const alerts = await page.locator('.wb-panel [role=alert]').allTextContents();
+            const bounds = await panel
+              .locator('input')
+              .evaluateAll((rows) => rows.map((n) => (n as HTMLInputElement).value));
+            console.log(
+              'P0_ROOF',
+              platform,
+              index,
+              JSON.stringify({ located, preflight, alerts, bounds }),
+            );
+            if (process.env.OWF_P0_STORE_ROOT === platform && index === 0) {
+              await button('核对选区').click();
+              await button('送入单栋工作台').click();
+              await button('智能识别').click();
+              const studio = page.locator('.smart-studio');
+              await expect(studio).toHaveAttribute('data-busy', 'false');
+              const house = studio.locator('.smart-item[data-kind=building][data-pending=false]');
+              await expect(house).toHaveCount(1);
+              await house.locator('button').first().click();
+              await expect(button('当前入库')).toBeEnabled();
+              await button('当前入库').click();
+              await expect(house).toHaveAttribute('data-saved', 'true');
+              await expect(studio.locator('.smart-item[data-saved=true]')).toHaveCount(1);
+              await expect(
+                studio.locator('.smart-item[data-kind=unit][data-saved=true]'),
+              ).toHaveCount(0);
+              await button('撤回本批').click();
+              await button('确认撤回').click();
+              await expect(studio).toHaveAttribute('data-undone', 'true');
+              break;
+            }
+            await button('提取建筑').click();
+          }
+          expect(usable).toBeGreaterThan(0);
+        });
+      });
+  }

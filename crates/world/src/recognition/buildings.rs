@@ -2,6 +2,7 @@
 //! Projecting the entire selection to XZ would lose upper residences and eaves.
 use super::*;
 mod audit;
+mod enclosure;
 mod lower;
 pub(super) use audit::verify_split;
 use std::collections::VecDeque;
@@ -113,6 +114,7 @@ pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
     }
     let mut result = Vec::new();
     let mut active = vec![false; g.slots.len()];
+    let mut seen = vec![false; g.slots.len()];
     for &i in &g.solids {
         if !available[i] {
             continue;
@@ -273,8 +275,49 @@ pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
                 .reasons
                 .push("主体范围含未观测格，请补齐源数据".into());
         }
+        // Do not side-step a rejected common foundation. Sparse streets
+        // are checked per footprint; a continuous slab needs its whole
+        // underlying observation, including the supposedly empty prefix.
+        let interrupted = result[parent].incomplete
+            && heights
+                .iter()
+                .rposition(|&n| n * 10 >= g.plane as i32 * 9)
+                .is_some_and(|y| g.slots[..(y + 1) * g.plane].contains(&UNKNOWN));
+        let mut local = if !interrupted
+            && !result[parent].reasons.is_empty()
+            && result[parent + 1..].iter().all(|c| !c.reasons.is_empty())
+        {
+            enclosure::recover(g, &active, &result[parent], &mut seen, work)?
+        } else {
+            vec![]
+        };
         for &s in &result[parent].cells {
             active[s] = false;
+        }
+        if !local.is_empty() {
+            // Preserve the original review path when a linked neighbour,
+            // upper fragment, or pending child was not explained by a proof.
+            let covered: std::collections::HashSet<usize> =
+                local.iter().flat_map(|c| c.cells.iter().copied()).collect();
+            let base = local.iter().map(|c| c.cells[0] / g.plane).min().unwrap();
+            let retain = result.len() > parent + 1
+                || result[parent].cells.iter().any(|&s| {
+                    s / g.plane >= base + 4 && !covered.contains(&s) && !enclosure::post(g.name(s))
+                });
+            if retain {
+                result[parent].evidence.push(
+                    "已另列独立核实的建筑，原连通范围仍有残余或待核单元，保留原范围供复核".into(),
+                );
+            } else {
+                result.truncate(parent);
+            }
+            for (j, c) in local.iter_mut().enumerate() {
+                c.name = format!("建筑 {}", ordinal + usize::from(retain) + j);
+            }
+            result.extend(local);
+            if result.len() > MAX_GROUPS {
+                return Err("局部候选超过预算，请缩小范围".into());
+            }
         }
     }
     // A small decoration may contain no building at all. Keep the window

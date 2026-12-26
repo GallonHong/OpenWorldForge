@@ -9,6 +9,8 @@ import {
   type BrowserTile,
 } from '../../../../packages/client/src/world-browser/desktop';
 import { useWorldExtraction } from './WorldExtraction';
+import { suggestRoof } from '../../../../packages/client/src/world-browser/roof-scope';
+import { inspectColumns } from '../../../../packages/client/src/world-browser/preflight';
 import { sourceLimits, type WorldExtraction } from '../../../../packages/client/src/world-browser';
 import { WorldBrowserWorkbench } from './WorldBrowserWorkbench';
 import { WorldScene } from './WorldScene';
@@ -167,6 +169,25 @@ export function WorldBrowser({
     e.currentTarget.value = '';
     if (files.length) void load(files);
   }
+  async function probe<T>(message: string, run: (signal: AbortSignal) => Promise<T>) {
+    if (!loaded || pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setError('');
+    setProgress(message);
+    try {
+      const result = await run(controller.signal);
+      controller.signal.throwIfAborted();
+      return result;
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (pending.current === controller) {
+        pending.current = null;
+        setProgress('');
+      }
+    }
+  }
   const extraction = useWorldExtraction(
     loaded?.view,
     !!progress,
@@ -204,6 +225,20 @@ export function WorldBrowser({
         }
       }
     },
+    loaded
+      ? {
+          map: loaded.mode === 'map',
+          locate: (point) =>
+            probe('沿屋面检查相邻区块和周边街面…', (signal) =>
+              suggestRoof(loaded.session, point, signal),
+            ),
+          inspect: (selection) =>
+            probe('只读检查建筑边界与不可迁移方块…', async (signal) => {
+              const data = await loaded.session.observe(loaded.view, selection, signal);
+              return inspectColumns(data, selection, signal);
+            }),
+        }
+      : undefined,
   );
   if (!loaded)
     return (

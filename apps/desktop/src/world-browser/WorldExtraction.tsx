@@ -13,9 +13,15 @@ import {
 } from '../../../../packages/client/src/world-browser';
 import type { BrowserView } from '../../../../packages/client/src/world-browser/desktop';
 import { suggestHeight } from '../../../../packages/client/src/world-browser/estimate';
+import type { RoofScope } from '../../../../packages/client/src/world-browser/roof-scope';
+import type { Inspection, Outline } from '../../../../packages/client/src/world-browser/preflight';
+import type { Pair } from './overview';
 
 const storageKey = 'owf.browser.selection.v1';
 export interface ExtractionControls {
+  pickRoof?: (point: Pair) => void;
+  inspection?: Inspection;
+  highlighted?: Outline;
   toggle: ReactNode;
   panel: ReactNode;
   selection?: ExtractionSelection;
@@ -88,7 +94,17 @@ export function useWorldExtraction(
     saved?: WindowBookmark,
     confirm?: string,
   ) => Promise<WorldExtraction | undefined>,
+  tools?: {
+    map: boolean;
+    locate: (point: Pair) => Promise<RoofScope | undefined>;
+    inspect: (scope: ExtractionSelection) => Promise<Inspection | undefined>;
+  },
 ): ExtractionControls {
+  const [roof, setRoof] = useState(false);
+  const [inspection, setInspection] = useState<Inspection>();
+  const [which, setWhich] = useState(0);
+  const selected = inspection?.items[which];
+  const [before, setBefore] = useState<ExtractionSelection>();
   const [open, setOpen] = useState(false);
   const [cutting, setCutting] = useState(false);
   const [selection, setSelection] = useState<ExtractionSelection>();
@@ -97,8 +113,15 @@ export function useWorldExtraction(
   useEffect(() => {
     setCheck(undefined);
     setNotice('');
+    setInspection(undefined);
   }, [view]);
+  useEffect(() => {
+    if (!tools?.map) setRoof(false);
+  }, [tools?.map]);
   function update(value: ExtractionSelection) {
+    setInspection(undefined);
+    setRoof(false);
+    setBefore(undefined);
     setSelection(value);
     setCheck(undefined);
     setNotice('');
@@ -116,12 +139,24 @@ export function useWorldExtraction(
       active={open}
       disabled={busy}
       onClick={() => {
+        setRoof(false);
         if (!selection && view) update(initial(view));
         setOpen(!open);
       }}
     />
   );
   if (!open || !selection || !view) return { toggle, panel: null, cutting: false, draw };
+  async function locate(point: Pair) {
+    if (!tools || busy || !selection || selection.subtract.length) return;
+    const result = await tools.locate(point);
+    if (!result) return;
+    update(result.selection);
+    setBefore(selection);
+    setCutting(false);
+    setNotice(
+      `屋面线索 ${result.roofColumns} 列 · 估计街面 Y ${result.ground} · 顶部 Y ${result.top}。已预留 8 格地下空间，请预检边界。`,
+    );
+  }
   let dims: XYZ | undefined,
     error = '';
   try {
@@ -167,10 +202,35 @@ export function useWorldExtraction(
   const panel = (
     <fieldset disabled={busy} className="wb-extraction" aria-label="提取单栋">
       <div className="wb-row">
-        <button aria-pressed={!cutting} onClick={() => setCutting(false)}>
+        <button
+          aria-pressed={!cutting && !roof}
+          onClick={() => {
+            setRoof(false);
+            setCutting(false);
+          }}
+        >
           框选范围
         </button>
-        <button aria-pressed={cutting} onClick={() => setCutting(true)}>
+        {tools?.map && (
+          <button
+            aria-pressed={roof}
+            disabled={!!selection.subtract.length}
+            title="点击屋顶自动建议范围。已有扣除时请先保留原框或重置。"
+            onClick={() => {
+              setCutting(false);
+              setRoof(!roof);
+            }}
+          >
+            点屋顶选楼
+          </button>
+        )}
+        <button
+          aria-pressed={cutting}
+          onClick={() => {
+            setRoof(false);
+            setCutting(true);
+          }}
+        >
           框选扣除
         </button>
         <button onClick={() => draw([[...selection.bounds[0]], [...selection.bounds[0]]], true)}>
@@ -200,10 +260,14 @@ export function useWorldExtraction(
           按地表估高
         </button>
       </div>
-      <p>
-        拖动框选或填写两个对角坐标，起止格均包含。超出当前 3 × 3 区块时自动补读，水平各轴最多 128
-        格，总计最多 65,536 格。
-      </p>
+      {roof ? (
+        <p role="status">在地图上单击目标屋顶。遇到连排或遮挡时请核对建议范围。</p>
+      ) : (
+        <p>
+          拖动框选或填写两个对角坐标，起止格均包含。超出当前 3 × 3 区块时自动补读，水平各轴最多 128
+          格，总计最多 65,536 格。
+        </p>
+      )}
       <div className="wb-boxes">
         <BoxFields
           name="范围"
@@ -242,6 +306,25 @@ export function useWorldExtraction(
         ) : (
           <span className="wb-error">{error}</span>
         )}
+        {before && <button onClick={() => update(before)}>恢复原框</button>}
+        {tools && (
+          <button
+            disabled={!dims}
+            onClick={async () => {
+              setCheck(undefined);
+              setNotice('');
+              setInspection(undefined);
+              setRoof(false);
+              const next = await tools.inspect(selection);
+              if (next) {
+                setInspection(next);
+                setWhich(0);
+              }
+            }}
+          >
+            预检边界
+          </button>
+        )}
         <button
           disabled={!dims}
           onClick={async () => {
@@ -269,8 +352,75 @@ export function useWorldExtraction(
           </>
         )}
       </div>
+      {inspection && (
+        <>
+          <div className="wb-row wb-probe">
+            <strong>只读预检 · {inspection.total} 项</strong>
+            <span>受阻 {inspection.blocked.length} 格</span>
+            {selected && (
+              <>
+                <select
+                  aria-label="预检候选"
+                  value={which}
+                  onChange={(e) => setWhich(Number(e.target.value))}
+                >
+                  {inspection.items.map((c, i) => (
+                    <option key={i} value={i}>
+                      {c.name} · {c.count} 格
+                      {c.incomplete ? ' · 不完整' : c.notes.length ? ' · 待核' : ''}
+                    </option>
+                  ))}
+                </select>
+                {selected.adjustment && (
+                  <button
+                    onClick={() => {
+                      update(selected.adjustment!);
+                      setBefore(selection);
+                      setCutting(false);
+                      setNotice('已调整建议框。请重新核对实际范围，未提取或入库。');
+                    }}
+                  >
+                    {selected.label}
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+          {(inspection.note || selected) && (
+            <p role="status">
+              {[inspection.note, selected?.reason, selected?.notes[0]]
+                .filter(Boolean)
+                .join(' · ') || '请核对选区后进入工作台。'}
+            </p>
+          )}
+          {inspection.blocked.length > 0 && (
+            <details className="wb-blockers">
+              <summary>
+                红色标记 · {inspection.blocked[0]!.reason}（{inspection.blocked[0]!.at.join(', ')}）
+              </summary>
+              {inspection.blocked.slice(0, 32).map(({ at, reason }) => (
+                <div key={at.join(',')}>
+                  {at.join(', ')} · {reason}
+                </div>
+              ))}
+              {inspection.blocked.length > 32 && (
+                <span>仅列前 32 格。请缩小范围查看其余位置。</span>
+              )}
+            </details>
+          )}
+        </>
+      )}
       {notice && <p role="status">{notice}</p>}
     </fieldset>
   );
-  return { toggle, panel, selection, cutting, draw };
+  return {
+    toggle,
+    panel,
+    selection,
+    cutting,
+    draw,
+    inspection,
+    highlighted: selected,
+    pickRoof: tools?.map && roof ? (point) => void locate(point) : undefined,
+  };
 }

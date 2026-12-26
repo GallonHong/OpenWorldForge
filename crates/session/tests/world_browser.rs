@@ -236,6 +236,139 @@ fn repeated_bedrock_entities_can_be_located_but_not_extracted() {
             .is_ok()
     );
     assert!(request(5, 0, json!([])).err().unwrap().contains("损坏"));
+    let blocked = browser
+        .window(&frame(
+            json!({
+                "generation":6,"token":1,"center":[0,0],"mesh":false,"records":[],
+                "extract":{"generation":2,"observe":true,"bounds":[[0,65,0],[0,65,0]],"subtract":[]}
+            }),
+            &[],
+        ))
+        .unwrap();
+    assert!(blocked.extraction.is_none());
+    assert_eq!(
+        blocked.observation.unwrap().err().unwrap(),
+        BedrockIndex::DUPLICATE_ENTITY
+    );
+}
+
+#[test]
+fn observe_bedrock_selection_separates_unobserved_slots_from_air_holes_and_strict_output() {
+    use owf_formats::structure::write_le_root;
+    let root = |entries| {
+        write_le_root(&NbtRoot {
+            name: String::new(),
+            entries,
+        })
+        .unwrap()
+    };
+    let layer = |id: &str| {
+        let mut raw = vec![0];
+        raw.extend(root(vec![
+            ("name".into(), N::String(format!("minecraft:{id}"))),
+            ("states".into(), N::Compound(vec![])),
+            ("version".into(), N::Int(18087969)),
+        ]));
+        raw
+    };
+    let key = |x: i32, tag: &[u8]| {
+        let mut k = x.to_le_bytes().to_vec();
+        k.extend(0i32.to_le_bytes());
+        k.extend(tag);
+        k
+    };
+    let mut rows = vec![];
+    for x in -2..=1 {
+        let mut value = vec![9, 1, 4];
+        value.extend(layer(if x == 1 { "air" } else { "stone" }));
+        if x == -2 {
+            value[1] = 2;
+            value.extend(layer("water"));
+        }
+        rows.push((key(x, &[47, 4]), Some(value)));
+    }
+    let sign = root(vec![
+        ("id".into(), N::String("Sign".into())),
+        ("x".into(), N::Int(2)),
+        ("y".into(), N::Int(65)),
+        ("z".into(), N::Int(0)),
+    ]);
+    rows.push((key(0, &[49]), Some(sign)));
+    let files = db::files(&rows);
+    let members = files
+        .iter()
+        .map(|(name, v)| (name, v.len()))
+        .collect::<Vec<_>>();
+    let bytes = files.values().flatten().copied().collect::<Vec<_>>();
+    let browser = Browser::default();
+    browser
+        .open(&frame(
+            json!({"generation":1,"bedrock":true,"files":members}),
+            &bytes,
+        ))
+        .unwrap();
+    browser
+        .window(&window(1, 2, false, json!([]), &[]))
+        .unwrap();
+    let ask = |generation, observe, x0, x1, district: Value, subtract: Value| {
+        let snapshot=browser.window(&frame(json!({
+            "generation":generation,"token":1,"center":[0,0],"mesh":false,"records":[],
+            "district":district,
+            "extract":{"generation":2,"observe":observe,"bounds":[[x0,65,0],[x1,65,0]],"subtract":subtract}
+        }),&[])).unwrap();
+        serde_json::to_value(snapshot).unwrap()
+    };
+    let hole = json!([[[4, 65, 0], [4, 65, 0]]]);
+    let strict = ask(3, false, 0, 5, Value::Null, hole.clone());
+    assert!(strict.get("observation").is_none());
+    assert!(
+        strict["extraction"]["Err"]
+            .as_str()
+            .unwrap()
+            .contains("2, 65, 0")
+    );
+    let report = ask(4, true, 0, 5, Value::Null, hole.clone());
+    assert!(report.get("extraction").is_none());
+    let view = &report["observation"]["Ok"];
+    assert_eq!(view["min"], json!([0, 65, 0]));
+    assert_eq!(view["cells"], json!([[0, 1], [1, 1], [3, 1], [5, 1]]));
+    assert_eq!(view["holes"], json!([4]));
+    assert_eq!(view["blocked"], json!([[2, "缺少可无损迁移的方块实体"]]));
+    let district = ask(5, true, -32, 31, json!([]), hole);
+    assert!(district.get("extraction").is_none());
+    let wide = &district["observation"]["Ok"];
+    assert_eq!(wide["size"], json!([64, 1, 1]));
+    let blocked = wide["blocked"].as_array().unwrap();
+    assert_eq!(blocked.len(), 17);
+    for (i, row) in blocked[..16].iter().enumerate() {
+        assert_eq!(row[0], i);
+        assert!(row[1].as_str().unwrap().contains("附加层"));
+    }
+    assert_eq!(blocked[16][0], 34);
+    assert_eq!(wide["holes"], json!([36]));
+    let cells = wide["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), 46);
+    assert_eq!(cells.iter().filter(|c| c[1] == 0).count(), 16);
+    assert!(cells.iter().all(|c| !blocked.iter().any(|b| b[0] == c[0])));
+    // A diagnostic never replaces the original, byte-verified published view.
+    let clean = ask(6, false, 0, 1, Value::Null, json!([]));
+    assert_eq!(clean["extraction"]["Ok"]["cells"], json!([[0, 1], [1, 1]]));
+    let rejected = ask(7, false, 0, 5, Value::Null, json!([]));
+    assert!(rejected["extraction"]["Err"].is_string());
+    let unknown = ask(
+        8,
+        true,
+        -32,
+        0,
+        Value::Null,
+        json!([[[-32, 65, 0], [-17, 65, 0]]]),
+    );
+    assert!(
+        unknown["observation"]["Err"]
+            .as_str()
+            .unwrap()
+            .contains("未载入")
+    );
 }
 
 #[test]

@@ -33,6 +33,10 @@
 
 ### P0 大地图导航与局部复核
 
+- 读取窗口时，`extract.observe=true` 要求只读诊断。返回 `observation`，不能同时返回 `extraction`。跨窗沿用原记录和来源复核。观察不更新已发布窗口，不创建素材或断点。程序只向用户建议范围，写入前仍要用严格提取重新核对。
+- `observation.Ok` 在原始选区的局部线性坐标下增加 `blocked: [index, reason][]`。已知格、扣除格与受阻格互斥且覆盖全部体积。受阻格不进入实体负载和识别输入，不能当作空气、负例或普通扣除格。缺页、同格冲突、非法 NBT 和超预算仍阻止观察。
+- `inspect_observation` 使用独立的单任务识别通道，读取当前已知格，不接收编辑历史，也不触发普通编辑会话或 MCP 授权。较新的预检或 `cancel_observation` 可以终止旧代次。预检返回的包围范围只作建议，不能用它直接生成资产。协议样例见 [窗口回归](../crates/session/tests/world_browser.rs)与[客户端防误用测试](../packages/client/src/world-browser/roof-scope.test.ts)。
+
 - 前台 `world_window` 保留已发布窗口的校验与提取语义。可选的整数 `meshY` 只用于三维剖切，显示闭区间 [Y−23, Y]。`keepOnEmpty` 用于连续漫游，空落点不能取代原有可提取窗口。远景像素不进入拾取或写入。
 - 后台 `world_surface_index` 枚举当前基岩主世界的区块。Java 通过区域表枚举。`world_surface` 与 `world_surface_cancel` 独立处理一个只读地表窗口，禁止携带网格、提取或街区写入请求。旧来源令牌与取消结果不得发布。索引过大时 `world_db_stage` 以成员为单位暂存数据库，按同一代次结束或放弃，调用方不能指定本机落盘路径。
 - [地表调度器](../packages/client/src/world-browser/survey.ts)按地图内容、区域、维度和版本校验 IndexedDB 缓存。只缓存颜色、高度、热区证据与仅浏览标记。失败项不记为已读。前台窗口是选取和提取的唯一来源。基岩同坐标实体冲突时，可浏览项为 `loaded` 且含 `diagnostic`，严格提取和恢复仍需重新核验。

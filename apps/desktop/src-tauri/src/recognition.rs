@@ -1,8 +1,59 @@
 use owf_session::recognition::{Action, Input, Review, View};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+fn ticket(generation: u64) -> Result<u64, String> {
+    if !(1..=9_007_199_254_740_991).contains(&generation) {
+        return Err("预检序号无效".into());
+    }
+    Ok(generation * 2)
+}
+
+#[tauri::command]
+pub fn cancel_observation(studio: tauri::State<'_, Studio>, generation: u64) -> Result<(), String> {
+    // Odd tickets are cancellations. An abort arriving before dispatch
+    // invalidates that same request without cancelling a newer one.
+    studio
+        .observation
+        .fetch_max(ticket(generation)? + 1, Ordering::AcqRel);
+    Ok(())
+}
+
+/// A detached, read-only probe. This must not replace a studio session or
+/// acquire a batch, a checkpoint or an MCP grant.
+#[tauri::command]
+pub async fn inspect_observation(
+    studio: tauri::State<'_, Studio>,
+    input: Input,
+    generation: u64,
+) -> Result<View, String> {
+    if !input.history.is_empty() {
+        return Err("只读预检不接受编辑动作".into());
+    }
+    let stamp = ticket(generation)?;
+    let state = studio.inner().clone();
+    if state.observation.fetch_max(stamp, Ordering::AcqRel) >= stamp {
+        return Err("预检已过期".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _worker = state
+            .observation_gate
+            .lock()
+            .map_err(|_| "预检服务不可用")?;
+        let stale = || state.observation.load(Ordering::Acquire) != stamp;
+        if stale() {
+            return Err("预检已取消".into());
+        }
+        Review::open(input, stale).map(|r| r.view())
+    })
+    .await
+    .map_err(|_| "预检任务中断".to_owned())?
+}
 
 #[derive(Default, Clone)]
 pub struct Studio {
+    observation: Arc<AtomicU64>,
+    observation_gate: Arc<Mutex<()>>,
     active: Arc<Mutex<Option<String>>>,
     session: Arc<Mutex<Option<(String, Review)>>>,
 }

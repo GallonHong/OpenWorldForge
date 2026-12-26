@@ -1,0 +1,359 @@
+"""Offline, read-only QA adapter for the ignored p0_local_recognition test.
+
+Raw IPC frames stay in memory. Keep the local manifest and per-window report
+outside the repository. No paths or coordinates are needed in the QA document.
+"""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+from math import prod
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import zipfile
+import zlib
+
+
+def prefix(payload):
+    return struct.pack("<I", len(payload)) + payload
+
+
+def frame(meta, parts):
+    return prefix(json.dumps(meta, separators=(",", ":")).encode()) + b"".join(parts)
+
+
+def open_world(path):
+    files = []
+    if path.is_file():
+        with zipfile.ZipFile(path) as archive:
+            for item in archive.infolist():
+                match = re.fullmatch(r"(?:[^/]+/)?db/([^/]+)", item.filename)
+                if match and match[1] not in ("LOCK", "LOG", "LOG.old"):
+                    if item.file_size > 32 << 20 or sum(len(v) for _,v in files) + item.file_size > 64 << 20:
+                        raise ValueError("Use a small isolated Bedrock archive")
+                    files.append((match[1], archive.read(item)))
+        if not files:
+            raise ValueError("No Bedrock database members")
+    elif not (path / "region").is_dir():
+        raise ValueError("Expected a Java world with a region directory")
+    return frame(dict(generation=1, bedrock=bool(files),
+                      files=[[name,len(data)] for name,data in files]), (v for _,v in files))
+
+
+def record(source, x, z):
+    path = source / "region" / f"r.{x // 32}.{z // 32}.mca"
+    if not path.is_file():
+        return None
+    with path.open("rb") as f:
+        f.seek((x % 32 + z % 32 * 32) * 4)
+        word = int.from_bytes(f.read(4), "big")
+        if not word:
+            return None
+        offset, count = divmod(word, 256)
+        if offset < 2 or not count or (offset + count) * 4096 > path.stat().st_size:
+            raise ValueError("Bad region slot")
+        f.seek(offset * 4096)
+        header = f.read(4)
+        size = int.from_bytes(header, "big")
+        if not 1 <= size <= count * 4096 - 4:
+            raise ValueError("Bad record length")
+        return header + f.read(size)
+
+
+def window(source, center):
+    records, parts = [], []
+    if source.is_dir():
+        for z in range(center[1]-1, center[1]+2):
+            for x in range(center[0]-1, center[0]+2):
+                data = record(source,x,z)
+                if data:
+                    records.append([[x,z],len(data)])
+                    parts.append(data)
+    return frame(dict(generation=2, token=1, center=center, mesh=False, records=records), parts)
+
+
+def invoke(exe, opened, view, bounds=(), **options):
+    env = {k:v for k,v in os.environ.items() if not k.startswith("OWF_LOCAL_")}
+    env["OWF_LOCAL_REVIEW"] = json.dumps(bounds)
+    env.update({"OWF_LOCAL_" + k.upper(): str(v) for k,v in options.items()})
+    result = subprocess.run([str(exe), "--ignored", "--nocapture", "--exact", "review_loaded_window"],
+                            input=prefix(opened)+prefix(view), env=env, capture_output=True, timeout=240)
+    if result.returncode:
+        raise RuntimeError("Native QA failed; verify the local inputs and test executable")
+    for line in result.stdout.decode("utf8").splitlines():
+        kind, _, data = line.partition(" ")
+        if kind in ("columns","index","surface","review","observation","audit","relation"):
+            yield kind, json.loads(data)
+
+
+def centers(source,budget):
+    # Java prefilter is a material hint, never a block decoder or verdict.
+    pool=[]
+    paths=sorted((source/"region").glob("r.*.*.mca"),key=lambda p:(-p.stat().st_size,p.name))
+    for path in paths[:40]:
+        rx,rz=map(int,path.name.split('.')[1:3])
+        with path.open("rb") as f:
+            slots=f.read(4096)
+            for i in range(1024):
+                offset=int.from_bytes(slots[i*4:i*4+3],"big")*4096
+                if offset < 8192:
+                    continue
+                f.seek(offset)
+                size=int.from_bytes(f.read(4),"big")
+                if not 2 <= size <= slots[i*4+3]*4096-4 or f.read(1)!=b'\x02':
+                    continue
+                try:
+                    raw=zlib.decompressobj().decompress(f.read(size-1),2<<20)
+                except zlib.error:
+                    continue
+                if all(hint in raw for hint in (b'glass',b'_door',b'stairs')):
+                    pool.append([rx*32+i%32,rz*32+i//32])
+    return [pool[i*len(pool)//budget] for i in range(budget)] if len(pool)>budget else pool
+
+
+def propose(sample):
+    center=sample["center"]
+    cols={(cx*16+i%16,cz*16+i//16):(h,ids[i]) for cx,cz,top,ids in sample["tiles"]
+          for i,h in enumerate(top) if h!=-2147483648}
+    if len(cols)<1200:
+        return
+    base=sorted(h for h,_ in cols.values())[len(cols)//5]
+    cells={p for p,(h,t) in cols.items() if h>=base+4}
+    while cells:
+        group=[cells.pop()]
+        for x,z in group:
+            for n in ((x-1,z),(x+1,z),(x,z-1),(x,z+1)):
+                if n in cells:
+                    cells.remove(n)
+                    group.append(n)
+        if len(group)<32:
+            continue
+        l,r=min(x for x,z in group),max(x for x,z in group)
+        t,b=min(z for x,z in group),max(z for x,z in group)
+        if min(r-l,b-t)<4: continue
+        high=max(cols[p][0] for p in group)
+        roof=[p for p in group if cols[p][1]>=2]
+        if len(roof)<12: continue
+        steps=sum(cols[p][1]==3 for p in roof)
+        x,z=min(roof,key=lambda p:(-cols[p][0],abs(2*p[0]-l-r)+abs(2*p[1]-t-b),p))
+        pad=min(l-16*(center[0]-1),t-16*(center[1]-1),16*(center[0]+2)-1-r,16*(center[1]+2)-1-b)
+        margin=0
+        for m in range(1,min(3,pad)+1):
+            ring=[cols.get((x,z)) for x in range(l-m,r+m+1) for z in range(t-m,b+m+1)
+                  if not (l<=x<=r and t<=z<=b)]
+            if not all(c and c[0]<base+4 for c in ring):
+                break
+            margin=m
+        yield dict(center=center,seed=[x,cols[x,z][0],z],foot=[l,t,r,b],base=base,high=high,
+                   pad=pad,margin=margin,area=len(group),roof=len(roof),steps=steps)
+
+
+def discover(exe,source,budget):
+    opened=open_world(source)
+    opts=dict(columns=1)
+    if source.is_dir():
+        candidates=centers(source,budget)
+    else:
+        candidates=[[0,0]]
+        opts["survey"]=budget
+    def read(c):
+        found = []
+        for kind, data in invoke(exe,opened,window(source,c),**opts):
+            if kind=="columns":
+                found.extend(propose(data))
+        return found
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for rows in pool.map(read,candidates):
+            yield from rows
+
+
+def expand(exe,source,rows):
+    seeds={tuple(r["center"]) for r in rows}
+    nearby=sorted({(x+dx,z+dz) for x,z in seeds for dx in range(-3,4) for dz in range(-3,4)} - seeds,
+                  key=lambda c:(min((x-c[0])**2+(z-c[1])**2 for x,z in seeds),c))[:192]
+    if nearby:
+        for kind,data in invoke(exe,open_world(source),window(source,[0,0]),columns=1,survey=len(nearby),centers=json.dumps(nearby)):
+            if kind=="columns":
+                yield from propose(data)
+
+
+def choose(rows, holdout=()):
+    """Prefer distinct low contours. Keep boundary stress controls separate."""
+    used = []
+    shapes = {}
+    for group, limit in (("low", 6), ("cut", 2)):
+        ranked = sorted(rows, key=lambda r: (-r["margin"], -r["pad"], -r["steps"],
+                                             -r["area"], r["seed"], r["center"]))
+        picked = 0
+        for item in ranked:
+            if picked == limit:
+                break
+            base, high = item["base"], item["high"]
+            x, _, z = item["seed"]
+            left, top, right, bottom = item["foot"]
+            shape = (right-left, bottom-top, high-base, item["area"])
+            if group == "low":
+                m = item["margin"]
+                if not m or high-base > 25 or shapes.get(shape, 0) >= 2:
+                    continue
+                bounds = [[left-m,base-2,top-m],[right+m,high+3,bottom+m]]
+            else:
+                if item["pad"] or not 8 <= high-base <= 35 or item["area"] < 200:
+                    continue
+                cx, cz = item["center"]
+                l = max(cx*16-16, min(x-16, cx*16))
+                t = max(cz*16-16, min(z-16, cz*16))
+                bounds = [[l,base-2,t],[l+31,high+3,t+31]]
+            lo, hi = bounds
+            if any(lo[0]<=x<=hi[0] and lo[2]<=z<=hi[2] for x,_,z in holdout):
+                continue
+            if prod(b-a+1 for a,b in zip(lo,hi))>65536:
+                continue
+            if any(all(a[k]<=hi[k] and lo[k]<=b[k] for k in (0,2)) for a,b in used):
+                continue
+            used.append(bounds)
+            shapes[shape]=shapes.get(shape,0)+1
+            picked += 1
+            yield dict(group=group,center=item["center"],bounds=bounds,seed=item["seed"],
+                       margin=item["margin"] if group=="low" else 0)
+
+
+def identity(opened, view, bounds):
+    h = hashlib.sha256(opened)
+    h.update(view)
+    h.update(json.dumps(bounds).encode())
+    return h.hexdigest()
+
+
+def freeze(source, rows, manifest, holdout=()):
+    repo = Path(__file__).resolve().parents[2]
+    if manifest.resolve().is_relative_to(repo) or manifest.resolve().is_relative_to(source.resolve()):
+        raise ValueError("Use a new manifest outside both repository and world")
+    data = list(choose(rows, holdout))
+    if not data:
+        raise ValueError("No sample matched. Check discovery executable and source coverage.")
+    opened = open_world(source)
+    for item in data:
+        item["digest"] = identity(opened, window(source,item["center"]), item["bounds"])
+    with manifest.open("x",encoding="utf8") as f:
+        json.dump(data, f, indent=2)
+    print("Frozen windows:",len(data))
+
+
+def inspect(data,bounds):
+    if data.get("rejected"):
+        return {"observationRejected":1}
+    proc=subprocess.run(["node",str(Path(__file__).with_name("p0-observation.mjs"))],
+                        input=json.dumps(dict(data,bounds=bounds)).encode(),capture_output=True,timeout=30)
+    if proc.returncode:
+        raise RuntimeError("Desktop preflight failed, check Node version and workspace dependencies")
+    return dict(json.loads(proc.stdout),observed=1,scanFailed=int(data["scanFailed"]))
+
+
+def measure(source,exe,manifest,observe):
+    opened=open_world(source)
+    data=json.loads(manifest.read_text(encoding="utf8"))
+    prior = []
+    for n,item in enumerate(data,1):
+        view=window(source,item["center"])
+        bounds=item["bounds"]
+        if identity(opened,view,bounds)!=item["digest"]:
+            raise ValueError(f"Source or scope changed in window {n}")
+        events = list(invoke(exe, opened, view, [bounds], audit=1, relation=1,
+                             **({"observe":1} if observe else {})))
+        results = dict(events)
+        review=results["review"]
+        if review["bounds"]!=bounds:
+            raise ValueError("Native scope mismatch")
+        row=dict(group=item["group"],number=n)
+        if review.get("stage") == "recognition":
+            row.update(strictAccepted=1, recognitionRejected=1)
+        elif "rejected" in review:
+            row.update(strictRejected=1)
+            if observe:
+                row.update(inspect(results["observation"],bounds))
+        else:
+            row.update(strictAccepted=1,counts=review["counts"],incomplete=review["incomplete"],
+                       ready=review["ready"],pending=review["pending"])
+            roots = [event for kind,event in events if kind == "audit"]
+            shapes = [event for kind,event in events if kind == "relation"]
+            if len(roots) != len(shapes):
+                raise ValueError("Missing shape comparison")
+            for root, shape in zip(roots, shapes):
+                absolute = frozenset(map(tuple,shape["members"]))
+                relative = frozenset(tuple(axis-base for axis,base in zip(p,shape["origin"]))
+                                     for p in absolute)
+                root["samePositionsAs"] = [i for i,a,_ in prior if i != n and a == absolute]
+                root["sameGeometryAs"] = [i for i,_,r in prior if i != n and r == relative]
+                prior.append((n,absolute,relative))
+            if roots:
+                row["readyRoots"]=roots
+        print(json.dumps(row,ensure_ascii=True),flush=True)
+
+
+def compare(source, exe, local):
+    """Replay a desktop seed, its suggested box and optional wider controls."""
+    opened = open_world(source)
+    trial = json.loads(local.read_text(encoding="utf8"))
+    x, top, z = trial["seed"]
+    center = [x // 16, z // 16]
+    floor = max(top - 4, top // 16 * 16)
+    small = [[x - 2, floor, z - 2], [x + 2, top, z + 2]]
+    boxes = [small, trial["suggested"], *trial.get("controls", [])]
+    if len(boxes) > 16:
+        raise ValueError("At most 14 additional boxes")
+    for lo, hi in boxes:
+        if not all(lo[k] <= trial["seed"][k] <= hi[k] for k in range(3)):
+            raise ValueError("Seed must belong to every box")
+        if any(abs(p[a] // 16 - c) > 1 for p in (lo, hi) for a, c in zip((0, 2), center)):
+            raise ValueError("All boxes must fit the same published 3x3 window")
+    number = 0
+    audits = []
+    for kind, data in invoke(exe, opened, window(source, center), boxes, audit=1, columns=1):
+        if kind == "columns":
+            source_top = next(h[x % 16 + 16 * (z % 16)] for u, v, h, _ in data["tiles"]
+                              if [u, v] == center)
+            if source_top != top:
+                raise ValueError("Seed height disagrees with the current terrain")
+        elif kind == "audit":
+            audits.append(data)
+        elif kind == "review":
+            if data["bounds"] != boxes[number]:
+                raise ValueError("Unexpected review order")
+            row = {k: data[k] for k in ("counts", "pending", "ready", "incomplete", "doors", "glass")
+                   if k in data}
+            row.update(number=number+1, rejected="rejected" in data, roots=audits)
+            print(json.dumps(row))
+            number += 1
+            audits = []
+    if number != len(boxes):
+        raise ValueError("Missing native review")
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action",choices=["freeze","measure","compare"])
+    parser.add_argument("source",type=Path)
+    parser.add_argument("exe",type=Path)
+    parser.add_argument("manifest",type=Path)
+    parser.add_argument("--observe",action="store_true")
+    parser.add_argument("--holdout",type=Path,help="Optional JSON array of XYZ seeds to exclude from discovery")
+    args=parser.parse_args()
+    if args.action=="freeze":
+        rows=list(discover(args.exe,args.source,1536 if args.source.is_dir() else 256))
+        if args.source.is_file():
+            rows+=list(expand(args.exe,args.source,rows))
+        holdout=json.loads(args.holdout.read_text(encoding="utf8")) if args.holdout else []
+        freeze(args.source,rows,args.manifest,holdout)
+    elif args.action=="compare":
+        compare(args.source,args.exe,args.manifest)
+    else:
+        measure(args.source,args.exe,args.manifest,args.observe)
+
+
+if __name__=="__main__":
+    main()

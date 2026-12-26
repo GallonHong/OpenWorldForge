@@ -87,7 +87,20 @@ export function parseBookmark(text: string): WindowBookmark {
 }
 
 export type Extracted = Omit<WorldExtraction, 'source' | 'fingerprint'>;
+export type ObservedWindow = Extracted & { blocked: [number, string][] };
 export function validateExtraction(data: Extracted, selection: ExtractionSelection) {
+  if ('blocked' in data) throw new Error('只读观察不能作为提取结果');
+  validateSlots(data, selection, []);
+}
+export function validateObservation(data: ObservedWindow, selection: ExtractionSelection) {
+  if (!Array.isArray(data.blocked)) throw new Error('只读观察缺少阻挡记录');
+  validateSlots(data, selection, data.blocked);
+}
+function validateSlots(
+  data: Extracted,
+  selection: ExtractionSelection,
+  blocked: [number, string][],
+) {
   const expected = selectionSize(selection);
   const total = expected[0] * expected[1] * expected[2];
   const invalid = () => new Error('原生选区返回的数据不完整，请重新加载');
@@ -101,11 +114,24 @@ export function validateExtraction(data: Extracted, selection: ExtractionSelecti
     data.palette.some((p) => !p || typeof p.id !== 'string') ||
     !Array.isArray(data.cells) ||
     !Array.isArray(data.holes) ||
-    !data.cells.length ||
-    data.cells.length + data.holes.length !== total
+    (!data.cells.length && !blocked.length) ||
+    data.cells.length + data.holes.length + blocked.length !== total
   )
     throw invalid();
   const seen = new Uint8Array(total);
+  for (const row of blocked) {
+    if (
+      !Array.isArray(row) ||
+      row.length !== 2 ||
+      !Number.isInteger(row[0]) ||
+      seen[row[0]] !== 0 ||
+      typeof row[1] !== 'string' ||
+      !row[1] ||
+      row[1].length > 512
+    )
+      throw invalid();
+    seen[row[0]] = 5;
+  }
   for (const row of data.cells) {
     if (!bounded(row, 2)) throw invalid();
     const [i, slot] = row;

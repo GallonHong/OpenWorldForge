@@ -522,3 +522,23 @@
   height: 5px;
   accent-color: var(--ui-focus);
 }
+
+.wb-probe {
+  padding-top: 6px;
+  color: var(--ui-muted);
+}
+.wb-probe strong {
+  color: var(--ui-text);
+}
+.wb-probe select {
+  max-width: min(250px, 100%);
+}
+.wb-blockers {
+  padding: 5px 2px;
+  color: var(--ui-muted);
+  font-variant-numeric: tabular-nums;
+}
+.wb-blockers summary {
+  cursor: pointer;
+  color: var(--ui-error);
+}

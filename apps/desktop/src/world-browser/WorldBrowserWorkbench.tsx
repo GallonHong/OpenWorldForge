@@ -186,9 +186,23 @@ function TerrainMap({
         rubber,
         survey?.atlas,
         heat,
+        extraction?.inspection?.blocked,
+        extraction?.highlighted?.box,
       );
     repaint.current();
-  }, [view, scale, regions, tiles, spawn, marks, rubber, survey, heat]);
+  }, [
+    view,
+    scale,
+    regions,
+    tiles,
+    spawn,
+    marks,
+    rubber,
+    survey,
+    heat,
+    extraction?.inspection,
+    extraction?.highlighted,
+  ]);
   useEffect(() => {
     const resize = new ResizeObserver(() => repaint.current());
     resize.observe(canvas.current!);
@@ -323,13 +337,24 @@ function TerrainMap({
             if (!d) setHover(point(e.clientX, e.clientY));
             else if (d.id === e.pointerId) {
               setHover(null);
+              if (extraction?.pickRoof) return;
               if (marks) setRubber([point(d.x, d.z), point(e.clientX, e.clientY)]);
               else setPan(offset(e.clientX, e.clientY));
             }
           }}
           onPointerUp={(e) => {
             if (drag.current?.id !== e.pointerId) return;
+            if (extraction?.pickRoof) {
+              if (Math.hypot(e.clientX - drag.current.x, e.clientY - drag.current.z) < 5)
+                extraction.pickRoof(point(e.clientX, e.clientY));
+              reset();
+              return;
+            }
             if (marks && extraction) {
+              if (busy || Math.hypot(e.clientX - drag.current.x, e.clientY - drag.current.z) < 3) {
+                reset();
+                return;
+              }
               const [x, z] = point(drag.current.x, drag.current.z);
               const [u, v] = point(e.clientX, e.clientY);
               extraction.draw([
@@ -391,9 +416,11 @@ function TerrainMap({
         </div>
         <span className="wb-help">
           {marks
-            ? extraction?.cutting
-              ? '拖动扣除范围'
-              : '拖动框选范围'
+            ? extraction?.pickRoof
+              ? '单击目标屋顶'
+              : extraction?.cutting
+                ? '拖动扣除范围'
+                : '拖动框选范围'
             : '拖动平移 · 滚轮缩放 · 双击进入三维'}
         </span>
         {info.diagnostic && (
