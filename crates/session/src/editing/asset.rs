@@ -589,6 +589,7 @@ impl Editor {
             road: road::report(&self.history, None),
             district: district::report(&self.history, None),
             clipboard: self.clipboard.as_ref().map(|c| c.size),
+            clipboard_cells: self.clipboard.as_ref().map(Snapshot::len),
             destination: None,
             warning: None,
             placement: None,

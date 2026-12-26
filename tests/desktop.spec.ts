@@ -1691,3 +1691,106 @@ test('P1-20 Riverbend reconciles manual and node changes, preserves inventories 
       if ((await readFile(it.file)).equals(it.bytes)) await unlink(it.file);
   });
 });
+
+test('P1-21 stone gate additive selection, subtraction, drag cancel and sparse history', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(100000);
+  await withDesktop(info.outputPath('gate'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await b('场景').click();
+    await page.getByRole('menuitem', { name: '体素示例 · 石门遗址' }).click();
+    await expect(b('框选')).toBeVisible();
+    await f('切换视角').selectOption('front');
+    await b('框选').click();
+    await f('仅非空气').check();
+    const canvas = page.locator('canvas');
+    const rect = (await canvas.boundingBox())!;
+    const cell =
+      rect.height /
+      (2 * Math.max(13.4, (16.6 * rect.height) / rect.width) * (Math.hypot(13, 10, 9) / 23));
+    const point = (x: number, y = 70) =>
+      page.mouse.move(
+        rect.x + rect.width / 2 + x * cell,
+        rect.y + rect.height / 2 - (y - 66.5) * cell,
+      );
+    const count = (n: number) =>
+      expect(f('选区计数')).toHaveText('已选 ' + n + ' 格 · 非空气 ' + n + ' 格');
+    async function click(x: number, y = 70) {
+      await point(x, y);
+      await page.mouse.down();
+      await page.mouse.up();
+    }
+    await point(-4);
+    await page.mouse.down();
+    await point(2, 71);
+    await page.mouse.up();
+    await count(12);
+    await page.keyboard.down('Control');
+    await point(3);
+    await page.mouse.down();
+    await point(4);
+    await expect(f('选区计数')).toContainText('将添加 2 格');
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await page.keyboard.up('Control');
+    await count(12);
+    await point(4);
+    await page.mouse.down();
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('blur'));
+    });
+    await page.mouse.up();
+    await count(12);
+    await page.keyboard.down('Control');
+    await click(3);
+    await page.keyboard.up('Control');
+    await count(13);
+    await b('添加').click();
+    await click(4);
+    await count(14);
+    await click(4);
+    await count(14);
+    await expect(f('活动框').locator('option')).toHaveCount(4);
+    await page.keyboard.down('Alt');
+    await click(0);
+    await page.keyboard.up('Alt');
+    await count(13);
+    await expect(b('添加')).toHaveAttribute('aria-pressed', 'true');
+    await expect(f('终点X')).toHaveValue('0');
+    await page.keyboard.down('Shift');
+    await click(1);
+    await page.keyboard.up('Shift');
+    await count(12);
+    await expect(f('活动框').locator('option')).toHaveCount(5);
+    await f('终点X').fill('0');
+    await f('终点X').blur();
+    await count(13);
+    await expect(f('编辑方式').locator('option[value="array"]')).toBeDisabled();
+    await f('切换视角').selectOption('iso');
+    await count(13);
+    await f('编辑材质').selectOption({ label: '玻璃' });
+    await page.screenshot({ path: info.outputPath('holes.png') });
+    await b('预览').click();
+    await expect(page.getByText('预览 · 13 格')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await count(13);
+    await b('预览').click();
+    await b('应用修改').click();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    await count(13);
+    await b('撤销').click();
+    await expect(page.getByText('未保存 · r2')).toBeVisible();
+    await count(13);
+    await b('清空选区').click();
+    await expect(f('选区计数')).toHaveCount(0);
+    page.once('dialog', async (dialog) => {
+      await dialog.accept();
+    });
+    await b('返回小屋').click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+});

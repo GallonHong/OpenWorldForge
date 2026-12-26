@@ -56,6 +56,7 @@ import {
   type LinkedSource,
   type XYZ,
   editWorld,
+  maskAction,
   saveCopy,
   exportStructure,
   exportSchematic,
@@ -90,6 +91,7 @@ import { BlockPanel, WorldPanel, type LoadedWorld } from './WorldPanels';
 import { Workspace, useWorkspace } from './Workspace';
 import { EditPanel, ConfirmEdit, targetBox, adjacentBlock, type EditCommands } from './EditPanel';
 import { AssetPanel } from './AssetPanel';
+import { SelectionBar, useSelectionTools, type SelectedMask } from './SelectionTools';
 import { TerrainPanel } from './TerrainPanel';
 import { LIBRARY_DRAG_MIME, LibraryDrawer } from './LibraryDrawer';
 import { Resources, useResources } from './Resources';
@@ -105,7 +107,8 @@ const views = { iso: '轴测', perspective: '透视', front: '正视', side: '�
 const speedLabels = Object.fromEntries(speeds.map((v, i) => [String(i), v + ' 格/秒']));
 const slots = [1, 2, 3];
 const shortcuts = [
-  ['框选方块 / 追加角点', 'B 拖动 / Shift 单击'],
+  ['框选方块 / 调整当前框', 'B 拖动 / Shift 单击'],
+  ['框选添加 / 减去', 'Ctrl 或 Cmd / Alt 或 Option + 单击或拖动'],
   ['复制选区 / 预览粘贴', 'Ctrl + C / V'],
   ['应用 / 取消预览', 'Enter / Esc'],
   ['撤销 / 重做', 'Ctrl + Z / Y'],
@@ -136,7 +139,12 @@ function App() {
   const [block, setBlock] = useState<BlockHit | null>(null);
   const [range, setRange] = useState<Selection | null>(null);
   const editCommands = useRef<EditCommands>(null);
-  const restoreSelection = useRef<{ box: Selection | null; hit: BlockHit | null } | null>(null);
+  const restoreSelection = useRef<{
+    box: Selection | null;
+    hit: BlockHit | null;
+    mask?: SelectedMask;
+    sparseDestination?: boolean;
+  } | null>(null);
   const [boxing, setBoxing] = useState(false);
   const [exported, setExported] = useState<number>();
   const [exporting, setExporting] = useState(false);
@@ -153,6 +161,14 @@ function App() {
   const [loadError, setLoadError] = useState('');
   const compass = useRef<CompassHandle>(null);
   const viewer = useRef<ReturnType<typeof createViewport> | null>(null);
+  const selection = useSelectionTools(
+    viewer,
+    edit?.token,
+    boxTarget,
+    setRange,
+    setBlock,
+    setLoadError,
+  );
   const [connection, setConnection] = useState<Connection>();
   const [error, setError] = useState<string>();
   const [grid, setGrid] = useState(true);
@@ -323,8 +339,7 @@ function App() {
     handleTerrainAction(op);
   };
   function setCorners(value: Selection | null) {
-    setRange(value);
-    viewer.current?.setSelection(value);
+    selection.show(value);
   }
   async function handleImportAsset(file: File) {
     if (!edit || !world || busy) return;
@@ -437,7 +452,11 @@ function App() {
     setBusy(true);
     setLoadError('');
     try {
-      await performEdit(action);
+      if (selection.checking) {
+        setNotice('选区正在计算，请稍后重试');
+        return;
+      }
+      await performEdit(selection.selected ? maskAction(action, selection.selected.spec) : action);
     } catch (reason) {
       setLoadError(String(reason));
     } finally {
@@ -450,7 +469,11 @@ function App() {
     const slice = action.action === 'slice';
     if (action.action === 'copy') {
       setWorld({ ...world, data: { ...world.data, edit: data.edit! } });
-      setNotice('已复制 ' + data.edit!.clipboard!.join(' × ') + ' 格 · 点选目标后按 Ctrl + V');
+      setNotice(
+        '已复制 ' +
+          (data.edit!.clipboard_cells ?? data.edit!.clipboard!.join(' × ')) +
+          ' 格 · 点选目标后按 Ctrl + V',
+      );
       tool('select');
       return;
     }
@@ -472,19 +495,41 @@ function App() {
         action.action === 'district') &&
       data.edit?.destination
     ) {
-      restoreSelection.current = { box: boxTarget, hit: block };
+      restoreSelection.current = {
+        box: boxTarget,
+        hit: block,
+        mask: selection.selected,
+        sparseDestination:
+          action.action === 'tool' &&
+          ((action.tool.mode === 'move' && !!selection.selected) ||
+            (action.tool.mode === 'paste' &&
+              !!edit.clipboard_cells &&
+              edit.clipboard_cells !== edit.clipboard?.reduce((n, v) => n * v, 1))),
+      };
       const [min, max] = data.edit.destination;
       setCorners({ min, max });
     }
     if (action.action === 'cancel' && restoreSelection.current) {
-      setCorners(restoreSelection.current.box);
+      selection.show(
+        restoreSelection.current.box,
+        restoreSelection.current.mask,
+        restoreSelection.current.hit ?? undefined,
+      );
       setBlock(restoreSelection.current.hit);
+    }
+    if (action.action === 'commit' && restoreSelection.current?.sparseDestination) setCorners(null);
+    if (
+      selection.selected &&
+      !data.edit?.pending &&
+      ['commit', 'undo', 'redo', 'unlock'].includes(action.action)
+    ) {
+      void selection.measure(selection.selected.spec, undefined, data.edit?.token);
     }
     if (!data.edit?.pending) restoreSelection.current = null;
     if (action.action === 'protect') setCorners({ min: action.min, max: action.max });
     if (action.action === 'preview') setCorners({ min: action.stroke.min, max: action.stroke.max });
     if (slice) {
-      setRange(null);
+      selection.reset();
       setView('iso');
       setPoses({});
     }
@@ -555,6 +600,7 @@ function App() {
     setLibrarySelection(undefined);
     restoreSelection.current = null;
     newSession((n) => n + 1);
+    selection.reset();
     viewer.current?.loadWorld(next?.data ?? null);
     setWorld(next);
     setBlock(null);
@@ -630,7 +676,8 @@ function App() {
         viewer.current = createViewport(el, {
           onPick: choose,
           onBlock: setBlock,
-          onSelection: setRange,
+          onSelection: (...args) => selection.events.current.apply(...args),
+          onSelectionDrag: (...args) => selection.events.current.drag(...args),
           onFlight: setFlying,
           onSpeed: setSpeed,
           onRotate: (dirs) => compass.current?.rotate(dirs),
@@ -660,8 +707,11 @@ function App() {
     viewer.current?.setMode(mode);
   }, [mode]);
   useEffect(() => {
-    viewer.current?.setBoxMode(boxing && !terrainMode && !pending && !busy);
-  }, [boxing, terrainMode, pending, busy]);
+    viewer.current?.setBoxMode(
+      boxing && !terrainMode && !pending && !busy,
+      boxing ? selection.mode : 'replace',
+    );
+  }, [boxing, terrainMode, pending, busy, selection.mode]);
   useEffect(() => {
     viewer.current?.setTerrainBrush(
       terrainMode && world && !activeTerrainPending && !busy
@@ -689,8 +739,13 @@ function App() {
 
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
-      if (!ready || dialog || saved || e.isComposing || e.repeat || e.altKey || e.defaultPrevented)
+      if (!ready || dialog || saved || e.isComposing || e.repeat || e.defaultPrevented) return;
+      // Esc must work while Ctrl/Cmd or Alt is still held by a captured pointer.
+      if (e.code === 'Escape' && viewer.current?.cancelSelectionDrag()) {
+        e.preventDefault();
         return;
+      }
+      if (e.altKey) return;
       const target = e.target;
       if (
         target instanceof HTMLElement &&
@@ -785,10 +840,10 @@ function App() {
           orient('iso');
           break;
         case 'Escape':
-          if (terrainError) setTerrainError('');
+          if (pending) void run({ action: 'cancel' });
+          else if (terrainError) setTerrainError('');
           else if (terrainMode && !edit && webTerrainSnap.pending > 0) handleTerrainCancel();
           else if (loadError) setLoadError('');
-          else if (pending) void run({ action: 'cancel' });
           else if (libraryOpen) setLibraryOpen(false);
           else clearSelection();
           break;
@@ -988,7 +1043,9 @@ function App() {
               label={edit.protected ? '解除保护' : '锁定选区'}
               active={!!edit.protected}
               compact
-              disabled={busy || !!pending || (!edit.protected && !boxTarget)}
+              disabled={
+                busy || !!pending || (!edit.protected && (!boxTarget || !!selection.selected))
+              }
               onClick={() => {
                 if (edit.protected) void run({ action: 'unlock' });
                 else if (boxTarget) void run({ action: 'protect', ...boxTarget });
@@ -1206,8 +1263,12 @@ function App() {
                         box={range ?? blank}
                         data={world.data}
                         run={run}
-                        change={setCorners}
-                        busy={busy}
+                        mask={selection.selected}
+                        activate={selection.activate}
+                        change={(box) =>
+                          selection.selected ? selection.apply(box, 'adjust') : setCorners(box)
+                        }
+                        busy={busy || selection.checking}
                       />
                     </>
                   )
@@ -1269,6 +1330,9 @@ function App() {
               {loadError}
               <button onClick={() => setLoadError('')}>关闭</button>
             </div>
+          )}
+          {edit && boxing && !terrainMode && !pending && (
+            <SelectionBar tools={selection} disabled={busy} />
           )}
           <Compass ref={compass} />
           {pending > 0 && (
@@ -1366,7 +1430,7 @@ function App() {
                 {flying
                   ? 'WASD 移动 · Q 降 E 升'
                   : boxing
-                    ? '拖动框选 · Shift 追加角点'
+                    ? 'Ctrl 添加 · Alt 减去 · Shift 调整'
                     : mode === 'select'
                       ? '单击选择 · 拖动旋转'
                       : mode === 'pan'

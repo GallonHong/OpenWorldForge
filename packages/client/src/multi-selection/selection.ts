@@ -277,7 +277,7 @@ function hasHoleInBoundedComponent(cells: ReadonlySet<string>, bounds: Box3): bo
   return false;
 }
 
-function checkConnectedAndHoles(
+export function checkConnectedAndHoles(
   cells: Set<string>,
   bounds: Box3 | null,
 ): { isDiscontinuous: boolean; hasHoles: boolean; isFullBox: boolean } {

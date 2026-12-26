@@ -65,11 +65,16 @@ pub(super) fn cost(b: &Brush) -> Result<usize> {
 
 #[derive(Deserialize)]
 pub struct Region {
+    #[serde(default)]
+    selection: Option<selection::Spec>,
     min: Point,
     max: Point,
 }
 impl Region {
     fn bounds(&self, low: i32, high: i32) -> Result<Box3i> {
+        if self.selection.is_some() {
+            return Err("这个工具只支持单个完整选框");
+        }
         let b = Box3i::new(self.min, self.max).map_err(|_| "选区坐标倒置")?;
         b.check_scan_budget(MAX_CELLS).map_err(explain)?;
         visible(b, low, high)?;
@@ -89,7 +94,7 @@ pub(super) struct Snapshot {
     pub size: Point,
     entities: BTreeMap<Point, entity::EntityPayload>,
 }
-fn known_allowing_managed(
+pub(super) fn known_allowing_managed(
     world: &Volume,
     managed: &BTreeMap<Point, entity::EntityPayload>,
     at: Point,
@@ -109,13 +114,12 @@ fn known_allowing_managed(
 fn source_with_entities(
     world: &Volume,
     managed: &BTreeMap<Point, entity::EntityPayload>,
-    b: Box3i,
+    sel: &Selection,
     repeats: usize,
-) -> Result<Selection> {
-    if b.volume() * repeats as u128 > MAX_CELLS as u128 {
+) -> Result<()> {
+    if sel.len().saturating_mul(repeats) > MAX_CELLS {
         return Err("副本总量超过 65,536 格");
     }
-    let sel = Selection::from_box(b, TOOL_BUDGET).map_err(explain)?;
     let mut costs = BTreeMap::new();
     let mut bytes = 0usize;
     for at in sel.iter() {
@@ -132,7 +136,7 @@ fn source_with_entities(
             return Err("方块属性或实体数据过大，请缩小选区");
         }
     }
-    Ok(sel)
+    Ok(())
 }
 fn rewrite_entity_for_tool(
     payload: &entity::EntityPayload,
@@ -185,14 +189,27 @@ fn rewrite_entity_for_tool(
     }
 }
 impl Snapshot {
+    pub(super) fn len(&self) -> usize {
+        self.clip.entries.len()
+    }
     fn capture_with_entities(
         world: &Volume,
         managed: &BTreeMap<Point, entity::EntityPayload>,
         b: Box3i,
         repeats: usize,
     ) -> Result<Self> {
-        let sel = source_with_entities(world, managed, b, repeats)?;
-        let clip = Clipboard::copy(&sel, b.min(), TOOL_BUDGET, |at| {
+        let sel = Selection::from_box(b, TOOL_BUDGET).map_err(explain)?;
+        Self::capture_selected(world, managed, b, &sel, repeats)
+    }
+    fn capture_selected(
+        world: &Volume,
+        managed: &BTreeMap<Point, entity::EntityPayload>,
+        b: Box3i,
+        sel: &Selection,
+        repeats: usize,
+    ) -> Result<Self> {
+        source_with_entities(world, managed, sel, repeats)?;
+        let clip = Clipboard::copy(sel, b.min(), TOOL_BUDGET, |at| {
             known_allowing_managed(world, managed, at).map(|id| world.states[id as usize].clone())
         })
         .map_err(explain)?;
@@ -210,7 +227,7 @@ impl Snapshot {
                             return Err("选区包含危险或未支持的方块实体，无法复制");
                         }
                         if let Some(partner_world) = entity::bedrock_is_double_chest(&fields)
-                            && !b.contains(partner_world)
+                            && !sel.contains(partner_world)
                         {
                             return Err("选区截断了双箱配对，请完整框选两半箱子");
                         }
@@ -226,7 +243,7 @@ impl Snapshot {
                         let id = known_allowing_managed(world, managed, at).unwrap_or(0);
                         let st = &world.states[id as usize];
                         if let Some(partner) = entity::java_double_chest_partner(st, at)
-                            && !b.contains(partner)
+                            && !sel.contains(partner)
                         {
                             return Err("选区截断了双箱配对，请完整框选两半箱子");
                         }
@@ -342,7 +359,11 @@ pub(super) struct Plan {
     pub entity_writes: Vec<(Point, Option<entity::EntityPayload>)>,
 }
 impl Editor {
-    pub(super) fn capture(&self, sel: Region) -> Result<Snapshot> {
+    pub(super) fn capture(&mut self, sel: Region) -> Result<Snapshot> {
+        if let Some(spec) = &sel.selection {
+            let (b, cells) = self.chosen(spec)?;
+            return Snapshot::capture_selected(&self.current, &self.live_entities, b, &cells, 1);
+        }
         Snapshot::capture_with_entities(
             &self.current,
             &self.live_entities,
@@ -350,7 +371,21 @@ impl Editor {
             1,
         )
     }
-    pub(super) fn plan(&self, tool: Tool) -> Result<Plan> {
+    pub(super) fn plan(&mut self, tool: Tool) -> Result<Plan> {
+        let selected = match &tool {
+            Tool::Move { source, .. } => source
+                .selection
+                .as_ref()
+                .map(|spec| self.chosen(spec))
+                .transpose()?,
+            _ => None,
+        };
+        let mut explain_at = |e: ToolError| {
+            if let ToolError::UnknownBlock { at } = e {
+                self.instance_conflict = Some(at);
+            }
+            explain(e)
+        };
         let world = &self.current;
         let managed = &self.live_entities;
         let get = |at| read(world, at);
@@ -371,7 +406,7 @@ impl Editor {
                 let batch = snap
                     .clip
                     .paste(target, options, TOOL_BUDGET, get)
-                    .map_err(explain)?;
+                    .map_err(&mut explain_at)?;
                 for (&rel, payload) in &snap.entities {
                     let dst = options
                         .transform
@@ -401,15 +436,19 @@ impl Editor {
                 delta,
                 orientation,
             } => {
-                let b = region.bounds(low, high)?;
+                let (b, sel) = if let Some(set) = selected {
+                    set
+                } else {
+                    let b = region.bounds(low, high)?;
+                    (b, Selection::from_box(b, TOOL_BUDGET).map_err(explain)?)
+                };
                 let dest = b.translate(delta).map_err(explain)?.min();
                 let (options, footprint) =
                     orientation.placement(b.size().map(|n| n as i32), dest, false)?;
                 visible(footprint, low, high)?;
-                let snap = Snapshot::capture_with_entities(world, managed, b, 1)?;
-                let sel = source_with_entities(world, managed, b, 1)?;
+                let snap = Snapshot::capture_selected(world, managed, b, &sel, 1)?;
                 let reader = |at| {
-                    if !snap.entities.is_empty() && b.contains(at) {
+                    if !snap.entities.is_empty() && sel.contains(at) {
                         get_managed(at)
                     } else {
                         get(at)
@@ -424,7 +463,7 @@ impl Editor {
                     Budget::new(2 * MAX_CELLS, MAX_CELLS),
                     reader,
                 )
-                .map_err(explain)?;
+                .map_err(&mut explain_at)?;
                 let mut src_removed = BTreeSet::new();
                 let mut dst_written = BTreeMap::new();
                 for (&rel, payload) in &snap.entities {
@@ -437,7 +476,7 @@ impl Editor {
                         .transform
                         .apply_to_world(dest, rel)
                         .map_err(explain)?;
-                    if !b.contains(dst)
+                    if !sel.contains(dst)
                         && (self.live_entities.contains_key(&dst)
                             || self.current.entity_cells.contains(&dst))
                     {

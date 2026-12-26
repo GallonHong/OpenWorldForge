@@ -6,12 +6,14 @@ import {
 
 export interface SelectionOutlineLegendProps {
   pageMasks: readonly PageSelectionMask[];
+  keymap?: readonly { input: string; label: string }[];
   hasHoles: boolean;
   isDiscontinuous: boolean;
 }
 
 export function SelectionOutlineLegend({
   pageMasks,
+  keymap = MULTI_SELECTION_KEYMAP,
   hasHoles,
   isDiscontinuous,
 }: SelectionOutlineLegendProps) {
@@ -35,7 +37,7 @@ export function SelectionOutlineLegend({
         </ul>
       )}
       <ul className="ms-list" aria-label="多选键鼠映射">
-        {MULTI_SELECTION_KEYMAP.map((entry) => (
+        {keymap.map((entry) => (
           <li key={entry.input} className="ms-tool">
             <span>{entry.input}</span>
             <span className="ms-muted">{entry.label}</span>
