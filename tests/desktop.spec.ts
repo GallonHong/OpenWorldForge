@@ -1457,3 +1457,57 @@ test.describe('P1-16 terrain acceptance', () => {
     });
   });
 });
+
+test('P1-18 road preview uses real slices, keeps a locked lamp and exports the applied profile', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(100000);
+  await withDesktop(info.outputPath('road'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const cells = Array.from({ length: 13 * 33 }, (_, i) => ({
+      x: i % 13,
+      y: 0,
+      z: Math.floor(i / 13),
+      state: i % 13 < 2 ? 'minecraft:smooth_sandstone' : 'minecraft:stone_bricks',
+    }));
+    cells.push({ x: 1, y: 1, z: 16, state: 'minecraft:lantern[hanging=false]' });
+    const bytes = await encodeSchematic(
+      createSchematic({ width: 13, height: 2, length: 33 }),
+      cells,
+    );
+    await f('选择世界文件').setInputFiles({
+      name: 'road.schem',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from(bytes),
+    });
+    await b('道路与桥面').click();
+    await f('道路预设').selectOption('modern');
+    await f('引道长度北').fill('7');
+    await expect(b('预览道路')).toBeDisabled();
+    await f('引道长度北').fill('8');
+    await expect(b('解锁灯具')).toBeVisible();
+    await b('预览道路').click();
+    await expect(page.getByText(/会话断面 · 383 格 · .*保留 1 格/)).toBeVisible();
+    await b('取消预览').click();
+    await expect(b('撤销')).toBeDisabled();
+    await b('预览道路').click();
+    await b('应用修改').click();
+    await b('撤销').click();
+    await b('重做').click();
+    await b('导出蓝图').click();
+    const file = await page.locator('.saved-path').innerText();
+    await b('关闭').click();
+    const data = await readFile(file);
+    const { blocks } = await decodeSchematic(data);
+    expect(blocks.filter((c) => c.state === 'minecraft:gray_concrete')).toHaveLength(251);
+    expect(blocks.filter((c) => c.state === 'minecraft:smooth_stone')).toHaveLength(132);
+    expect(blocks.some((c) => c.state.startsWith('minecraft:lantern'))).toBe(true);
+    expect(blocks.some((c) => c.state.includes('white_concrete'))).toBe(false);
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await b('返回小屋').click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    if ((await readFile(file)).equals(data)) await unlink(file);
+  });
+});

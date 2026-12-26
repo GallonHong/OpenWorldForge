@@ -5,6 +5,7 @@ mod bridge;
 pub mod building;
 mod entity;
 pub mod linked;
+pub mod road;
 pub use entity::{EntitySummary, ItemSummary};
 mod schematic;
 pub use schematic::{SchematicDelta, SchematicEntityWrite};
@@ -242,6 +243,8 @@ impl History {
 
 #[derive(Serialize)]
 pub struct Status {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub road: Option<road::Report>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub instances: Vec<linked::Info>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -285,6 +288,9 @@ pub enum Action {
     Unlock,
     Preview {
         stroke: Stroke,
+    },
+    Road {
+        op: Box<road::Request>,
     },
     Instance {
         op: linked::Action,
@@ -525,6 +531,15 @@ impl Editor {
                 }
                 pending = Some(Step::Brush(stroke));
             }
+            Action::Road { op } => {
+                let plan = self.plan_road(*op)?;
+                destination = Some(plan.report.bounds);
+                warning = Some(format!(
+                    "道路 · {} 格 · {} 页 · 保留 {} 格",
+                    plan.report.changed, plan.report.pages, plan.report.preserved
+                ));
+                pending = Some(Step::Road(Box::new(plan)));
+            }
             Action::Instance { op } => {
                 let plan = self.plan_link(op)?;
                 next_pending_asset = plan.asset;
@@ -743,6 +758,7 @@ impl Editor {
             placement,
             assets: self.list_assets(),
             instances: linked::summaries(&next),
+            road: road::report(&next, pending.as_ref()),
             instance_preview: match &pending {
                 Some(Step::Linked(e)) => e.summary.clone(),
                 _ => None,

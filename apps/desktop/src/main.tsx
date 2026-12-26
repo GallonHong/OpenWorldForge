@@ -84,6 +84,7 @@ import { ToolButton, Separator, Select, CommandMenu, Dialog } from '@owf/ui';
 import '@owf/ui/styles.css';
 import { Compass, type CompassHandle } from './Compass';
 import { Outliner, Inspector } from './ScenePanels';
+import { RoadPanel } from './RoadPanel';
 import { BlockPanel, WorldPanel, type LoadedWorld } from './WorldPanels';
 import { Workspace, useWorkspace } from './Workspace';
 import { EditPanel, ConfirmEdit, targetBox, adjacentBlock, type EditCommands } from './EditPanel';
@@ -463,7 +464,10 @@ function App() {
         : world.slice,
     });
     setBlock(null);
-    if ((action.action === 'tool' || action.action === 'instance') && data.edit?.destination) {
+    if (
+      (action.action === 'tool' || action.action === 'instance' || action.action === 'road') &&
+      data.edit?.destination
+    ) {
       restoreSelection.current = { box: boxTarget, hit: block };
       const [min, max] = data.edit.destination;
       setCorners({ min, max });
@@ -1133,6 +1137,18 @@ function App() {
                 editor={
                   edit && (
                     <>
+                      {desktop && (
+                        <RoadPanel
+                          key={`road-${sessionKey}`}
+                          busy={busy}
+                          pending={!!pending}
+                          report={edit.road}
+                          hit={block?.at}
+                          min={world.data.min}
+                          max={world.data.max}
+                          run={run}
+                        />
+                      )}
                       <AssetPanel
                         key={`asset-${sessionKey}`}
                         desktop={desktop}
