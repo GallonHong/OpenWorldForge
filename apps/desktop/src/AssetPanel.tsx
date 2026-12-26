@@ -20,6 +20,8 @@ import {
 import type { BlockHit } from '@owf/viewport';
 import { ToolButton } from '@owf/ui';
 import { EntityDetails } from './EntityDetails';
+import { LinkedPanel } from './LinkedPanel';
+import type { LinkedSource, LinkedInfo, Selection } from '@owf/client';
 
 function formatBytes(bytes: number) {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
@@ -37,6 +39,10 @@ export function AssetPanel({
   pending,
   scenePlatform,
   assets,
+  masters,
+  instances,
+  box,
+  selectBox,
   librarySelection,
   placement,
   hit,
@@ -51,6 +57,10 @@ export function AssetPanel({
   pending: number;
   scenePlatform: 'java' | 'bedrock';
   assets: readonly AssetMeta[];
+  masters: ReadonlyMap<number, LinkedSource>;
+  instances: LinkedInfo[];
+  box: Selection | null;
+  selectBox: (box: Selection) => void;
   librarySelection?: { id: number; target: XYZ };
   placement: PlacementStats | undefined;
   hit: BlockHit | null;
@@ -83,6 +93,7 @@ export function AssetPanel({
   }, [librarySelection]);
 
   const active = assets.find((a) => a.id === selectedId) ?? assets[assets.length - 1];
+  const master = active ? masters.get(active.id) : undefined;
   const bridgeLabel = !active
     ? ''
     : active.platform === scenePlatform
@@ -404,8 +415,45 @@ export function AssetPanel({
                 })
               }
             />
+            {master && (
+              <ToolButton
+                icon={Package}
+                label="关联放置"
+                disabled={
+                  busy || !!pending || active.platform !== scenePlatform || active.entity_count > 0
+                }
+                title="只放入空位，保留母版关联，不含实体或附加层"
+                onClick={() =>
+                  onRun({
+                    action: 'instance',
+                    op: {
+                      kind: 'place',
+                      ...master,
+                      target,
+                      anchor,
+                      orientation: { ...orientation, include_air: false },
+                    },
+                  })
+                }
+              />
+            )}
           </div>
+          {master && (
+            <small>
+              母版 · {master.name} v{master.version} · 关联仅填空位
+            </small>
+          )}
         </>
+      )}
+      {instances.length > 0 && (
+        <LinkedPanel
+          instances={instances}
+          master={master}
+          box={box}
+          selectBox={selectBox}
+          disabled={busy || !!pending}
+          run={onRun}
+        />
       )}
     </section>
   );

@@ -1,5 +1,16 @@
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
-import { ChevronDown, Clock, Layers, Plus, Search, Star, Trash2, Upload, X } from 'lucide-react';
+import {
+  BoxSelect,
+  ChevronDown,
+  Clock,
+  Layers,
+  Plus,
+  Search,
+  Star,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import {
   buildPlaceholderSvg,
   svgToDataUrl,
@@ -11,6 +22,7 @@ import {
   type ThumbnailQueue,
 } from '@owf/client';
 import { ToolButton } from '@owf/ui';
+import { clamp } from './layout';
 import './library.css';
 
 export const LIBRARY_DRAG_MIME = 'application/x-owf-library-ref';
@@ -52,6 +64,7 @@ export interface LibraryDrawerProps {
   busy: boolean;
   onClose: () => void;
   onPlace: (ref: LibraryVersionRef) => void;
+  onMaster: (ref: LibraryVersionRef) => void;
   onNotice?: (message: string) => void;
 }
 
@@ -63,6 +76,7 @@ export function LibraryDrawer({
   busy,
   onClose,
   onPlace,
+  onMaster,
   onNotice,
 }: LibraryDrawerProps) {
   const addRef = useRef<HTMLInputElement>(null);
@@ -84,6 +98,20 @@ export function LibraryDrawer({
   const [error, setError] = useState('');
   const [failures, setFailures] = useState<LibraryBatchFailure[]>([]);
   const [dragOver, setDragOver] = useState(false);
+  const [preferredHeight, setPreferredHeight] = useState<number>();
+  const [windowHeight, setWindowHeight] = useState(window.innerHeight);
+  const resize = useRef<{ id: number; y: number; height: number } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const measure = () => setWindowHeight(window.innerHeight);
+    measure();
+    window.addEventListener('resize', measure);
+    return () => {
+      resize.current = null;
+      window.removeEventListener('resize', measure);
+    };
+  }, [open]);
 
   const selected = items.find((i) => i.assetId === selectedId);
   const effectiveVersion =
@@ -242,11 +270,17 @@ export function LibraryDrawer({
   }
 
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  // Keep space for the viewport, toolbars and footer even at the minimum window size.
+  const maxHeight = Math.max(0, Math.min(windowHeight - 260, Math.floor(windowHeight * 0.65)));
+  const minHeight = Math.min(180, maxHeight);
+  const defaultHeight = clamp(Math.round(windowHeight / 3), 212, 340);
+  const height = clamp(preferredHeight ?? defaultHeight, minHeight, maxHeight);
 
   return (
     <section
       className={dragOver ? 'library-drawer drag-over' : 'library-drawer'}
       aria-label="本地素材库"
+      style={{ height }}
       onKeyDown={handleKeyDown}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
@@ -257,6 +291,50 @@ export function LibraryDrawer({
       onDragLeave={() => setDragOver(false)}
       onDrop={handleDrop}
     >
+      <div
+        className="divider rows"
+        role="separator"
+        tabIndex={0}
+        aria-label="素材库高度"
+        aria-orientation="horizontal"
+        aria-valuemin={minHeight}
+        aria-valuemax={maxHeight}
+        aria-valuenow={height}
+        title="拖动或按上下键调整素材库高度，双击复位"
+        onDoubleClick={() => setPreferredHeight(undefined)}
+        onPointerDown={(e) => {
+          if (e.button !== 0 || !e.isPrimary) return;
+          e.currentTarget.focus();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          resize.current = { id: e.pointerId, y: e.clientY, height };
+        }}
+        onPointerMove={(e) => {
+          const drag = resize.current;
+          if (drag?.id !== e.pointerId) return;
+          setPreferredHeight(
+            clamp(Math.round(drag.height + drag.y - e.clientY), minHeight, maxHeight),
+          );
+        }}
+        onLostPointerCapture={() => {
+          resize.current = null;
+        }}
+        onKeyDown={(e) => {
+          const next =
+            e.key === 'Home'
+              ? minHeight
+              : e.key === 'End'
+                ? maxHeight
+                : e.key === 'ArrowUp'
+                  ? height + 12
+                  : e.key === 'ArrowDown'
+                    ? height - 12
+                    : null;
+          if (next === null) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setPreferredHeight(clamp(next, minHeight, maxHeight));
+        }}
+      />
       <div className="lib-toolbar">
         <div className="lib-tabs" role="tablist" aria-label="素材库视图">
           <button
@@ -546,6 +624,14 @@ export function LibraryDrawer({
                 title={canPlace ? '从素材库放置到当前工程预览' : '请先打开可编辑世界或结构'}
                 disabled={!canPlace || busy}
                 onClick={() => onPlace({ assetId: selected.assetId, version: effectiveVersion })}
+              />
+              <ToolButton
+                compact
+                icon={BoxSelect}
+                label="载入母版"
+                title="在方块细节中关联放置，或预览单个实例升级"
+                disabled={!canPlace || busy}
+                onClick={() => onMaster({ assetId: selected.assetId, version: effectiveVersion })}
               />
               <ToolButton
                 compact

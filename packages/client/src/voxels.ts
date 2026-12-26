@@ -1,17 +1,60 @@
 import type { AssetMeta, PlacementStats } from './assets';
+import { validRoad, type RoadSpec, type RoadReport } from './road-profile';
 import type { BlueprintInfo } from './blueprints';
+import { isValidTerrainDocument, type TerrainAction, type TerrainDocument } from './terrain';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import fixture from '../../../contracts/voxel.example.json';
 
 export type XYZ = [number, number, number];
 export type Quad = [number, number, number, number, number, number, number];
+export interface LinkedPart {
+  id: string;
+  name: string;
+  role: import('./asset-editor/types').PartRole;
+  bounds: [XYZ, XYZ];
+  locked: boolean;
+}
+export interface LinkedSource {
+  asset_id: number;
+  asset_version: number;
+  library_id: string;
+  version: number;
+  name: string;
+}
+export interface LinkedInfo {
+  id: number;
+  library_id: string;
+  version: number;
+  name: string;
+  target: XYZ;
+  anchor: XYZ;
+  orientation: Orientation;
+  bounds: [XYZ, XYZ];
+  parts: LinkedPart[];
+}
+export type InstanceOp =
+  | ({ kind: 'place'; target: XYZ; anchor: XYZ; orientation: Orientation } & LinkedSource)
+  | ({ kind: 'upgrade'; id: number; previous: number } & Omit<LinkedSource, 'name'>)
+  | { kind: 'mark'; id: number; part: LinkedPart }
+  | { kind: 'lock'; id: number; part_id: string; locked: boolean }
+  | { kind: 'detach'; id: number };
 export type EditStatus = {
+  road?: RoadReport;
+  instances?: LinkedInfo[];
+  instance_preview?: {
+    instance_id: number;
+    previous: number;
+    version: number;
+    changed: number;
+    preserved: XYZ[];
+  };
   clipboard?: XYZ;
   destination?: [XYZ, XYZ];
   warning?: string;
   placement?: PlacementStats;
   assets?: AssetMeta[];
   protected: [XYZ, XYZ] | null;
+  terrain?: TerrainDocument;
   token: number;
   revision: number;
   undo: boolean;
@@ -56,6 +99,7 @@ export type SelectionTool =
       allow_partial?: boolean;
     };
 export type EditAction =
+  | { action: 'road'; op: RoadSpec }
   | { action: 'copy'; source: Selection }
   | { action: 'tool'; tool: SelectionTool }
   | ({ action: 'protect' } & Selection)
@@ -69,6 +113,8 @@ export type EditAction =
         pattern?: 'fill' | 'walls' | 'shell' | 'outline' | 'line';
       };
     }
+  | { action: 'instance'; op: InstanceOp }
+  | { action: 'terrain'; op: TerrainAction }
   | { action: 'commit' | 'cancel' | 'undo' | 'redo' }
   | { action: 'slice'; low: number; high: number };
 export async function editWorld(token: number, action: EditAction) {
@@ -184,6 +230,35 @@ export function parsePreview(raw: unknown): VoxelPreview {
   if (
     status !== undefined &&
     (!status ||
+      (status.road !== undefined && !validRoad(status.road)) ||
+      (status.instances !== undefined &&
+        (!Array.isArray(status.instances) ||
+          status.instances.some(
+            (i) =>
+              !i ||
+              !Number.isSafeInteger(i.id) ||
+              !Number.isSafeInteger(i.version) ||
+              typeof i.library_id !== 'string' ||
+              typeof i.name !== 'string' ||
+              !Array.isArray(i.bounds) ||
+              i.bounds.length !== 2 ||
+              !i.bounds.every(xyz) ||
+              !Array.isArray(i.parts) ||
+              i.parts.some(
+                (p) =>
+                  !p ||
+                  typeof p.id !== 'string' ||
+                  typeof p.name !== 'string' ||
+                  !Array.isArray(p.bounds) ||
+                  p.bounds.length !== 2 ||
+                  !p.bounds.every(xyz),
+              ),
+          ))) ||
+      (status.instance_preview !== undefined &&
+        (!status.pending ||
+          !status.instance_preview ||
+          !Array.isArray(status.instance_preview.preserved) ||
+          !status.instance_preview.preserved.every(xyz))) ||
       (status.clipboard !== undefined &&
         (!xyz(status.clipboard) ||
           status.clipboard.some((n) => n < 1) ||
@@ -235,7 +310,8 @@ export function parsePreview(raw: unknown): VoxelPreview {
         (!Array.isArray(status.protected) ||
           status.protected.length !== 2 ||
           !status.protected.every(xyz) ||
-          status.protected[0].some((v, i) => v > status.protected![1][i]!))))
+          status.protected[0].some((v, i) => v > status.protected![1][i]!))) ||
+      (status.terrain !== undefined && !isValidTerrainDocument(status.terrain)))
   )
     fail();
   if (

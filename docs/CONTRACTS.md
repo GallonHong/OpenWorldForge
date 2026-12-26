@@ -34,6 +34,14 @@
 
 导出时 `schematic_delta({token})` 仅返回已提交的净修改，结构与[样本](../contracts/schematic-delta.example.json)一致，writes 是 [世界 x, y, z, 本次调色板索引]。客户端用原始蓝图应用差异并重新解码核对，`save_schematic` 接收 8 字节小端令牌和压缩内容，Rust 再检查会话与预览状态，仅在预设目录独占创建新文件。语义回读由客户端完成，Rust 不维护第二套 Sponge 编解码器。
 
+## P1-17 关联实例
+
+`voxel_edit` 新增 `action: "instance"`。`op.kind` 为 place、mark、lock、upgrade 或 detach。使用现有令牌和历史，不另开写入入口。`edit.instances` 只列已确认的实例，含工程内 ID、library_id、精确版本、变换、边界和带稳定 ID 的构件。`edit.instance_preview` 提供升级目标、原版本、新版本、实际变化格数和保留坐标。纯版本升级也需要确认，此时 pending 为 1，界面显示实际变化 0 格。
+
+素材库按精确版本解包为原有缓存。library_id 和 version 表示库引用，asset_id 和 asset_version 表示本次会话中的不可变缓存，两组不可混用。place 依据 target、anchor 和 orientation 在已知空位预览。upgrade 校验旧版本、固定占地和目标引用，以转向后的方块状态做三方比较。令牌失效、失联、缓存移除或冲突不得发布，冲突回传首个手改坐标。mark、lock、detach 为可撤销的元数据动作，detach 不删方块。历史步保留恢复所需基线和实际补丁，旧工程没有关联步仍可读取。
+
+[完整请求与回归](../crates/session/tests/linked.rs) · [桌面样本](../tests/desktop.spec.ts) · [使用范围](EDITING.md)
+
 ## 空间和状态
 
 - 坐标使用整数三元组 `[x, y, z]`，单位为方块。X 向东，Y 向上，Z 向南。包围盒的 min 和 max 都计入选区。范围倒置时拒绝请求。
@@ -91,3 +99,9 @@
 | 08 | 工程数据不变，但用户缩小可写区后提交 | 返回上下文过期，不写入。界面重新读取选区 |
 
 A01 是坐标和事务样本，不代表完整建筑模型。后续用自制几何样本分别检查路径、碰撞、材质、方向与跨版导出。
+
+## P1-18 · 道路切片
+
+`voxel_edit` 的 `action: "road"` 接收 `op`，类型见 [RoadSpec](../packages/client/src/road-profile.ts)。`center` 是桥面中心 XYZ，`half_span` 为两端距中心的格数，沿 +Z 依次为北引道、北桥头、桥面、南桥头、南引道。`outer` 为左步道、车道、右步道，`opening` 为洞宽，奇数总宽，车行最少 7 格。`approaches`、`drift` 和 `rise` 按北南顺序给出长度、X 偏移和相对标高。`follow` 仅在两外端采样已知干燥地面。`mirrored` 同时翻转左右、南北及横移。`build` 默认为否，开启只允许向已知空气铺一层。
+
+`layers` 按用途独立取锁定、实例、道路、街区、世界、变体、母版中的首个值。`none` 表示显式无，路面和步道必填。`edit.road` 返回已批准的 `spec`、`fields`（来源和值）、逐行 `slices`（X、Y、Z、有符号离桥距离、左、车、右）、实际写入包围盒和页数。桥面距离为 0。草稿没有写权限。预览、取消、提交、撤销、重做、工程重开均沿用原会话和补丁协议。最近一次已应用的道路参数随历史游标恢复。[验收](qa/P1-18-CODEX.md)。

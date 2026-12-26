@@ -25,6 +25,7 @@ import {
   Minimize,
   Mouse,
   MousePointer2,
+  Mountain,
   PanelRight,
   PackageOpen,
   RotateCcw,
@@ -38,12 +39,21 @@ import {
   guardDesktopClose,
   fileInput,
   assetInput,
+  buildBrushTerrainAction,
+  computeDefaultTerrainPlacement,
+  createDefaultTerrainDocument,
+  WebTerrainSession,
+  type TerrainAction,
+  type TerrainBrushTool,
+  type TerrainFalloff,
+  type TerrainSpace,
   importAsset,
   removeAsset,
   clearAssets,
   AssetLibraryStore,
   ThumbnailQueue,
   type LibraryVersionRef,
+  type LinkedSource,
   type XYZ,
   editWorld,
   saveCopy,
@@ -60,6 +70,7 @@ import {
 import {
   createViewport,
   type BlockHit,
+  type TerrainStrokeEvent,
   partIds,
   speeds,
   type CameraPose,
@@ -73,10 +84,12 @@ import { ToolButton, Separator, Select, CommandMenu, Dialog } from '@owf/ui';
 import '@owf/ui/styles.css';
 import { Compass, type CompassHandle } from './Compass';
 import { Outliner, Inspector } from './ScenePanels';
+import { RoadPanel } from './RoadPanel';
 import { BlockPanel, WorldPanel, type LoadedWorld } from './WorldPanels';
 import { Workspace, useWorkspace } from './Workspace';
 import { EditPanel, ConfirmEdit, targetBox, adjacentBlock, type EditCommands } from './EditPanel';
 import { AssetPanel } from './AssetPanel';
+import { TerrainPanel } from './TerrainPanel';
 import { LIBRARY_DRAG_MIME, LibraryDrawer } from './LibraryDrawer';
 import { Resources, useResources } from './Resources';
 import './style.css';
@@ -150,6 +163,17 @@ function App() {
   const [poses, setPoses] = useState<Record<number, CameraPose>>({});
   const [notice, setNotice] = useState('');
   const [mode, setMode] = useState<Mode>('select');
+  const [terrainMode, setTerrainMode] = useState(false);
+  const [terrainTool, setTerrainTool] = useState<TerrainBrushTool>('raise');
+  const [terrainRadius, setTerrainRadius] = useState(3);
+  const [terrainStrength, setTerrainStrength] = useState(0.75);
+  const [terrainFalloff, setTerrainFalloff] = useState<TerrainFalloff>('smooth');
+  const [terrainFlattenTarget, setTerrainFlattenTarget] = useState(66);
+  const [terrainSpace, setTerrainSpace] = useState<TerrainSpace>({ kind: 'world' });
+  const [terrainError, setTerrainError] = useState('');
+  const webTerrain = useRef<WebTerrainSession | null>(null);
+  if (!webTerrain.current) webTerrain.current = new WebTerrainSession();
+  const [webTerrainSnap, setWebTerrainSnap] = useState(() => webTerrain.current!.snapshot());
   const [selected, choose] = useState<SceneId>('scene');
   const [hidden, hide] = useState<Set<PartId>>(new Set());
   const workspace = useWorkspace();
@@ -157,6 +181,7 @@ function App() {
   const [dialog, setDialog] = useState<DialogName>();
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [librarySelection, setLibrarySelection] = useState<{ id: number; target: XYZ }>();
+  const masters = useRef(new Map<number, LinkedSource>());
   const libraryImports = useRef(new Map<string, number>());
   const libraryStore = useRef<AssetLibraryStore | null>(null);
   const libraryThumbs = useRef<ThumbnailQueue | null>(null);
@@ -215,9 +240,87 @@ function App() {
     else choose('scene');
   }
   function tool(next: Mode, box = false) {
+    setTerrainMode(false);
     setBoxing(box);
     setMode(next);
   }
+  const activeTerrainPending = edit ? pending : webTerrainSnap.pending;
+  const activeTerrainDoc = edit
+    ? (edit.terrain ?? createDefaultTerrainDocument())
+    : webTerrainSnap.doc;
+  function handleTerrainAction(op: TerrainAction) {
+    setTerrainError('');
+    if (edit) {
+      void run({ action: 'terrain', op });
+      return;
+    }
+    try {
+      setWebTerrainSnap(webTerrain.current!.apply(op));
+    } catch (reason) {
+      setTerrainError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+  function handleTerrainCommit() {
+    setTerrainError('');
+    if (edit) {
+      void run({ action: 'commit' });
+      return;
+    }
+    try {
+      setWebTerrainSnap(webTerrain.current!.commit());
+    } catch (reason) {
+      setTerrainError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+  function handleTerrainCancel() {
+    setTerrainError('');
+    if (edit) {
+      void run({ action: 'cancel' });
+      return;
+    }
+    setWebTerrainSnap(webTerrain.current!.cancel());
+  }
+  function handleTerrainUndo() {
+    setTerrainError('');
+    if (edit) {
+      void run({ action: 'undo' });
+      return;
+    }
+    try {
+      setWebTerrainSnap(webTerrain.current!.undo());
+    } catch (reason) {
+      setTerrainError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+  function handleTerrainRedo() {
+    setTerrainError('');
+    if (edit) {
+      void run({ action: 'redo' });
+      return;
+    }
+    try {
+      setWebTerrainSnap(webTerrain.current!.redo());
+    } catch (reason) {
+      setTerrainError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+  const terrainStrokeHandler = useRef<(stroke: TerrainStrokeEvent) => void>(() => {});
+  terrainStrokeHandler.current = (stroke) => {
+    if (!world || activeTerrainPending > 0 || busy) return;
+    const anchor =
+      terrainSpace.kind === 'object'
+        ? activeTerrainDoc.objects.find((o) => o.id === terrainSpace.object_id)?.start
+        : undefined;
+    const op = buildBrushTerrainAction(terrainTool, stroke, {
+      radius: terrainRadius,
+      strength: terrainStrength,
+      falloff: terrainFalloff,
+      flattenTarget: terrainFlattenTarget,
+      space: terrainSpace,
+      anchor,
+    });
+    handleTerrainAction(op);
+  };
   function setCorners(value: Selection | null) {
     setRange(value);
     viewer.current?.setSelection(value);
@@ -269,12 +372,17 @@ function App() {
       setBusy(false);
     }
   }
-  async function handlePlaceFromLibrary(ref: LibraryVersionRef, dropTarget?: XYZ) {
+  async function handlePlaceFromLibrary(
+    ref: LibraryVersionRef,
+    dropTarget?: XYZ,
+    asMaster = false,
+  ) {
     const store = libraryStore.current;
     if (!edit || !world || busy || pending || !store) return;
     setBusy(true);
     setLoadError('');
     try {
+      const detail = asMaster ? await store.getVersion(ref) : undefined;
       const key = ref.assetId + '@' + ref.version;
       const cached = edit.assets?.find((a) => a.id === libraryImports.current.get(key));
       const meta = cached ?? (await importAsset(edit.token, await store.toAssetPayload(ref)));
@@ -286,7 +394,23 @@ function App() {
         });
       }
       const target = dropTarget ?? block?.at ?? boxTarget?.min ?? world.data.min;
+      if (detail) {
+        masters.current.set(meta.id, {
+          asset_id: meta.id,
+          asset_version: meta.version,
+          library_id: ref.assetId,
+          version: ref.version,
+          name: detail.entry.name,
+        });
+        setLibraryOpen(false);
+        setTerrainMode(false);
+        if (!sidebar) toggleSidebar();
+        setNotice(
+          '母版 ' + detail.entry.name + ' · v' + ref.version + ' 已载入，选择关联放置或升级实例',
+        );
+      }
       setLibrarySelection({ id: meta.id, target });
+      if (asMaster) return;
       await performEdit({
         action: 'tool',
         tool: {
@@ -340,7 +464,10 @@ function App() {
         : world.slice,
     });
     setBlock(null);
-    if (action.action === 'tool' && data.edit?.destination) {
+    if (
+      (action.action === 'tool' || action.action === 'instance' || action.action === 'road') &&
+      data.edit?.destination
+    ) {
       restoreSelection.current = { box: boxTarget, hit: block };
       const [min, max] = data.edit.destination;
       setCorners({ min, max });
@@ -357,7 +484,16 @@ function App() {
       setView('iso');
       setPoses({});
     }
-    if (action.action === 'commit') setNotice('已应用 ' + pending + ' 格 · Ctrl + Z 撤销');
+    if (action.action === 'commit')
+      setNotice(
+        edit.instance_preview
+          ? '已升级实例 #' +
+              edit.instance_preview.instance_id +
+              ' · ' +
+              edit.instance_preview.changed +
+              ' 格 · Ctrl + Z 撤销'
+          : '已应用 ' + pending + ' 格 · Ctrl + Z 撤销',
+      );
   }
   async function saveStructure() {
     if (
@@ -409,6 +545,7 @@ function App() {
   }
   function switchWorld(next?: LoadedWorld) {
     libraryImports.current.clear();
+    masters.current.clear();
     setLibrarySelection(undefined);
     restoreSelection.current = null;
     newSession((n) => n + 1);
@@ -421,6 +558,18 @@ function App() {
     setNotice('');
     tool('select');
     setRange(null);
+    webTerrain.current = new WebTerrainSession();
+    setWebTerrainSnap(webTerrain.current.snapshot());
+    setTerrainError('');
+    if (next) {
+      const defaults = computeDefaultTerrainPlacement(
+        { min: next.data.min, max: next.data.max },
+        terrainFlattenTarget,
+      );
+      if (defaults.suggestedFlattenY !== terrainFlattenTarget) {
+        setTerrainFlattenTarget(defaults.suggestedFlattenY);
+      }
+    }
     choose('scene');
     showAll();
     if (!sidebar && window.innerWidth > 740) toggleSidebar();
@@ -479,6 +628,7 @@ function App() {
           onFlight: setFlying,
           onSpeed: setSpeed,
           onRotate: (dirs) => compass.current?.rotate(dirs),
+          onTerrainStroke: (stroke) => terrainStrokeHandler.current(stroke),
         });
         setConnection(result);
       } catch (err) {
@@ -504,8 +654,29 @@ function App() {
     viewer.current?.setMode(mode);
   }, [mode]);
   useEffect(() => {
-    viewer.current?.setBoxMode(boxing && !pending && !busy);
-  }, [boxing, pending, busy]);
+    viewer.current?.setBoxMode(boxing && !terrainMode && !pending && !busy);
+  }, [boxing, terrainMode, pending, busy]);
+  useEffect(() => {
+    viewer.current?.setTerrainBrush(
+      terrainMode && world && !activeTerrainPending && !busy
+        ? {
+            tool: terrainTool,
+            radius: terrainRadius,
+            strength: terrainStrength,
+            falloff: terrainFalloff,
+          }
+        : null,
+    );
+  }, [
+    terrainMode,
+    world,
+    activeTerrainPending,
+    busy,
+    terrainTool,
+    terrainRadius,
+    terrainStrength,
+    terrainFalloff,
+  ]);
   useEffect(() => {
     viewer.current?.showParts(hidden, selected);
   }, [hidden, selected]);
@@ -571,8 +742,16 @@ function App() {
         case 'KeyB':
           if (edit && !pending) tool('select', true);
           break;
+        case 'KeyT':
+          if (world && !activeTerrainPending) {
+            setBoxing(false);
+            setMode('select');
+            setTerrainMode((v) => !v);
+          }
+          break;
         case 'Enter':
-          if (pending) void run({ action: 'commit' });
+          if (terrainMode && !edit && webTerrainSnap.pending > 0) handleTerrainCommit();
+          else if (pending) void run({ action: 'commit' });
           else return;
           break;
         case 'KeyV':
@@ -600,7 +779,9 @@ function App() {
           orient('iso');
           break;
         case 'Escape':
-          if (loadError) setLoadError('');
+          if (terrainError) setTerrainError('');
+          else if (terrainMode && !edit && webTerrainSnap.pending > 0) handleTerrainCancel();
+          else if (loadError) setLoadError('');
           else if (pending) void run({ action: 'cancel' });
           else if (libraryOpen) setLibraryOpen(false);
           else clearSelection();
@@ -749,7 +930,7 @@ function App() {
               label={label}
               icon={icon}
               shortcut={shortcut}
-              active={!boxing && mode === id}
+              active={!boxing && !terrainMode && mode === id}
               disabled={!ready}
               onClick={() => tool(id)}
             />
@@ -758,10 +939,24 @@ function App() {
             <ToolButton
               label="框选"
               icon={BoxSelect}
-              active={boxing}
+              active={boxing && !terrainMode}
               shortcut="B"
               disabled={!!pending}
               onClick={() => tool('select', !boxing)}
+            />
+          )}
+          {world && (
+            <ToolButton
+              label="地形"
+              icon={Mountain}
+              active={terrainMode}
+              shortcut="T"
+              disabled={busy || !!activeTerrainPending}
+              onClick={() => {
+                setBoxing(false);
+                setMode('select');
+                setTerrainMode((v) => !v);
+              }}
             />
           )}
         </div>
@@ -908,44 +1103,91 @@ function App() {
         }
         inspector={
           world ? (
-            <BlockPanel
-              editor={
-                edit && (
-                  <>
-                    <AssetPanel
-                      key={`asset-${sessionKey}`}
-                      desktop={desktop}
-                      busy={busy}
-                      pending={pending}
-                      scenePlatform={world.data.source === 'bedrock' ? 'bedrock' : 'java'}
-                      assets={edit.assets ?? []}
-                      librarySelection={librarySelection}
-                      placement={edit.placement}
-                      hit={block}
-                      defaultTarget={block?.at ?? boxTarget?.min ?? world.data.min}
-                      onImport={(file) => void handleImportAsset(file)}
-                      onRemove={(id) => void handleRemoveAsset(id)}
-                      onClear={() => void handleClearAssets()}
-                      onRun={(action) => void run(action)}
-                    />
-                    <EditPanel
-                      commands={editCommands}
-                      key={sessionKey}
-                      hit={block}
-                      box={range ?? blank}
-                      data={world.data}
-                      run={run}
-                      change={setCorners}
-                      busy={busy}
-                    />
-                  </>
-                )
-              }
-              hit={block}
-              data={world.data}
-              focus={() => focus('scene')}
-              report={resources.report}
-            />
+            terrainMode ? (
+              <TerrainPanel
+                sourceLabel={edit ? '桌面 Rust 地形会话' : '网页模拟地形（非 IPC）'}
+                doc={activeTerrainDoc}
+                tool={terrainTool}
+                radius={terrainRadius}
+                strength={terrainStrength}
+                falloff={terrainFalloff}
+                flattenTarget={terrainFlattenTarget}
+                space={terrainSpace}
+                revision={edit ? edit.revision : webTerrainSnap.revision}
+                pending={activeTerrainPending}
+                canUndo={edit ? edit.undo : webTerrainSnap.undo}
+                canRedo={edit ? edit.redo : webTerrainSnap.redo}
+                busy={busy}
+                error={terrainError || loadError}
+                worldBounds={{ min: world.data.min, max: world.data.max }}
+                onToolChange={setTerrainTool}
+                onRadiusChange={setTerrainRadius}
+                onStrengthChange={setTerrainStrength}
+                onFalloffChange={setTerrainFalloff}
+                onFlattenTargetChange={setTerrainFlattenTarget}
+                onSpaceChange={setTerrainSpace}
+                onAction={handleTerrainAction}
+                onCommit={handleTerrainCommit}
+                onCancel={handleTerrainCancel}
+                onUndo={handleTerrainUndo}
+                onRedo={handleTerrainRedo}
+              />
+            ) : (
+              <BlockPanel
+                editor={
+                  edit && (
+                    <>
+                      {desktop && (
+                        <RoadPanel
+                          key={`road-${sessionKey}`}
+                          busy={busy}
+                          pending={!!pending}
+                          report={edit.road}
+                          hit={block?.at}
+                          min={world.data.min}
+                          max={world.data.max}
+                          run={run}
+                        />
+                      )}
+                      <AssetPanel
+                        key={`asset-${sessionKey}`}
+                        desktop={desktop}
+                        busy={busy}
+                        pending={pending}
+                        scenePlatform={world.data.source === 'bedrock' ? 'bedrock' : 'java'}
+                        assets={edit.assets ?? []}
+                        librarySelection={librarySelection}
+                        masters={masters.current}
+                        instances={edit.instances ?? []}
+                        box={range ?? (block ? { min: block.at, max: block.at } : null)}
+                        selectBox={setCorners}
+                        placement={edit.placement}
+                        hit={block}
+                        defaultTarget={block?.at ?? boxTarget?.min ?? world.data.min}
+                        onImport={(file) => void handleImportAsset(file)}
+                        onRemove={(id) => void handleRemoveAsset(id)}
+                        onClear={() => void handleClearAssets()}
+                        onRun={(action) => void run(action)}
+                      />
+                      <EditPanel
+                        commands={editCommands}
+                        key={sessionKey}
+                        hit={block}
+                        box={range ?? blank}
+                        data={world.data}
+                        run={run}
+                        change={setCorners}
+                        busy={busy}
+                      />
+                    </>
+                  )
+                }
+                hit={block}
+                data={world.data}
+                focus={() => focus('scene')}
+                report={resources.report}
+              />
+            )
           ) : (
             inspection && <Inspector {...inspection} />
           )
@@ -1000,7 +1242,12 @@ function App() {
           )}
           <Compass ref={compass} />
           {pending > 0 && (
-            <ConfirmEdit count={pending} busy={busy} run={run} warning={edit?.warning} />
+            <ConfirmEdit
+              count={edit?.instance_preview?.changed ?? pending}
+              busy={busy}
+              run={run}
+              warning={edit?.warning}
+            />
           )}
           {error ? (
             <div className="notice" role="alert">
@@ -1112,6 +1359,7 @@ function App() {
         busy={busy || !!pending}
         onClose={() => setLibraryOpen(false)}
         onPlace={(ref) => void handlePlaceFromLibrary(ref)}
+        onMaster={(ref) => void handlePlaceFromLibrary(ref, undefined, true)}
         onNotice={setNotice}
       />
       <footer>
