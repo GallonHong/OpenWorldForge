@@ -7,6 +7,7 @@ pub mod district_evaluation;
 pub mod grid;
 pub mod instances;
 pub mod landscape;
+pub mod materials;
 pub mod palette;
 pub mod regions;
 pub mod roads;
