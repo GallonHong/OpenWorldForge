@@ -401,6 +401,29 @@ test('selection tools preserve the clipboard, transform, array and flood as undo
     await expect(page.getByText('预览 · 2 格')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(field('目标X')).toHaveValue('0');
+    // Cancel in the first DOM turn after a paste. No sleeps or focus changes
+    // between the preview becoming available and this keyboard event.
+    await page.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        const preview = document.querySelector('.confirm-edit');
+        if (!preview) return;
+        observer.disconnect();
+        preview.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            code: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        document.documentElement.dataset.rapidCancel = 'sent';
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    await page.keyboard.press('Control+v');
+    await expect(page.locator('html')).toHaveAttribute('data-rapid-cancel', 'sent');
+    await expect(field('目标X')).toHaveValue('0');
+    await expect(button('撤销')).toBeDisabled();
     await set('目标X', -1);
     await set('目标Y', 72);
     await set('目标Z', -2);

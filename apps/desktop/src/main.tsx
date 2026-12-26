@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Box,
@@ -737,7 +737,9 @@ function App() {
     viewer.current?.showParts(hidden, selected);
   }, [hidden, selected]);
 
-  useEffect(() => {
+  // A shortcut immediately after the preview appears must see its token and pending
+  // state. A passive effect can still be handling the previous frame on slow WebView2.
+  useLayoutEffect(() => {
     function keydown(e: KeyboardEvent) {
       if (!ready || dialog || saved || e.isComposing || e.repeat || e.defaultPrevented) return;
       // Esc must work while Ctrl/Cmd or Alt is still held by a captured pointer.

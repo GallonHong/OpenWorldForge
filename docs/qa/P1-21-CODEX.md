@@ -19,3 +19,7 @@
 Windows `pnpm check` 通过，追加未过滤门楣与标记回归后重跑 `pnpm check:rust`，共 192 个 Rust 测试、112 个 Vitest。`node --test tools/multi-selection/multi-selection.test.mjs` 2 项、`pnpm test:e2e` 14 项、`pnpm build`、`pnpm test:desktop` 20 项通过。构建仍有前端包体提示。没有进行游戏客户端和 macOS 实机检查。
 
 多选保持为临时编辑器状态。额外的手势样例面板只作独立对照，桌面操作由 Rust 解析和校验。阵列、洪水填充、单框造型与区域锁定等未适配多选的工具明确禁用。
+
+## 慢机首帧取消回归
+
+首次远端分支检查 396134e 的 Windows 项通过，桌面 19/20 通过。旧粘贴测试在 Esc 后找不到「目标 X」。本地 WebView2 的 CPU 节流倍率设为 5，第二次真实按键取消复现预览滞留。快捷键监听改为随布局同步更新，以取得画面所示的预览令牌和状态。保留原回归和时限，新增 DOM 初次出现预览时立即取消的断言。重跑相同节流下 12 次真实键盘粘贴、取消均通过，Windows 完整检查、14 项浏览器回归、重新构建及 20 项桌面回归通过。
