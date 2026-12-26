@@ -1,0 +1,61 @@
+.infra,
+.infra fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 6px;
+  margin: 0;
+  padding: 4px;
+  border: 0;
+  font-size: 12px;
+  color: var(--ui-text);
+}
+.infra .infra-vector,
+.infra .infra-vector label {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  align-items: center;
+  white-space: nowrap;
+}
+.infra .infra-vector label {
+  flex: 1;
+  color: var(--ui-muted);
+}
+.infra :is(input:not([type='checkbox']), select) {
+  background: var(--ui-field);
+  border: 1px solid var(--ui-rule);
+  border-radius: 2px;
+  color: var(--ui-text);
+  min-width: 0;
+  height: 23px;
+  padding: 2px 4px;
+  width: 100%;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.infra summary {
+  cursor: pointer;
+  padding: 4px 0;
+  color: var(--ui-muted);
+}
+.infra details[open] > :not(summary) {
+  margin: 4px 0;
+}
+.infra select {
+  flex: 1;
+}
+.infra .rs-summary {
+  margin: 0;
+}
+.infra .ui-property {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.infra fieldset:disabled > .edit-row {
+  opacity: 0.75;
+}
+.infra input:focus-visible,
+.infra select:focus-visible {
+  outline: 1px solid var(--ui-accent);
+}

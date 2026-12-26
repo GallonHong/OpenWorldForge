@@ -1,0 +1,74 @@
+.bi-status {
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  border: 1px solid var(--ui-rule);
+  background: var(--ui-field);
+  margin-bottom: 6px;
+}
+
+.bi-status[data-ok='false'] {
+  border-color: var(--ui-error);
+  color: var(--ui-error);
+}
+
+.bi-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.bi-card {
+  padding: 6px;
+  border-radius: 4px;
+  border: 1px solid var(--ui-rule);
+  background: var(--ui-raised);
+  margin-bottom: 6px;
+}
+
+.bi-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+.bi-meta {
+  font-size: 12px;
+  color: var(--ui-muted);
+  margin: 4px 0;
+  line-height: 1.4;
+}
+
+.bi-alerts,
+.bi-diag-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.bi-alerts li {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--ui-error);
+}
+
+.bi-diag-list li {
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: var(--ui-field);
+  border: 1px solid var(--ui-rule);
+}
+
+.bi-diag-list li[data-severity='error'] {
+  border-color: var(--ui-error);
+  color: var(--ui-error);
+}

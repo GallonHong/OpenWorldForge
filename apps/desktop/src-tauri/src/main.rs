@@ -44,6 +44,22 @@ async fn voxel_preview(
 }
 
 #[tauri::command]
+async fn bridge_probe(
+    workspace: tauri::State<'_, Workspace>,
+    token: u64,
+    op: owf_session::editing::road::Request,
+    line: Option<[[i32; 3]; 2]>,
+) -> Result<owf_session::editing::crossing::Report, String> {
+    let handle = workspace.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = handle.lock().map_err(|_| "工作区不可用")?;
+        let editor = guard.as_ref().ok_or("请先打开方块场景")?;
+        editor.bridge_probe(token, &op, line)
+    })
+    .await
+    .map_err(|_| "接驳检查中断".to_owned())?
+}
+#[tauri::command]
 async fn voxel_edit(
     workspace: tauri::State<'_, Workspace>,
     token: u64,
@@ -51,16 +67,17 @@ async fn voxel_edit(
 ) -> Result<owf_session::voxels::Preview, String> {
     let handle = workspace.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        handle
-            .lock()
-            .map_err(|_| "工作区不可用")?
-            .as_mut()
-            .ok_or("请先打开方块场景")?
+        let mut guard = handle.lock().map_err(|_| "工作区不可用")?;
+        let editor = guard.as_mut().ok_or("请先打开方块场景")?;
+        editor
             .run(token, action)
+            .map_err(|error| match editor.instance_conflict() {
+                Some([x, y, z]) => format!("{error}（{x}, {y}, {z}）"),
+                None => error.to_owned(),
+            })
     })
     .await
     .map_err(|_| "编辑任务中断")?
-    .map_err(str::to_owned)
 }
 
 fn write_new(
@@ -262,6 +279,7 @@ fn main() {
             bootstrap,
             voxel_preview,
             voxel_edit,
+            bridge_probe,
             save_copy,
             export_structure,
             schematic_delta,

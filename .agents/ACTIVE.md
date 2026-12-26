@@ -1,17 +1,17 @@
-# P1-16 · 地形图层与智能方块化
+# P1-20 · 街区联动、跨分区更新与交付
 
 ```text
-Round: P1-16
-Next: P1-17
-Parallel: P1-17 P1-18 P1-19 P1-20
+Round: P1-20
+Next: P1-21
+Parallel: P1-21 P1-22 P1-23 P1-24 P1-25 P1-26 P1-27 P1-28
 Revision: 1
 State: ACTIVE
-gemini: feature/p1-16-voxel-import
-codex: feature/p1-16-terrain-layers
+gemini: feature/p1-20-district-scenarios
+codex: feature/p1-20-district-updates
 ```
 
-[P1-15](rounds/P1-15.md) 已完成。按[协作约定](WORKFLOW.md)使用 `node tools/agent-check.mjs codex` 或 `node tools/agent-check.mjs gemini`。首次从最新 origin/main 开始，已提前交付的角色沿用原分支和报告。P1-16 继续作为当前集成轮。
+河湾镇换路面，跨区桥梁与灯具不重复，保留远处手工树和已修改橱窗。 按 [PRD 006](../docs/prd/006-smart-assets.md) 的 S07–S08 验收。
 
-[Codex 地形图层](./tasks/P1-16-codex.md) · [Gemini 智能方块化](./tasks/P1-16-gemini.md) · [河湾样本](./contracts/P1-16.md)
+[Codex](./tasks/P1-20-codex.md) · [Gemini](./tasks/P1-20-gemini.md) · [契约](./contracts/P1-20.md) · [协作约定](./WORKFLOW.md)
 
-已授权并行开发 [P1-17 资产实例](rounds/P1-17.md)、[P1-18 道路样式](rounds/P1-18.md)、[P1-19 桥梁接驳](rounds/P1-19.md)、[P1-20 街区联动](rounds/P1-20.md)。按[并行领取规则](WORKFLOW.md)读取主线分工，复用[共同小桥](contracts/SMART-BRIDGE.md)。Gemini 已交付 P1-16 后先领取 P1-17，再按序推进可独立验证的界面、样本与验收。Codex 保留地形工作，并负责四轮的 Rust 核心与最终接线。集成按轮次顺序，不自动开启 P1-21。
+允许从带本轮授权的最新 origin/main 独立开工。依赖未合入时使用固定样本，报告 IN_PROGRESS 并保留联调缺口。按顺序集成，不更改其他轮次的活动分支。
