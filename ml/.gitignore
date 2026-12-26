@@ -1,0 +1,36 @@
+# Local voxel datasets, renders, annotations, and manifests (never commit private/raw assets)
+data/raw/
+data/clean/
+data/parts/
+data/small_buildings/
+data/large_buildings/
+data/stats/
+data/renders/
+data/annotations/
+data/rejected/
+data/manifest.csv
+
+# Model checkpoints, logs, and training outputs
+checkpoints/
+runs/
+outputs/
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+*.onnx
+*.npy
+*.npz
+*.parquet
+*.jsonl
+
+# Local preview images
+*.png
+*.jpg
+*.jpeg
+*.webp
+
+# Python environment & cache
+.venv/
+__pycache__/
+*.pyc

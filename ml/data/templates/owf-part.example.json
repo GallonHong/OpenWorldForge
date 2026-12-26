@@ -1,0 +1,74 @@
+{
+  "schema": "owf-part-v1",
+  "id": "part_0001",
+  "source_format": "mcstructure",
+  "bucket": "parts",
+  "front_axis": "+Z",
+  "size": [5, 5, 3],
+  "palette": [
+    { "id": "minecraft:air", "properties": {} },
+    { "id": "minecraft:stripped_spruce_log", "properties": { "axis": "y" } },
+    { "id": "minecraft:spruce_planks", "properties": {} },
+    { "id": "minecraft:glass_pane", "properties": { "east": true, "west": true } },
+    { "id": "minecraft:spruce_stairs", "properties": { "facing": "north", "half": "top" } },
+    { "id": "minecraft:spruce_slab", "properties": { "type": "bottom" } },
+    { "id": "minecraft:lantern", "properties": { "hanging": true } }
+  ],
+  "blocks": [
+    [0, 0, 1, 1],
+    [0, 1, 1, 1],
+    [0, 2, 1, 1],
+    [0, 3, 1, 1],
+    [0, 4, 1, 1],
+    [4, 0, 1, 1],
+    [4, 1, 1, 1],
+    [4, 2, 1, 1],
+    [4, 3, 1, 1],
+    [4, 4, 1, 1],
+    [1, 0, 1, 2],
+    [2, 0, 1, 2],
+    [3, 0, 1, 2],
+    [1, 1, 1, 3],
+    [2, 1, 1, 3],
+    [3, 1, 1, 3],
+    [1, 2, 1, 3],
+    [2, 2, 1, 3],
+    [3, 2, 1, 3],
+    [1, 3, 1, 2],
+    [2, 3, 1, 2],
+    [3, 3, 1, 2],
+    [1, 0, 2, 5],
+    [2, 0, 2, 5],
+    [3, 0, 2, 5],
+    [1, 3, 2, 4],
+    [2, 3, 2, 4],
+    [3, 3, 2, 4],
+    [2, 2, 2, 6]
+  ],
+  "part_role": "window",
+  "expert": "window_expert",
+  "style_tags": ["survival_cozy", "medieval"],
+  "roof_type": "none",
+  "front_facing_visible": "yes",
+  "quality_score": 5,
+  "issues": [],
+  "text": {
+    "en_short": "spruce framed recessed window with sill slabs, inverted stair lintel and lantern",
+    "en_detailed": "A 5x5x3 cozy survival window bay framed by two vertical stripped spruce pillars. It features recessed glass panes, bottom slab window sills, an overhanging upside-down spruce stair lintel, and a centered hanging lantern for warm depth.",
+    "zh": "5×5×3 云杉原木立柱框起的生存风内退窗户模块，配有半砖窗台、外挑倒置楼梯窗眉与居中悬挂灯笼。"
+  },
+  "core_bounds": [
+    [0, 0, 1],
+    [4, 4, 1]
+  ],
+  "overhang": [0, 1, 0, 0, 0, 0],
+  "palette_summary": {
+    "primary": ["minecraft:spruce_planks", "minecraft:glass_pane"],
+    "secondary": [
+      "minecraft:stripped_spruce_log",
+      "minecraft:spruce_stairs",
+      "minecraft:spruce_slab"
+    ],
+    "accent": ["minecraft:lantern"]
+  }
+}
