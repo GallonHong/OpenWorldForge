@@ -1,3 +1,4 @@
+import { slopePreset } from '@owf/client';
 import type { GridPoint, PlanDocument, PlanKind, PlanRegion } from './types';
 
 export const SIZE = 128;
@@ -5,11 +6,19 @@ export const EDGE = SIZE / 2;
 export const MAX_REGIONS = 12;
 export const MAX_VERTICES = 256;
 export const MAX_SEED = 0xffffffff;
-export const labels = { mountain: '山脉', lake: '湖泊', forest: '原始森林', reserve: '城镇预留' };
+export const labels = {
+  mountain: '山脉',
+  lake: '湖泊',
+  forest: '原始森林',
+  reserve: '城镇预留',
+  road: '道路避让',
+  material: '材质笔刷',
+};
 
 export function createRegion(doc: PlanDocument, kind: PlanKind, outer: GridPoint[]): PlanRegion {
   let id = 1;
   while (doc.regions.some((r) => r.id === id)) id++;
+  const fixed = kind === 'reserve' || kind === 'road';
   return {
     id,
     name: labels[kind] + ' ' + id,
@@ -17,14 +26,15 @@ export function createRegion(doc: PlanDocument, kind: PlanKind, outer: GridPoint
     kind,
     outer,
     holes: [],
-    boundary: kind === 'reserve' ? 'exact' : 'bounded',
+    boundary: fixed ? 'exact' : 'bounded',
     deviation: 4,
-    feather: kind === 'reserve' ? 0 : 6,
+    feather: fixed ? 0 : 6,
     seed: id,
     height: 36,
     level: 64,
     depth: 7,
     density: 55,
+    ...(kind === 'material' ? { graph: slopePreset() } : {}),
   };
 }
 

@@ -4,9 +4,17 @@ import { createSchematic, encodeSchematic } from './archivox';
 import type { SceneBlock } from './archivox/scene';
 import shape from '../../../contracts/world-plan.example.json';
 
+import {
+  isMaterialGraph,
+  isSurfaceMaterial,
+  type MaterialGraph,
+  type SurfaceMaterial,
+} from './material-graph';
+export * from './material-graph';
+
 // Region vertices are integral grid edges. +X is east, +Z south.
 export type GridPoint = [number, number];
-export type PlanKind = 'mountain' | 'lake' | 'forest' | 'reserve';
+export type PlanKind = 'mountain' | 'lake' | 'forest' | 'reserve' | 'road' | 'material';
 export interface PlanRegion {
   id: number;
   name: string;
@@ -22,6 +30,7 @@ export interface PlanRegion {
   level: number;
   depth: number;
   density: number;
+  graph?: MaterialGraph;
 }
 export interface PlanDocument {
   version: 1;
@@ -38,6 +47,10 @@ export type PlanColumn = [
 ];
 export interface PlanPreview {
   columns: PlanColumn[];
+  materials?: (SurfaceMaterial | null)[];
+  roads?: boolean[];
+  diagnostics?: string[];
+  stats?: { recomputedPages: number; reusedPages: number; painted: number; trees: number };
 }
 
 type Runs = {
@@ -70,7 +83,7 @@ export function isWorldPlan(value: unknown): value is PlanDocument {
     doc.regions.every((r) => {
       if (
         !r ||
-        Object.keys(r).some((k) => !Object.hasOwn(shape.regions[0]!, k)) ||
+        Object.keys(r).some((k) => k !== 'graph' && !Object.hasOwn(shape.regions[0]!, k)) ||
         !u32(r.id) ||
         ids.has(r.id)
       )
@@ -82,7 +95,8 @@ export function isWorldPlan(value: unknown): value is PlanDocument {
         [...r.name].length <= 48 &&
         !/[\x00-\x1f\x7f-\x9f]/.test(r.name) &&
         typeof r.enabled === 'boolean' &&
-        ['mountain', 'lake', 'forest', 'reserve'].includes(r.kind) &&
+        ['mountain', 'lake', 'forest', 'reserve', 'road', 'material'].includes(r.kind) &&
+        (!Object.hasOwn(r, 'graph') || isMaterialGraph(r.graph)) &&
         ['natural', 'bounded', 'exact'].includes(r.boundary) &&
         ring(r.outer) &&
         Array.isArray(r.holes) &&
@@ -122,6 +136,28 @@ export function parseWorldPlanPreview(value: unknown): PlanPreview {
     )
   )
     throw new Error('规划地表响应无效');
+  const { materials, roads, diagnostics, stats } = preview;
+  // Legacy snapshots only contain columns. A partial set of overlays would be misleading.
+  if ([materials, roads, diagnostics, stats].some((v) => v !== undefined)) {
+    const size = preview.columns.length;
+    if (
+      !Array.isArray(materials) ||
+      materials.length !== size ||
+      !materials.every((m) => m === null || isSurfaceMaterial(m)) ||
+      !Array.isArray(roads) ||
+      roads.length !== size ||
+      !roads.every((b, i) => typeof b === 'boolean' && !(b && preview.columns[i]![2])) ||
+      !Array.isArray(diagnostics) ||
+      !diagnostics.every((d) => typeof d === 'string') ||
+      !stats ||
+      !integer(stats.recomputedPages, 0, 64) ||
+      !integer(stats.reusedPages, 0, 64) ||
+      stats.recomputedPages + stats.reusedPages > 64 ||
+      !integer(stats.painted, 0, size) ||
+      !integer(stats.trees, 0, size)
+    )
+      throw new Error('规划材质或避让信息无效');
+  }
   return preview;
 }
 
