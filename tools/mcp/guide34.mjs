@@ -3,6 +3,18 @@
 import { randomUUID } from 'node:crypto';
 
 const hints = {
+  observe: [
+    '观察 查看编号 点位编号 锚点编号 编号图 观察点 observe',
+    '先观察，记住点编号和修订。targetId 是原候选编号。看整个选区时省略 targetId，随后 point 也省略。',
+  ],
+  point: [
+    '编号打点 编号点选 编号圈选 按编号分割 自动补点 编号补点 point',
+    '从同一范围的 observe 结果选编号。每次提交完整点组，最多 64 个互不重复的编号。拿到蒙版编号后用 review 复核。',
+  ],
+  review: [
+    '复核蒙版 检查漏选 检查误选 蒙版对照 复查蒙版 review',
+    '只读比较 point 生成的蒙版与目标。需修正时把蒙版编号作为 candidateId，再用 point 提交完整点组。不能代替用户确认。',
+  ],
   guide_mask: [
     '三维蒙版 蒙版 蒙板 正点 负点 正负点 共享点 多点圈选 mask foreground background',
     '同一个目标的多个正点都放入 positive。negative 排除邻物，shared 标记共墙。传完整的世界 XYZ 点集，合计最多 64 格。细化时先查详情并保留旧点，不替用户确认。',
@@ -46,7 +58,7 @@ export function guidedTools(tools) {
   const help = {
     name: 'owf_help',
     description:
-      '先用我。用中文或英文说目标，例如“商铺入库”。只查询当前选区，返回下一步可直接调用的 owf_run 参数。不要猜编号。',
+      '先用我。用中文或英文说目标，例如“商铺入库”。编号分割依次查 observe、point、review。只查询当前选区，返回下一步可直接调用的 owf_run 参数。不要猜编号。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -75,6 +87,7 @@ export function guidedTools(tools) {
   return guided ? [help, run] : [...tools, help, run];
 }
 const mutating = new Set([
+  'point',
   'guide_mask',
   'store_candidates',
   'undo_batch',
@@ -129,8 +142,28 @@ function intentOf(query) {
   return { q: positive.join(' ').trim(), onlyRead, denied, inspectMask };
 }
 function rank({ q, onlyRead, denied, inspectMask }, tools) {
+  // Match whole action names. In particular "preview" isn't a review and
+  // "checkpoint" must never become a point-writing request.
+  const numbered =
+    q.match(/\b(observe|point|review)\b/)?.[1] ??
+    (/复核蒙[版板]|检查[漏误]选|蒙[版板]对照|复查蒙[版板]/.test(q)
+      ? 'review'
+      : /观察|查看编号|点位编号|锚点编号|编号图|观察点/.test(q)
+        ? 'observe'
+        : /编号(?:打点|点选|圈选|补点|分割)|自动补点|用编号|按编号/.test(q)
+          ? 'point'
+          : undefined);
+  if (numbered && !denied.has(numbered)) {
+    if (numbered === 'point' && onlyRead) return ['observe'];
+    return [numbered];
+  }
   const scored = tools
-    .filter(({ name }) => !denied.has(name) && (!onlyRead || !mutating.has(name)))
+    .filter(
+      ({ name }) =>
+        !['observe', 'point', 'review'].includes(name) &&
+        !denied.has(name) &&
+        (!onlyRead || !mutating.has(name)),
+    )
     .map(({ name }) => {
       if (inspectMask && name === 'inspect_candidate') return { name, score: 100 };
       const score =
@@ -171,19 +204,19 @@ export async function guidedCall(name, args, tools, call) {
       !Object.hasOwn(hints, args.action)
     )
       return failure('请使用帮助中列出的动作，将参数放入 input');
-    const input = args.input ?? {};
+    const input = Object.hasOwn(args, 'input') ? args.input : {};
     if (!object(input)) return failure('input 必须是对象');
     const rule = tools.find((t) => t.name === args.action).inputSchema;
     const missing = (rule.required ?? []).filter((k) => !Object.hasOwn(input, k));
     if (
-      args.action === 'capture_slice' &&
+      ['capture_slice', 'observe'].includes(args.action) &&
       Object.hasOwn(input, 'axis') !== Object.hasOwn(input, 'level')
     ) {
       return {
         ...failure(
           '剖切需要同时传 axis（X、Y 或 Z）与 level（整数世界坐标），完整视图请同时省略。',
         ),
-        next: { tool: 'owf_help', arguments: { query: 'capture_slice' } },
+        next: { tool: 'owf_help', arguments: { query: args.action } },
       };
     }
     if (missing.length)
@@ -227,6 +260,7 @@ export async function guidedCall(name, args, tools, call) {
             : null;
   // p0_1 and p0_10 (also “首层单元 1” and “首层单元 10”) are different targets.
   const tokens = new Set(query.match(/[A-Za-z0-9_.:-]+/g) ?? []);
+  const namedIds = new Set(query.match(/\bp\d+_\d+\b/g) ?? []);
   const specified = rows.filter((r) => {
     if (tokens.has(r.id)) return true;
     if (!r.name) return false;
@@ -234,6 +268,10 @@ export async function guidedCall(name, args, tools, call) {
     return offset >= 0 && !/[0-9]/.test(query[offset + r.name.length] ?? '');
   });
   const pool = specified.length ? specified : rows;
+  const mentioned = rows.filter((r) => specified.includes(r) || namedIds.has(r.id));
+  const targets = mentioned.filter((r) => !r.mask);
+  const masks = mentioned.filter((r) => r.mask);
+  const offPage = [...namedIds].some((id) => !rows.some((r) => r.id === id));
   const matches = pool.filter(
     (r) =>
       r.ready === true &&
@@ -254,7 +292,8 @@ export async function guidedCall(name, args, tools, call) {
       if (key === 'opId') input.opId = randomUUID();
       if (key === 'batchId') input.batchId = snapshot.batchId;
       if (key === 'view') input.view = 'top';
-      if (key === 'candidateId' && pool.length === 1) input.candidateId = pool[0].id;
+      if (key === 'candidateId' && pool.length === 1 && action !== 'review')
+        input.candidateId = pool[0].id;
       if (
         key === 'candidateIds' &&
         action === 'store_candidates' &&
@@ -267,7 +306,63 @@ export async function guidedCall(name, args, tools, call) {
       )
         input.candidateIds = matches.map((m) => m.id);
     }
+    const options = {};
+    const views = ['top', 'front', 'back', 'left', 'right', 'bottom'];
+    const numbered = ['observe', 'point', 'review'].includes(action);
+    if (numbered) {
+      if (targets.length === 1) input.targetId = targets[0].id;
+      if (
+        action !== 'observe' &&
+        masks.length === 1 &&
+        (action === 'review' || masks[0].mask.editable)
+      )
+        input.candidateId = masks[0].id;
+      options.targetId = '原候选编号。省略时使用全局点编号，勿混用不同范围的编号。';
+      if (action === 'point') {
+        Object.assign(options, {
+          candidateId: '细化已有可编辑蒙版时填写，新建时省略',
+          positive: '至少一个同一目标的实心点编号，使用整数数组，不要传 XYZ',
+          negative: '排除相邻物体的点编号数组，可省略',
+          shared: '保留共墙的点编号数组，可省略',
+          autoFill: '含所传三组点在内的总数上限，1 至 64。省略时只使用给出的编号。',
+        });
+      } else {
+        options.view = views;
+        const named = query.toLowerCase().match(/\b(top|front|back|left|right|bottom)\b/)?.[1];
+        const view =
+          named ??
+          [/俯视|顶视|顶部/, /正视|正面/, /后视|背面/, /左视|左侧/, /右视|右侧/, /仰视|底视|底部/]
+            .map((re, i) => (re.test(query) ? views[i] : undefined))
+            .find(Boolean);
+        if (view) input.view = view;
+        else if (/截图|取图|看图|编号图|图像/.test(query)) input.view = 'top';
+        if (action === 'review')
+          options.candidateId = '填 point 返回的蒙版编号，不能用原候选编号替代';
+        else
+          Object.assign(options, {
+            axis: ['X', 'Y', 'Z'],
+            level: '剖切时与 axis 一起传整数世界格坐标',
+          });
+      }
+    }
     const needs = (schema.required ?? []).filter((k) => input[k] === undefined);
+    if (
+      numbered &&
+      (targets.length > 1 ||
+        (action === 'observe' && masks.length && !targets.length) ||
+        (offPage && (action !== 'review' || input.candidateId)))
+    ) {
+      // Never fall back to the full selection after an ambiguous or off-page
+      // target. The caller must request the next page or disambiguate first.
+      delete input.targetId;
+      needs.push('targetId');
+    }
+    if (
+      action === 'point' &&
+      !input.candidateId &&
+      (masks.length || /细化|继续|调整|refine|adjust/i.test(query))
+    )
+      needs.push('candidateId');
     if (action === 'guide_mask') {
       const target = specified.length === 1 ? specified[0] : undefined;
       if (target?.mask?.editable) input.candidateId = target.id;
@@ -278,8 +373,8 @@ export async function guidedCall(name, args, tools, call) {
       if (pool.length === 1) input.candidateId = pool[0].id;
       else needs.push('candidateId');
     }
-    if (action === 'capture_slice') {
-      if (specified.length === 1) input.candidateId = specified[0].id;
+    if (action === 'capture_slice' || action === 'observe') {
+      if (action === 'capture_slice' && specified.length === 1) input.candidateId = specified[0].id;
       const plane = /\b([xyz])\s*[=：:]\s*(-?\d+)\b/i.exec(query);
       if (plane && Number.isSafeInteger(Number(plane[2]))) {
         input.axis = plane[1].toUpperCase();
@@ -288,6 +383,7 @@ export async function guidedCall(name, args, tools, call) {
     }
     return {
       purpose: hints[action]?.[1],
+      ...(Object.keys(options).length ? { options } : {}),
       ...(action === 'guide_mask'
         ? {
             options: {
@@ -301,7 +397,7 @@ export async function guidedCall(name, args, tools, call) {
       ...(action === 'capture_slice'
         ? {
             options: {
-              view: ['top', 'front', 'back', 'left', 'right', 'bottom'],
+              view: views,
               candidateId: '可选的当前对象编号',
               axis: ['X', 'Y', 'Z'],
               level: '与 axis 同时传入的整数世界坐标',
@@ -313,6 +409,13 @@ export async function guidedCall(name, args, tools, call) {
       needs: needs.map((field) => ({ field, schema: schema.properties[field] })),
     };
   });
+  const primary = actions[0].arguments.action;
+  const numberedNext = {
+    observe: '核对 targetId 后调用 observe。保留点编号，接着用 owf_help 查询 point。',
+    point:
+      '先调用 observe 取得同一目标的点编号，补齐 needs 后再调用 point。不要用候选编号、像素或 XYZ 充当点。',
+    review: '使用 point 返回的蒙版编号作为 candidateId。需对照原候选时另填 targetId。',
+  }[primary];
   return {
     scope: '当前选区。先核对对象，再执行。只用返回的编号。',
     batchId: snapshot.batchId,
@@ -336,20 +439,36 @@ export async function guidedCall(name, args, tools, call) {
     nextOffset: snapshot.nextOffset,
     actions,
     ...(!query
-      ? { examples: ['查看对象', '商铺入库', '查找家具', '查看剖面', '批次进度', '撤回本批'] }
+      ? {
+          examples: [
+            '观察编号图',
+            '按编号分割',
+            '复核蒙版',
+            '查看对象',
+            '商铺入库',
+            '查找家具',
+            '查看剖面',
+            '批次进度',
+            '撤回本批',
+          ],
+        }
       : {}),
     ...(process.env.OWF_MCP_MODE !== 'classic'
       ? {
-          next: actions[0].needs.length
-            ? '补齐 needs 的字段。点位先取图，再用像素反查。'
-            : '核对选择后将第一项 arguments 交给 owf_run。',
+          next:
+            numberedNext ??
+            (actions[0].needs.length
+              ? '补齐 needs 的字段。点位先取图，再用像素反查。'
+              : '核对选择后将第一项 arguments 交给 owf_run。'),
           ...(snapshot.nextOffset != null
             ? { more: { tool: 'owf_help', arguments: { query, offset: snapshot.nextOffset } } }
             : {}),
         }
       : {}),
-    tip: !ids.length
-      ? '当前页没有可入库对象，请检查待核原因或尝试识别。'
-      : '仅在用户要求该动作时执行。补齐 needs 中的字段，重复请求沿用原 opId。',
+    tip: numberedNext
+      ? '每次只圈一个目标。先补齐 needs，若对象不在当前页请翻页。修改后重查修订，重试沿用相同参数和 opId。'
+      : !ids.length
+        ? '当前页没有可入库对象，请检查待核原因或尝试识别。'
+        : '仅在用户要求该动作时执行。补齐 needs 中的字段，重复请求沿用原 opId。',
   };
 }

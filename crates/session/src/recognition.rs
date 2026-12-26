@@ -1,5 +1,6 @@
 //! A bounded review of an immutable copy. References are X-fastest source slots,
 //! never positions in a filtered display list. The UI and MCP share this reducer.
+pub mod anchors;
 pub mod benchmark;
 mod prompts;
 mod trace;
@@ -29,6 +30,8 @@ pub struct Input {
 pub struct Action {
     pub op: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor_request: Option<anchors::Request>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pin_budget: Option<usize>,
     pub ids: Vec<String>,
     pub slots: Vec<usize>,
@@ -40,6 +43,12 @@ pub struct Action {
 }
 impl Action {
     fn validate_shape(&self) -> Result<()> {
+        if let Some(query) = &self.anchor_request {
+            if self.op != "guide" || !self.automatic {
+                return Err("编号锚点只接受自动引导请求".into());
+            }
+            query.check(self)?;
+        }
         if self
             .pin_budget
             .is_some_and(|n| self.op != "suggest" || !(1..=64).contains(&n))
@@ -469,20 +478,31 @@ impl Review {
                 }
                 // The solver validates all three groups together, including
                 // duplicates, known solid membership and the 64-point cap.
-                let mut c = guided_cut_cancellable(
-                    &self.scene,
-                    &a.slots,
-                    &a.negative,
-                    &a.shared,
-                    &mut cancel,
-                )?;
+                let mut pins = Guidance {
+                    anchor: None,
+                    positive: a.slots.clone(),
+                    negative: a.negative.clone(),
+                    shared: a.shared.clone(),
+                    edited: false,
+                };
+                let mut c = if let Some(query) = &a.anchor_request {
+                    self.point(items, target, query, &mut pins, &mut cancel)?
+                } else {
+                    guided_cut_cancellable(
+                        &self.scene,
+                        &a.slots,
+                        &a.negative,
+                        &a.shared,
+                        &mut cancel,
+                    )?
+                };
                 c.reasons.push("多点分割结果需人工确认".into());
                 let item = Item {
                     id: target.map_or_else(|| id(0), |i| items[i].id.clone()),
                     recommended_pins: Some(prompts::recommend(
                         &c.cells,
                         self.scene.size,
-                        !a.shared.is_empty() || c.kind == "unit",
+                        !pins.shared.is_empty() || c.kind == "unit",
                     )),
                     name: c.name,
                     kind: c.kind,
@@ -493,13 +513,7 @@ impl Review {
                     incomplete: c.incomplete,
                     manual: !a.automatic,
                     suggested: None,
-                    guidance: Some(Guidance {
-                        anchor: None,
-                        positive: a.slots.clone(),
-                        negative: a.negative.clone(),
-                        shared: a.shared.clone(),
-                        edited: false,
-                    }),
+                    guidance: Some(pins),
                 };
                 if let Some(i) = target {
                     items[i] = item;

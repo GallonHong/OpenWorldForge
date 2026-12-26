@@ -53,6 +53,7 @@ export type SmartAction = {
     | 'scan';
   ids?: string[];
   pinBudget?: number;
+  anchorRequest?: { targetId?: string; autoFill?: number };
   slots?: number[];
   negative?: number[];
   shared?: number[];
@@ -395,6 +396,18 @@ export class SmartJob {
       return view;
     }, signal);
   }
+  async advice(revision: number, targetId?: string, candidateId?: string) {
+    const scope = this.scope;
+    const probe = await invoke<Record<string, unknown>>('recognition_advice', {
+      scope,
+      revision,
+      targetId,
+      candidateId,
+    });
+    if (scope !== this.scope || revision !== this.state.revision)
+      throw Error('观察已过期，请重新取景');
+    return probe;
+  }
   private encode(item: SmartCandidate) {
     const blocked = saveRestriction(this.src, item.cells, false);
     if (blocked) throw Error(blocked);
@@ -609,6 +622,17 @@ export class SmartJob {
       const result = await prior.result;
       check();
       if (this.state.undone && !result.undone) throw Error('批次已撤销');
+      // An idempotent reply describes the original operation. After undo
+      // and branching its candidate ID can be reused for a different mask.
+      if (result.mask && result.revision !== this.state.revision) {
+        return {
+          ...result,
+          replayed: true,
+          stale: true,
+          currentRevision: this.state.revision,
+          next: '这是历史回执，不能继续操作旧蒙版编号。请重新 observe。',
+        };
+      }
       return { ...result, replayed: true };
     }
     if (Object.keys(this.operations).length + this.inflight.size >= 256)

@@ -3,6 +3,8 @@
 use owf_session::recognition::{Action, Input, Item, Review, View};
 use std::collections::BTreeSet;
 
+#[path = "p134_review/anchors.rs"]
+mod anchors;
 #[path = "p134_review/guide.rs"]
 mod guide;
 #[path = "p134_review/redo.rs"]

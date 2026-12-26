@@ -20,6 +20,37 @@
       "revision": "revision"
     }
   },
+  "observe": {
+    "description": "第一步，只读观察。返回可选点编号和当前修订。指定 targetId 看原候选，不指定就看整个选区。可传 view 取图，剖切时 axis 和 level 必须成对。",
+    "args": {
+      "targetId": "id?",
+      "view": "view?",
+      "axis": "axis?",
+      "level": "coordinate?"
+    }
+  },
+  "point": {
+    "description": "第二步，用 observe 在同一 targetId 下返回的编号圈一个目标。无 targetId 时只用全局编号。positive 至少一个，negative 排邻物，shared 标共墙。每次传完整三组编号，不能重复或传 XYZ。autoFill 是含已有点的总数上限，最大 64。新建时省略 candidateId，细化才传已有蒙版编号。结果待人工确认。",
+    "args": {
+      "batchId": "id",
+      "opId": "id",
+      "revision": "revision",
+      "positive": "pins",
+      "negative": "extraPins?",
+      "shared": "extraPins?",
+      "candidateId": "id?",
+      "targetId": "id?",
+      "autoFill": "pinBudget?"
+    }
+  },
+  "review": {
+    "description": "第三步，只读复核。candidateId 填 point 返回的蒙版编号，可用 targetId 对照原候选，传 view 看图。需要纠正时再用 point 提交完整点组。此动作不确认、不入库。",
+    "args": {
+      "candidateId": "id",
+      "targetId": "id?",
+      "view": "view?"
+    }
+  },
   "guide_mask": {
     "description": "用世界 XYZ 实心格给一个目标创建或细化三维蒙版。positive 为同一目标，negative 排除邻物，shared 保留共墙点。每次提交完整点集，合计最多 64 点。细化须给蒙版 candidateId。结果待人工确认。",
     "args": {

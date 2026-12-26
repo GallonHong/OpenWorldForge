@@ -3,7 +3,7 @@
 use super::{Guidance, Item, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn at(s: usize, size: [i32; 3]) -> [i32; 3] {
+pub(super) fn at(s: usize, size: [i32; 3]) -> [i32; 3] {
     let [x, _, z] = size.map(|v| v as usize);
     [(s % x) as i32, (s / x / z) as i32, (s / x % z) as i32]
 }
@@ -67,7 +67,7 @@ fn add(g: &mut Guidance, kind: Role, s: usize) {
     }
     .push(s)
 }
-fn total(g: &Guidance) -> usize {
+pub(super) fn total(g: &Guidance) -> usize {
     g.positive.len() + g.negative.len() + g.shared.len()
 }
 
@@ -102,13 +102,31 @@ pub(super) fn sample(
     index: usize,
     size: [i32; 3],
     budget: usize,
+    cancel: impl FnMut() -> bool,
+) -> Result<Guidance> {
+    extend(
+        items,
+        index,
+        size,
+        budget,
+        items[index].guidance.clone(),
+        cancel,
+    )
+}
+
+pub(super) fn extend(
+    items: &[Item],
+    index: usize,
+    size: [i32; 3],
+    budget: usize,
+    initial: Option<Guidance>,
     mut cancel: impl FnMut() -> bool,
 ) -> Result<Guidance> {
     if !(1..=64).contains(&budget) {
         return Err("总点数应为 1 到 64".into());
     }
     let item = &items[index];
-    let mut out = item.guidance.clone().unwrap_or_else(|| Guidance {
+    let mut out = initial.unwrap_or_else(|| Guidance {
         anchor: None,
         positive: vec![],
         negative: vec![],
@@ -172,10 +190,11 @@ pub(super) fn sample(
                 preferred.insert(i, Role::Include);
             }
         }
-        if let Some(&s) = g
-            .positive
-            .iter()
-            .find(|i| preferred.get(i) == Some(&Role::Include))
+        if out.positive.is_empty()
+            && let Some(&s) = g
+                .positive
+                .iter()
+                .find(|i| preferred.get(i) == Some(&Role::Include))
         {
             used.insert(s);
             out.positive.push(s);

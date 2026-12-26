@@ -61,6 +61,14 @@ fn valid_arg(kind: &str, v: &Value) -> bool {
         ),
         "axis" => matches!(v.as_str(), Some("X" | "Y" | "Z")),
         "coordinate" => coordinate(v),
+        "pinBudget" => matches!(v.as_u64(), Some(1..=64)),
+        "pins" | "extraPins" => v.as_array().is_some_and(|pins| {
+            let range = if kind == "pins" { 1..=64 } else { 0..=63 };
+            range.contains(&pins.len())
+                && pins
+                    .iter()
+                    .all(|n| matches!(n.as_u64(), Some(1..=1_000_000)))
+        }),
         "ids" | "group" => v.as_array().is_some_and(|a| {
             let low = if kind == "group" { 2 } else { 1 };
             (low..=256).contains(&a.len())
@@ -105,6 +113,15 @@ fn allowed(name: &str, args: &Value) -> bool {
             }
         })
         && (input.contains_key("level") == input.contains_key("axis"))
+        && (name != "point" || {
+            let mut seen = std::collections::BTreeSet::new();
+            let limit = args["autoFill"].as_u64().unwrap_or(64) as usize;
+            ["positive", "negative", "shared"]
+                .into_iter()
+                .filter_map(|k| args[k].as_array())
+                .flatten()
+                .all(|n| seen.insert(n.as_u64()) && seen.len() <= limit)
+        })
         && (name != "guide_mask" || {
             let mut seen = std::collections::BTreeSet::new();
             ["positive", "negative", "shared"]
@@ -452,11 +469,71 @@ mod tests {
         }
     }
     #[test]
+    fn numbered_tools_validate_roles_without_xyz_or_approval_fields() {
+        assert!(allowed("observe", &json!({})));
+        assert!(allowed(
+            "observe",
+            &json!({"targetId":"p0_1","axis":"Y","level":-64,"view":"bottom"})
+        ));
+        assert!(!allowed("observe", &json!({"level":-64})));
+        assert!(!allowed("observe", &json!({"view":"north"})));
+        assert!(allowed(
+            "review",
+            &json!({"candidateId":"m","targetId":"p0_1","view":"left"})
+        ));
+        assert!(!allowed("review", &json!({"targetId":"p0_1"})));
+        assert!(!allowed(
+            "review",
+            &json!({"candidateId":"m","confirm":true})
+        ));
+        let args = json!({"batchId":"b","opId":"id","revision":4,"positive":[1,65536],
+            "negative":[2],"shared":[3],"candidateId":"m","targetId":"p0_1","autoFill":4});
+        assert!(allowed("point", &args));
+        // Sparse source slots can exceed the 65,536 observed-cell budget.
+        for key in ["positive", "negative", "shared"] {
+            let mut sparse = args.clone();
+            sparse[key] = json!([65_537, 1_000_000]);
+            sparse["autoFill"] = json!(5);
+            assert!(allowed("point", &sparse));
+            sparse[key] = json!([1_000_001]);
+            assert!(!allowed("point", &sparse));
+        }
+        let full =
+            json!({"batchId":"b","opId":"q","revision":4,"positive":(1..=64).collect::<Vec<_>>()});
+        assert!(allowed("point", &full));
+        let mut overflow = full;
+        overflow["shared"] = json!([65]);
+        assert!(!allowed("point", &overflow));
+        for (key, value) in [
+            ("positive", json!([])),
+            ("positive", json!([0])),
+            ("positive", json!([1_000_001])),
+            ("positive", json!([[1, 2, 3]])),
+            ("negative", json!([1])),
+            ("shared", json!([2])),
+            ("shared", json!([4, 4])),
+            ("negative", json!([1.5])),
+            ("autoFill", json!(3)),
+            ("autoFill", json!(65)),
+            ("autoFill", json!(0)),
+            ("automatic", json!(false)),
+        ] {
+            let mut row = args.clone();
+            row[key] = value;
+            assert!(!allowed("point", &row), "{key}");
+        }
+    }
+
+    #[test]
     fn every_mutation_requires_the_exact_granted_batch() {
         let bridge = Bridge::default();
         let (port, rx) = start(&bridge, SCOPE);
         for (name, extra) in [
             ("scan_region", json!({})),
+            (
+                "point",
+                json!({"positive":[1],"negative":[65536],"shared":[],"autoFill":2}),
+            ),
             ("select_by_seeds", json!({"seeds":[[1,2,3]]})),
             (
                 "guide_mask",

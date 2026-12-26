@@ -17,14 +17,16 @@ const serverInfo = { name: 'OpenWorldForge Extraction', version: '1.0.0' };
 const capabilities = { tools: { listChanged: false } };
 const instructions =
   process.env.OWF_MCP_MODE === 'classic'
-    ? '目标限定为桌面选区。写入前读取修订和对象编号，按 opId 重试，跳过待核项。'
-    : '先用 owf_help(query=用户目标)。从 actions 选一个动作，把 arguments 原样传给 owf_run。若 needs 非空先补齐。不要猜编号、坐标或修订。超时先查进度，重试沿用相同 opId。操作完成后只报告成功数、待核数和原因。';
+    ? '目标限定为桌面选区。按编号分割时先 observe，再 point，最后 review。写入前读取修订和对象编号，按 opId 重试，跳过待核项。'
+    : '先用 owf_help(query=用户目标)。从 actions 选一个动作，把 arguments 原样传给 owf_run。按编号分割时依次查询 observe、point、review。若 needs 非空先补齐。不要猜编号、坐标或修订。超时先查进度，重试沿用相同 opId。操作完成后只报告成功数、待核数和原因。';
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const integer = (minimum, maximum) => ({ type: 'integer', minimum, maximum });
 const idSchema = { type: 'string', minLength: 1, maxLength: 128, pattern: '^[a-zA-Z0-9._:-]+$' };
 const array = (items, minItems, maxItems) => ({ type: 'array', items, minItems, maxItems });
 const coord = integer(-2147483648, 2147483647);
 const point = array(coord, 3, 3);
+// Anchor ids are one-based source slots, including gaps in sparse selections.
+const anchorNumber = integer(1, 1_000_000);
 const types = {
   id: idSchema,
   offset: integer(0, Number.MAX_SAFE_INTEGER),
@@ -40,6 +42,9 @@ const types = {
   seeds: array(point, 1, 32),
   anchors: array(point, 1, 64),
   extraAnchors: array(point, 0, 63),
+  pins: { ...array(anchorNumber, 1, 64), uniqueItems: true },
+  extraPins: { ...array(anchorNumber, 0, 63), uniqueItems: true },
+  pinBudget: integer(1, 64),
 };
 const catalog = JSON.parse(
   readFileSync(new URL('./extraction34-tools.json', import.meta.url), 'utf8'),
@@ -89,7 +94,20 @@ function callDesktop(name, args, signal) {
     Object.hasOwn(args, 'axis') !== Object.hasOwn(args, 'level') ||
     (name === 'select_by_seeds' && args.seeds.length > 1 && !args.candidateId)
   )
-    return failure('INVALID_REQUEST', '请核对参数、当前修订和候选编号。可用 owf_help 查询。');
+    return failure(
+      'INVALID_REQUEST',
+      name === 'point'
+        ? '使用 observe 返回的整数编号 1 至 1000000，至少一个正点。不要填 XYZ。请核对批次、操作号和修订。'
+        : '请核对参数、当前修订和候选编号。可用 owf_help 查询。',
+    );
+  if (name === 'point') {
+    const pins = [...args.positive, ...(args.negative ?? []), ...(args.shared ?? [])];
+    if (new Set(pins).size !== pins.length || pins.length > (args.autoFill ?? 64))
+      return failure(
+        'INVALID_REQUEST',
+        '三组编号不能重复，合计最多 64 个。autoFill 必须不小于本次提交的总点数。',
+      );
+  }
   if (name === 'guide_mask') {
     const all = [...args.positive, ...(args.negative ?? []), ...(args.shared ?? [])];
     if (all.length > 64 || new Set(all.map((p) => p.join(','))).size !== all.length)

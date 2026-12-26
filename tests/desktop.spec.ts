@@ -3578,6 +3578,7 @@ async function enterTopologyWindow(
   input: string,
   bounds: number[][],
   mode?: 'lossless' | 'training' | 'building',
+  locate?: number[],
 ) {
   const btn = (name: string) => page.getByRole('button', { name, exact: true });
   const field = (name: string) => page.getByLabel(name, { exact: true });
@@ -3588,7 +3589,9 @@ async function enterTopologyWindow(
     [0, 'X'],
     [2, 'Z'],
   ] as const)
-    await field('世界 ' + axis).fill(String(Math.floor((bounds[0]![k]! + bounds[1]![k]!) / 2)));
+    await field('世界 ' + axis).fill(
+      String(locate?.[k / 2] ?? Math.floor((bounds[0]![k]! + bounds[1]![k]!) / 2)),
+    );
   await btn('定位').click();
   await btn('提取建筑').click();
   for (const [i, label] of ['范围起点', '范围终点'].entries())
@@ -4010,3 +4013,114 @@ test('P0 blind benchmark records independent marks and reloads a manual referenc
     }
   });
 });
+
+test('P0 anchor-only MCP observes a numbered surface, expands prompts and reviews the same mask', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(90000);
+  await withDesktop(info.outputPath('anchor'), async (page) => {
+    await openGuidedShops(page);
+    const { port, secret } = await grantTestMcp(page);
+    await withMcp34(
+      port,
+      secret,
+      async (client) => {
+        const call = (action: string, input: Record<string, unknown> = {}) =>
+          client.call('owf_run', { action, input });
+        const overview = await call('observe');
+        expect(overview.candidates).toHaveLength(7);
+        const targetId = overview.candidates.find((c: { kind: string }) => c.kind === 'unit').id;
+        const shot = await call('observe', { targetId, view: 'top' });
+        expect(shot.labels.length).toBeGreaterThan(0);
+        const pick = (role: string) =>
+          shot.anchors.find((p: { role: string }) => p.role === role).id as number;
+        const attempt = {
+          batchId: shot.batchId,
+          revision: shot.revision,
+          opId: 'pins-1',
+          targetId,
+          positive: [pick('positive')],
+          negative: [pick('negative')],
+          shared: [pick('shared')],
+          autoFill: 8,
+        };
+        expect(
+          (await call('point', { ...attempt, positive: [1], opId: 'invalid' })).error,
+        ).toBeDefined();
+        const result = await call('point', attempt);
+        expect(result.mask).toMatchObject({ count: 210, incomplete: false, ready: false });
+        expect((await call('point', attempt)).replayed).toBe(true);
+        const candidateId = result.mask.id;
+        const reviewed = await call('review', { targetId, candidateId });
+        expect(reviewed).toMatchObject({
+          manualRequired: true,
+          pins: result.pins,
+          comparison: { retained: 210, added: 0, removed: 0 },
+        });
+        expect(Object.values(reviewed.pins).flat()).toHaveLength(8);
+        const next = await call('point', {
+          ...attempt,
+          candidateId,
+          revision: reviewed.revision,
+          opId: 'pins-2',
+          ...reviewed.pins,
+          autoFill: 12,
+        });
+        expect(next.mask).toMatchObject({ id: candidateId, count: 210, ready: false });
+        expect(Object.values(next.pins).flat()).toHaveLength(12);
+        expect(await call('point', attempt)).toMatchObject({
+          replayed: true,
+          stale: true,
+          currentRevision: next.revision,
+        });
+        const changed = await call('review', { candidateId, targetId, view: 'right' });
+        expect(changed).toMatchObject({
+          pins: next.pins,
+          comparison: { retained: 210, added: 0, removed: 0 },
+        });
+      },
+      'guided',
+    );
+  });
+});
+
+import { runAnchorTrial } from './mcp-anchor-trial';
+if (process.env.OWF_BLIND_CASES && process.env.OWF_BLIND_RUNNER && process.env.OWF_BLIND_OUTPUT) {
+  const cases = JSON.parse(process.env.OWF_BLIND_CASES) as {
+    id: string;
+    platform: string;
+    bounds: number[][];
+    geometry: boolean;
+    prompt: string;
+    locate: number[];
+  }[];
+  for (const c of cases)
+    test('P0 local anchor trial ' + c.id, async ({}, info) => {
+      test.setTimeout(200000);
+      if (!/^[A-Za-z0-9_-]+$/.test(c.id)) throw Error('Invalid trial id');
+      const input = (
+        c.platform === 'Java' ? process.env.OWF_P0_JAVA_ROOT : process.env.OWF_P0_BEDROCK_FILE
+      )!;
+      await withDesktop(info.outputPath('trial'), async (page) => {
+        await enterTopologyWindow(
+          page,
+          input,
+          c.bounds,
+          c.geometry ? 'lossless' : undefined,
+          c.locate,
+        );
+        const { port, secret } = await grantTestMcp(page);
+        await withMcp34(
+          port,
+          secret,
+          (client) =>
+            runAnchorTrial(
+              client,
+              process.env.OWF_BLIND_RUNNER!,
+              c.prompt,
+              resolve(process.env.OWF_BLIND_OUTPUT!, c.id + '.json'),
+            ),
+          'guided',
+        );
+      });
+    });
+}

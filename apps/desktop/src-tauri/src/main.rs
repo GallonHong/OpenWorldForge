@@ -544,6 +544,7 @@ fn main() {
             recognition::inspect_district,
             recognition::cancel_observation,
             recognition::review_candidates,
+            recognition::recognition_advice,
             recognition::end_recognition,
             bridge_probe,
             save_copy,

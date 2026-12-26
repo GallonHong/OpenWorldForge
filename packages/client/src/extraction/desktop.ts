@@ -5,6 +5,7 @@ type Command =
   | 'save_mask_trace'
   | 'review_benchmark'
   | 'review_candidates'
+  | 'recognition_advice'
   | 'end_recognition'
   | 'extraction_mcp_open'
   | 'extraction_mcp_close'

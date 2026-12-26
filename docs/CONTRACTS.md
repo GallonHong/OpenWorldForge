@@ -63,7 +63,9 @@
 
 ### 三维蒙版与本地纠错记录
 
-- 新增可选的候选 `suggested`，使用原窗口的 `positive`、`negative`、`shared` 索引。用户发起 `op="suggest"` 并给出一个原候选 ID，无需附带点位。Rust 复制原候选的成员与约束，新蒙版独立待核，不覆盖原件。撤销与重做保持原始分支。轨迹中建议步骤的来源为 `automatic`。MCP 仅经对象详情读取对应的 `suggestedPins` 世界坐标，使用普通 `guide_mask` 申请新蒙版，不能伪造人工确认。
+- 可选的候选 `suggested` 使用原窗口的 `positive`、`negative`、`shared` 索引。用户发起 `op="suggest"` 并给出一个原候选 ID，无需附带点位。Rust 复制原候选的成员与约束，新蒙版独立待核，不覆盖原件。撤销与重做保持原始分支。轨迹中建议步骤的来源为 `automatic`。MCP 可以经对象详情读取对应的 `suggestedPins` 世界坐标并使用 `guide_mask`，也可使用下述编号路径。
+- [编号路径](qa/P0-MCP-ANCHORS.md)复用 `review_candidates`。只读 `recognition_advice(scope,revision,targetId?,candidateId?)` 分别支持观察和蒙版复核，`targetId` 只能指原候选，`candidateId` 只能指蒙版。MCP 的三组编号先减一转换为快照格号。只有 `automatic=true` 的 `guide` 接受 `anchorRequest={targetId?,autoFill?}`。Rust 在同一历史位置重新推导可选编号，允许已有点、观察点与复核提示中的真实格。未知位置和互相冲突的约束均拒绝。自动填充和边界检查在同一次会话动作内完成。旧 XYZ 动作无需添加字段。
+- `review` 按实际成员计算增删、触边、孤立部件和顶底柱差异。原候选只作为对照，`consistent` 不等于批准。重复操作返回原回执，若修订已改变，蒙版回执额外带 `stale=true` 与 `currentRevision`。不得沿用此时可能已被复用的编号。
 - 候选与 MCP 对象详情可返回 `recommendedPins`。仅桌面人工发起的 `suggest` 接受可选 `pinBudget`，整数 1–64，表示三类点的目标总数。未修改的建筑或单元生成独立副本。未确认且未逐格改动的引导蒙版可在原位增加点数，不得覆写旧点。实际数量以返回的 `guidance` 三组长度为准。自动动作、过期修订、无效数量和无可用位置均不改历史。
 - 连续自动补点以开始补点的蒙版为基线。只接受完整范围内的一格相邻边界变化，累计增删格的对称差最多为基线的 10%。超限时保留原成员与新增点，提示手动修正。基线仅在会话中维护，撤销、重做和恢复由动作重建。人工重新提交三类点后可重新指定目标范围。
 - 有模式的标注在 `source` 中附带 `mode` 与非空的 `restricted`、`stripped` 和 `entityTypes`。这些索引保留局部上下文，确认集合不得包含受阻格，标注不写入实体 NBT。工作台使用 `owf.p134.topology-v3` 的新断点命名空间，旧分栋 ID 不重放到新边界，旧断点不自动迁移。

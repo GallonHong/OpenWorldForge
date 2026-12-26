@@ -13,6 +13,7 @@ import {
 } from '@owf/viewport';
 import { bounds, pos, slot } from '../../../../packages/client/src/extraction';
 import type { SmartAction, SmartCandidate, SmartJob } from './SmartJob';
+import { annotate } from './anchor-capture';
 import {
   entityReport,
   trainingWarning,
@@ -36,11 +37,13 @@ type Args = {
   revision?: number;
   batchId?: string;
   candidateId?: string;
+  targetId?: string;
+  autoFill?: number;
   candidateIds?: string[];
   seeds?: XYZ[];
-  positive?: XYZ[];
-  negative?: XYZ[];
-  shared?: XYZ[];
+  positive?: XYZ[] | number[];
+  negative?: XYZ[] | number[];
+  shared?: XYZ[] | number[];
   points?: XYZ[];
   view?: CaptureView;
   axis?: 'X' | 'Y' | 'Z';
@@ -210,6 +213,50 @@ export function dispatcher(job: SmartJob) {
           : {}),
       };
     }
+    if (name === 'observe' || name === 'review') {
+      const mask = name === 'review' ? job.candidate(args.candidateId!) : undefined;
+      const advice = await job.advice(revision, args.targetId, mask?.id);
+      signal.throwIfAborted();
+      const result: Record<string, unknown> = {
+        ...advice,
+        revision,
+        batchId,
+        ...capability(job, mask),
+      };
+      if (mask) {
+        result.mask = { ...summary(mask), incomplete: mask.incomplete };
+        if (!capability(job, mask).libraryAllowed) {
+          result.risks = [...(advice.risks as string[]), '该模式或受阻方块不允许入库'];
+          if (result.verdict === 'consistent') result.verdict = 'inspect';
+        }
+      }
+      if (!args.view && !args.axis) return result;
+      const axis = args.axis === 'X' ? 0 : args.axis === 'Y' ? 1 : 2;
+      const view = args.view ?? (['right', 'top', 'front'] as const)[axis];
+      // A missing roof or wing belongs to the comparison, not the mask.
+      // Draw the union and distinguish additions from omissions by colour.
+      const comparison = mask && args.targetId ? job.candidate(args.targetId) : undefined;
+      const blocks = mask ? job.group(mask) : job.blocks;
+      const source = captureSnapshot(
+        comparison ? [...new Set([...blocks, ...job.group(comparison)])] : blocks,
+      );
+      const frame = renderCapture(source, view, {
+        size: 512,
+        slice: args.level === undefined ? undefined : { axis, min: args.level, max: args.level },
+      });
+      const marked = annotate(
+        frame,
+        source.cells,
+        job.src.min,
+        job.src.size,
+        (advice.anchors ?? advice.suggestions ?? []) as { id: number; role: string }[],
+        mask && comparison
+          ? { mask: new Set(mask.cells), source: new Set(comparison.cells) }
+          : undefined,
+      );
+      last = { revision, source, frame };
+      return { ...result, view, frameId: frame.camera.frameId, size: frame.camera.size, ...marked };
+    }
     if (name === 'capture_slice') {
       const blocks = args.candidateId ? job.group(job.candidate(args.candidateId)) : job.blocks;
       if ((args.axis === undefined) !== (args.level === undefined))
@@ -265,13 +312,30 @@ export function dispatcher(job: SmartJob) {
       }
       let action: SmartAction;
       switch (name) {
+        case 'point': {
+          const fromIds = (v: number[] | XYZ[] = []) =>
+            v.map((n) => {
+              if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > 1_000_000)
+                throw Error('请使用观察中的锚点编号');
+              return n - 1;
+            });
+          action = {
+            op: 'guide',
+            ids: args.candidateId ? [args.candidateId] : [],
+            slots: fromIds(args.positive),
+            negative: fromIds(args.negative),
+            shared: fromIds(args.shared),
+            anchorRequest: { targetId: args.targetId, autoFill: args.autoFill },
+          };
+          break;
+        }
         case 'guide_mask':
           action = {
             op: 'guide',
             ids: args.candidateId ? [args.candidateId] : [],
-            slots: slots(args.positive!),
-            negative: slots(args.negative ?? []),
-            shared: slots(args.shared ?? []),
+            slots: slots(args.positive as XYZ[]),
+            negative: slots((args.negative ?? []) as XYZ[]),
+            shared: slots((args.shared ?? []) as XYZ[]),
           };
           break;
         case 'scan_region':
@@ -302,7 +366,7 @@ export function dispatcher(job: SmartJob) {
       last = undefined;
       const changed = catalogue(job, next.candidates, job.getSnapshot().saved);
       const mask =
-        name === 'guide_mask'
+        name === 'guide_mask' || name === 'point'
           ? next.candidates.find(
               (c) =>
                 c.guidance &&
@@ -311,6 +375,17 @@ export function dispatcher(job: SmartJob) {
                   : !v.candidates.some((old) => old.id === c.id)),
             )
           : undefined;
+      if (name === 'point' && mask?.guidance) {
+        const ids = (group: number[]) => group.map((s) => s + 1);
+        const g = mask.guidance;
+        return {
+          batchId,
+          revision: next.revision,
+          mask: { ...changed.summary(mask), incomplete: mask.incomplete },
+          pins: { positive: ids(g.positive), negative: ids(g.negative), shared: ids(g.shared) },
+          next: '用 review 核对 mask.id 和原 targetId。调整时提交完整三组编号，保留人工确认。',
+        };
+      }
       return {
         ...(mask
           ? {

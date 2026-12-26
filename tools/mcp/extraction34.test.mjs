@@ -102,7 +102,8 @@ test('classic tool calls and guided dispatch use identical bounded extraction ar
     };
     await withMcp34(port, secret, async (c) => {
       const names = await c.list();
-      assert.equal(names.length, 16);
+      assert.equal(names.length, 19);
+      assert.ok(['observe', 'point', 'review'].every((name) => names.includes(name)));
       assert.ok(names.includes('guide_mask'));
       assert.ok(names.includes('owf_help') && names.includes('store_candidates'));
       assert.deepEqual(await c.call('list_candidates'), snapshot);
@@ -150,7 +151,14 @@ test('protocol versions, bounded frames, closed tool list and image results', as
         const discovery = await rpc('server/discover', { _meta });
         assert.deepEqual(discovery.result.supportedVersions, ['2026-07-28']);
         assert.equal(discovery.result.resultType, 'complete');
-        assert.equal((await rpc('tools/list', { _meta })).result.tools.length, 16);
+        const tools = (await rpc('tools/list', { _meta })).result.tools;
+        assert.equal(tools.length, 19);
+        const fields = tools.find((t) => t.name === 'point').inputSchema.properties;
+        for (const key of ['positive', 'negative', 'shared']) {
+          assert.deepEqual(fields[key].items, { type: 'integer', minimum: 1, maximum: 1_000_000 });
+        }
+        assert.equal(fields.positive.maxItems, 64);
+        assert.equal(fields.autoFill.maximum, 64);
         assert.equal((await rpc('tools/list')).error.code, -32002);
         assert.equal((await rpc('initialize', init)).result.protocolVersion, init.protocolVersion);
         send({ method: 'notifications/initialized' });
@@ -284,4 +292,133 @@ test('guided mask validation checks signed XYZ pins across roles before dispatch
       'guided',
     );
   });
+});
+
+test('numbered point prompts are bounded across roles in direct and guided profiles', async () => {
+  const input = {
+    batchId: snapshot.batchId,
+    opId: 'point-1',
+    revision: 7,
+    positive: [1, 65536],
+    negative: [2],
+    shared: [3],
+    candidateId: 'p2_0',
+    targetId: 'p0_0',
+    autoFill: 12,
+  };
+  const all = Array.from({ length: 64 }, (_, i) => i + 1);
+  await fixture(async (port, received) => {
+    for (const mode of ['classic', 'guided']) {
+      await withMcp34(
+        port,
+        secret,
+        async (c) => {
+          const run = (action, params) =>
+            mode === 'classic'
+              ? c.call(action, params)
+              : c.call('owf_run', { action, input: params });
+          const before = received.length;
+          for (const patch of [
+            { batchId: undefined },
+            { opId: undefined },
+            { revision: undefined },
+            { positive: undefined },
+            { positive: [] },
+            { positive: [0] },
+            { positive: [1_000_001] },
+            { negative: [1_000_001] },
+            { shared: [1_000_001] },
+            { positive: [-1] },
+            { positive: [1.5] },
+            { positive: [1, 1] },
+            { positive: [[1, 2, 3]] },
+            { shared: [2] },
+            { negative: [1] },
+            { shared: [65536] },
+            { negative: [4, 4] },
+            { negative: all },
+            { shared: all },
+            { positive: all, negative: [65], shared: [], autoFill: 64 },
+            { autoFill: 3 },
+            { autoFill: 0 },
+            { autoFill: 65 },
+            { autoFill: 4.5 },
+            { autoFill: '5' },
+            { slot: 9 },
+            { targetId: '../other' },
+            { candidateId: null },
+            { automatic: false },
+            { confirm: true },
+          ]) {
+            assert.ok((await run('point', { ...input, ...patch })).error, JSON.stringify(patch));
+          }
+          for (const [name, args] of [
+            ['observe', { axis: 'Y' }],
+            ['observe', { level: 2 }],
+            ['observe', { candidateId: 'x' }],
+            ['observe', { view: 'north' }],
+            ['review', {}],
+            ['review', { candidateId: 'm', axis: 'X', level: 0 }],
+            ['review', { candidateId: 'm', opId: 'write' }],
+            ['review', { candidateId: 'm', confirm: true }],
+          ])
+            assert.ok((await run(name, args)).error);
+          assert.equal(received.length, before);
+          for (const args of [
+            input,
+            { ...input, autoFill: 4 },
+            { batchId: snapshot.batchId, opId: 'fresh', revision: 7, positive: [65536] },
+            { ...input, positive: [65_537, 1_000_000], negative: [999_999], shared: [70001] },
+            { ...input, negative: [1_000_000], shared: [65_537] },
+            { ...input, shared: [1_000_000] },
+            { ...input, positive: all, negative: [], shared: [], autoFill: 64 },
+            { ...input, positive: [1], negative: all.slice(1), shared: [], autoFill: 64 },
+          ]) {
+            const result = await run('point', args);
+            assert.deepEqual(result, { name: 'point', args });
+            assert.deepEqual(received.at(-1), result);
+          }
+        },
+        mode,
+      );
+    }
+  });
+});
+
+test('observation and review preserve image and full response in either MCP profile', async () => {
+  const labels = Array.from({ length: 64 }, (_, i) => ({ id: i + 1, role: 'anchor' }));
+  await fixture(
+    async (port, received) => {
+      for (const mode of ['classic', 'guided']) {
+        await raw(
+          port,
+          async ({ rpc }) => {
+            for (const [action, input] of [
+              ['observe', {}],
+              ['observe', { axis: 'X', level: 0 }],
+              ['observe', { targetId: 'p0_0', view: 'left', axis: 'Z', level: -100 }],
+              ['review', { candidateId: 'p1_0', targetId: 'p0_0', view: 'front' }],
+            ]) {
+              const params =
+                mode === 'classic'
+                  ? { name: action, arguments: input }
+                  : { name: 'owf_run', arguments: { action, input } };
+              const { result } = await rpc('tools/call', { _meta, ...params });
+              assert.deepEqual(received.at(-1), { name: action, args: input });
+              assert.equal(result.isError, false);
+              assert.deepEqual(result.structuredContent, { name: action, labels });
+              assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+              assert.deepEqual(result.content[1], {
+                type: 'image',
+                data: 'YWJj',
+                mimeType: 'image/png',
+              });
+            }
+          },
+          mode,
+        );
+      }
+    },
+    (socket, name) => socket.end(JSON.stringify({ name, labels, pngBase64: 'YWJj' }) + '\n'),
+  );
 });

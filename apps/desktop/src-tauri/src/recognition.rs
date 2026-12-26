@@ -126,6 +126,31 @@ pub async fn start_recognition(
     .map_err(|_| "识别任务中断")?
 }
 #[tauri::command]
+pub async fn recognition_advice(
+    studio: tauri::State<'_, Studio>,
+    scope: String,
+    revision: u32,
+    target_id: Option<String>,
+    candidate_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let state = studio.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let lock = state.session.lock().map_err(|_| "识别服务不可用")?;
+        let (_, review) = lock
+            .as_ref()
+            .filter(|(key, _)| key == &scope)
+            .ok_or("识别会话已切换")?;
+        review.advice(
+            revision,
+            target_id.as_deref(),
+            candidate_id.as_deref(),
+            || state.stale(&scope),
+        )
+    })
+    .await
+    .map_err(|_| "观察任务中断".to_owned())?
+}
+#[tauri::command]
 pub async fn review_candidates(
     studio: tauri::State<'_, Studio>,
     scope: String,

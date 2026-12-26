@@ -156,3 +156,63 @@ test('mask help keeps review read-only and only targets editable, explicit IDs',
   assert.deepEqual((await query('商铺入库'))[0].arguments.input.candidateIds, ['p0_1', 'p0_10']);
   assert.deepEqual((await query('保存 p2_0'))[0].arguments.input.candidateIds, ['p2_0']);
 });
+
+test('numbered discovery keeps the source target and editable mask separate', async () => {
+  const rows = [
+    ...candidates,
+    { id: 'p1_0', kind: 'unit', ready: false, mask: { editable: true } },
+    { id: 'p2_0', kind: 'unit', ready: true, mask: { editable: false } },
+  ];
+  const find = async (query) =>
+    (
+      await guidedCall('owf_help', { query }, tools, async (name) => {
+        assert.equal(name, 'list_candidates');
+        return { batchId: 'bound', revision: 6, candidates: rows };
+      })
+    ).actions[0];
+  assert.deepEqual((await find('observe')).arguments, { action: 'observe', input: {} });
+  for (const query of ['观察 p0_99', 'point p0_1 p0_2', 'observe p1_0']) {
+    const unresolved = await find(query);
+    assert.equal(unresolved.arguments.input.targetId, undefined);
+    assert.ok(unresolved.needs.some((n) => n.field === 'targetId'));
+  }
+  assert.equal((await find('point 目标：p0_1')).arguments.input.targetId, 'p0_1');
+  assert.deepEqual((await find('观察 p0_1 顶视图 Ｙ＝－６４')).arguments, {
+    action: 'observe',
+    input: { view: 'top', targetId: 'p0_1', axis: 'Y', level: -64 },
+  });
+  const fresh = await find('按编号分割 p0_1');
+  assert.equal(fresh.arguments.action, 'point');
+  assert.equal(fresh.arguments.input.targetId, 'p0_1');
+  assert.equal(fresh.arguments.input.candidateId, undefined);
+  assert.equal(fresh.arguments.input.batchId, 'bound');
+  assert.equal(fresh.arguments.input.revision, 6);
+  assert.ok(fresh.arguments.input.opId);
+  assert.deepEqual(
+    fresh.needs.map((n) => n.field),
+    ['positive'],
+  );
+  assert.match(fresh.options.autoFill, /64/);
+  const refine = await find('point p1_0 p0_10');
+  assert.equal(refine.arguments.input.targetId, 'p0_10');
+  assert.equal(refine.arguments.input.candidateId, 'p1_0');
+  assert.ok((await find('point p2_0')).needs.some((n) => n.field === 'candidateId'));
+  assert.deepEqual((await find('复核蒙版 p1_0 与 p0_1 右视图')).arguments, {
+    action: 'review',
+    input: { candidateId: 'p1_0', targetId: 'p0_1', view: 'right' },
+  });
+  assert.deepEqual(
+    (await find('review')).needs.map((n) => n.field),
+    ['candidateId'],
+  );
+  for (const q of ['不要按编号分割，只查进度', 'checkpoint', '只查看编号图，禁止自动补点']) {
+    assert.notEqual((await find(q)).arguments.action, 'point');
+  }
+  const invalid = await guidedCall(
+    'owf_run',
+    { action: 'observe', input: { axis: 'X' } },
+    tools,
+    () => assert.fail('invalid slice was forwarded'),
+  );
+  assert.equal(invalid.next.arguments.query, 'observe');
+});
