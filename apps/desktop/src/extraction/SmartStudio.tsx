@@ -1,0 +1,622 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+} from 'react';
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  Check,
+  ChevronRight,
+  CirclePause,
+  Clipboard,
+  Combine,
+  FolderPlus,
+  Download,
+  History,
+  Layers,
+  ListChecks,
+  Minus,
+  Play,
+  Plus,
+  Plug,
+  Redo2,
+  RefreshCcw,
+  RotateCcw,
+  ScanSearch,
+  Scissors,
+  Share2,
+  Undo2,
+  Unplug,
+  X,
+} from 'lucide-react';
+import { Dialog, Separator, ToolButton } from '@owf/ui';
+import type { AssetLibraryStore } from '@owf/client';
+import type { Snapshot } from '../../../../packages/client/src/extraction';
+import { SmartJob, explain, type SmartAction, type SmartCandidate } from './SmartJob';
+import { SmartSurface, chip } from './SmartSurface';
+import './smart-studio.css';
+
+const grantText = '授权整个提取窗口，可自动入库和撤回本批。关闭工作台或停用 MCP 即撤权。';
+const needsReview = (item: SmartCandidate) => item.incomplete || item.reasons.length > 0;
+const kinds = { building: '建筑', unit: '店铺', object: '内饰', set: '组合' };
+type Props = { src: Snapshot; library: AssetLibraryStore; onClose: () => void };
+
+export function SmartStudio({ src, library, onClose }: Props) {
+  const job = useMemo(() => new SmartJob(src, library), [src, library]);
+  const state = useSyncExternalStore(job.subscribe, job.getSnapshot);
+  const { candidates, busy, revision, connection, stopped, undone, saved } = state;
+  const [choice, choose] = useState<string>();
+  const [checked, check] = useState<string[]>([]);
+  const [points, setPoints] = useState<number[]>([]);
+  const [hover, mark] = useState<string>();
+  const [highlight, setHighlight] = useState<string>();
+  const [filter, setFilter] = useState(false);
+  const [logs, showLogs] = useState(false);
+  const [ask, setAsk] = useState<'undo' | 'new'>();
+  const [granting, grant] = useState(false);
+  const [feedback, say] = useState('');
+  const list = useRef<HTMLDivElement>(null);
+  const studio = useRef<HTMLDivElement>(null);
+  function focusCanvas() {
+    studio.current?.querySelector('canvas')?.focus({ preventScroll: true });
+  }
+  const remembered = useRef(new Map<string, string>());
+  const pending = candidates.filter(needsReview);
+  const visible = filter ? pending : candidates;
+  const active = visible.find((item) => item.id === choice) ?? visible[0];
+  const selected = checked.filter((id) => candidates.some((c) => c.id === id));
+  const parent = candidates.find((c) => c.id === active?.parent);
+  const children = active ? candidates.filter((c) => c.parent === active.id) : [];
+  const point = points.at(-1);
+  const child =
+    children.find((c) => point !== undefined && c.cells.includes(point)) ??
+    children.find((c) => c.id === remembered.current.get(active?.id ?? '')) ??
+    children[0];
+  const locked = !revision || busy || stopped || undone || granting;
+  const current = active ? [active.id] : [];
+  const lineage: SmartCandidate[] = [];
+  for (let item = active; item; item = candidates.find((c) => c.id === item?.parent))
+    lineage.unshift(item);
+  useEffect(() => {
+    void job.open().catch((e) => say(explain(e)));
+    return () => job.close();
+  }, [job]);
+  useEffect(() => say(''), [state.notice]);
+  useEffect(() => {
+    check((ids) => ids.filter((id) => candidates.some((c) => c.id === id)));
+    setHighlight(undefined);
+  }, [candidates]);
+  useLayoutEffect(() => {
+    const pane = list.current;
+    const row = pane?.querySelector<HTMLElement>('[data-active="true"]');
+    if (!pane || !row) return;
+    const y = row.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+    if (y < 0) pane.scrollTop += y;
+    else if (y + row.offsetHeight > pane.clientHeight)
+      pane.scrollTop += y + row.offsetHeight - pane.clientHeight;
+  }, [active?.id, filter]);
+  async function run(fn: () => Promise<unknown>) {
+    say('');
+    try {
+      await fn();
+    } catch (e) {
+      say(explain(e));
+    }
+  }
+  function select(id: string) {
+    const item = candidates.find((c) => c.id === id);
+    if (item?.parent) remembered.current.set(item.parent, id);
+    if (!item) return;
+    if (!visible.includes(item)) setFilter(false);
+    choose(id);
+  }
+  function edit(action: SmartAction) {
+    if (locked) return;
+    focusCanvas();
+    void run(async () => {
+      const next = await job.edit(action);
+      const added = next.candidates.find((n) => !candidates.some((c) => c.id === n.id));
+      if (action.op === 'focus' || action.op === 'split' || action.op === 'scan') {
+        setFilter(false);
+        choose(added?.id);
+      } else if (action.op === 'merge') {
+        choose(action.ids?.[0]);
+        check([]);
+      }
+      setPoints([]);
+    });
+  }
+  function level(id?: string) {
+    if (!id) return;
+    focusCanvas();
+    select(id);
+  }
+  function shortcut(e: KeyboardEvent) {
+    if (
+      e.nativeEvent.isComposing ||
+      e.defaultPrevented ||
+      e.repeat ||
+      e.altKey ||
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLSelectElement
+    )
+      return;
+    if (e.ctrlKey || e.metaKey) {
+      if (e.code !== 'KeyZ' && e.code !== 'KeyY') return;
+      const redo = e.code === 'KeyY' || e.shiftKey;
+      if (redo ? state.canRedo : state.history.length > 1) edit({ op: redo ? 'redo' : 'undo' });
+    } else if (e.key === 'Escape' && points.length) setPoints([]);
+    else if (e.code === 'BracketLeft') level(child?.id);
+    else if (e.code === 'BracketRight') level(parent?.id);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  function confirm() {
+    setAsk(undefined);
+    job.disableMcp();
+    if (ask === 'undo') void run(() => job.undoBatch());
+    else {
+      choose(undefined);
+      check([]);
+      setPoints([]);
+      remembered.current.clear();
+      setFilter(false);
+      void run(() => job.open(undefined, true));
+    }
+  }
+  async function copy(field: 'port' | 'secret') {
+    if (
+      !connection ||
+      job.getSnapshot().connection !== connection ||
+      connection.expiresAt <= Date.now()
+    )
+      return;
+    try {
+      await navigator.clipboard.writeText(String(connection[field]));
+      say(field === 'port' ? '已复制端口' : '已复制临时密钥，请仅提供给可信本机客户端');
+    } catch {
+      say('无法写入剪贴板，请检查系统权限');
+    }
+  }
+  function toggleMcp() {
+    if (connection) {
+      job.disableMcp();
+      say('MCP 已停用');
+      return;
+    }
+    grant(true);
+    void run(() => job.enableMcp()).finally(() => grant(false));
+  }
+  const all = visible.length > 0 && visible.every((c) => selected.includes(c.id));
+  const checkedPending = pending.filter((c) => selected.includes(c.id)).length;
+  const sameParent = selected.every(
+    (id) =>
+      candidates.find((c) => c.id === id)?.parent ===
+      candidates.find((c) => c.id === selected[0])?.parent,
+  );
+  return (
+    <>
+      <Dialog title="智能识别工作台" onClose={onClose}>
+        <div
+          ref={studio}
+          className="smart-studio"
+          data-revision={revision}
+          data-batch={state.batchId}
+          data-busy={busy}
+          data-stopped={stopped}
+          data-undone={undone}
+          onKeyDown={shortcut}
+        >
+          <div className="smart-row smart-head">
+            <strong title={src.source.displayName}>{src.source.displayName}</strong>
+            <span>
+              {src.size.join(' × ')} · {job.blocks.length.toLocaleString()} 格
+            </span>
+            <span className="smart-space" />
+            <ToolButton
+              icon={RefreshCcw}
+              label="重新识别"
+              disabled={locked || candidates.some((c) => c.manual)}
+              onClick={() => edit({ op: 'scan' })}
+            />
+            <ToolButton
+              icon={Undo2}
+              compact
+              label="撤销"
+              shortcut="Ctrl+Z"
+              disabled={locked || state.history.length <= 1}
+              onClick={() => edit({ op: 'undo' })}
+            />
+            <ToolButton
+              icon={Redo2}
+              compact
+              label="重做"
+              shortcut="Ctrl+Y"
+              disabled={locked || !state.canRedo}
+              onClick={() => edit({ op: 'redo' })}
+            />
+            <Separator />
+            <ToolButton
+              icon={History}
+              label="操作记录"
+              active={logs}
+              onClick={() => showLogs(!logs)}
+            />
+            <ToolButton
+              icon={connection ? Unplug : Plug}
+              label={connection ? '停用 MCP' : '启用 MCP'}
+              title={connection ? '停用 MCP 并撤销整个提取窗口的访问授权' : grantText}
+              active={!!connection}
+              disabled={!connection && locked}
+              onClick={toggleMcp}
+            />
+          </div>
+          {connection && (
+            <div className="smart-row smart-grant">
+              <span className="smart-port" data-port={connection.port}>
+                本机端口 {connection.port}
+              </span>
+              <span>
+                授权至 {new Date(connection.expiresAt).toLocaleTimeString()} ·{grantText}
+              </span>
+              <span className="smart-space" />
+              <ToolButton label="复制端口" icon={Clipboard} onClick={() => void copy('port')} />
+              <ToolButton
+                label="复制临时密钥"
+                icon={Clipboard}
+                onClick={() => void copy('secret')}
+              />
+            </div>
+          )}
+          <div className="smart-body">
+            <div className="smart-left">
+              <SmartSurface
+                job={job}
+                candidates={candidates}
+                active={active}
+                selected={points}
+                setPoints={setPoints}
+                mark={mark}
+                highlighted={highlight}
+                onSelect={select}
+                disabled={locked}
+              />
+              <div className="smart-row smart-points">
+                <span className="smart-count">选点 {points.length}</span>
+                <ToolButton
+                  label="清空点位"
+                  compact
+                  icon={X}
+                  shortcut="Esc"
+                  disabled={!points.length}
+                  onClick={() => setPoints([])}
+                />
+                <Separator />
+                <ToolButton
+                  label="识别单件"
+                  icon={ScanSearch}
+                  title="点选一个实心格，识别内饰与组合"
+                  disabled={locked || points.length !== 1}
+                  onClick={() => edit({ op: 'focus', slots: points })}
+                />
+                <ToolButton
+                  label="拆分"
+                  icon={Scissors}
+                  title="选中末级对象，再点 2 至 32 个主体点"
+                  disabled={
+                    locked ||
+                    !active ||
+                    children.length > 0 ||
+                    points.length < 2 ||
+                    points.length > 32
+                  }
+                  onClick={() => edit({ op: 'split', ids: current, slots: points })}
+                />
+                <ToolButton
+                  label="补选"
+                  icon={Plus}
+                  title="将点位加入当前对象"
+                  disabled={locked || !active || !points.length}
+                  onClick={() => edit({ op: 'add', ids: current, slots: points })}
+                />
+                <ToolButton
+                  label="扣除"
+                  icon={Minus}
+                  title="从当前对象扣除点位"
+                  disabled={locked || !active || !points.length}
+                  onClick={() => edit({ op: 'subtract', ids: current, slots: points })}
+                />
+                <ToolButton
+                  label="共享"
+                  icon={Share2}
+                  title="勾选至少两个同级对象，共享所选点位"
+                  disabled={locked || selected.length < 2 || !points.length || !sameParent}
+                  onClick={() => edit({ op: 'share', ids: selected, slots: points })}
+                />
+              </div>
+              <div className="smart-row smart-path">
+                <ToolButton
+                  label="缩小一级"
+                  icon={ArrowDownLeft}
+                  shortcut="["
+                  disabled={!child}
+                  onClick={() => level(child?.id)}
+                />
+                <ToolButton
+                  label="扩大一级"
+                  icon={ArrowUpRight}
+                  shortcut="]"
+                  disabled={!parent}
+                  onClick={() => level(parent?.id)}
+                />
+                <Separator />
+                <div>
+                  {lineage.map((item, i) => (
+                    <span key={item.id}>
+                      {i > 0 && <ChevronRight />}
+                      <button onClick={() => select(item.id)}>{item.name}</button>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div className="smart-side">
+              <div className="smart-row smart-listbar">
+                <Layers />
+                <strong>候选 {candidates.length}</strong>
+                <span className="smart-space" />
+                <ToolButton
+                  label="只看待核"
+                  icon={ListChecks}
+                  active={filter}
+                  onClick={() => setFilter(!filter)}
+                />
+                <span className="smart-warning">{pending.length}</span>
+              </div>
+              <div className="smart-row smart-checkbar">
+                <label>
+                  <input
+                    type="checkbox"
+                    aria-label="全选当前列表"
+                    checked={all}
+                    disabled={!visible.length || busy}
+                    onChange={() =>
+                      check(
+                        all
+                          ? selected.filter((id) => !visible.some((c) => c.id === id))
+                          : [...new Set([...selected, ...visible.map((c) => c.id)])],
+                      )
+                    }
+                  />
+                  已勾选 {selected.length}
+                </label>
+                <span className="smart-space" />
+                <ToolButton
+                  label="清空勾选"
+                  compact
+                  icon={X}
+                  disabled={!selected.length}
+                  onClick={() => check([])}
+                />
+                <ToolButton
+                  label="合并"
+                  icon={Combine}
+                  title="勾选两个或更多同级同类末级对象"
+                  disabled={locked || selected.length < 2 || !sameParent}
+                  onClick={() => edit({ op: 'merge', ids: selected })}
+                />
+              </div>
+              <div className="smart-list" ref={list} role="group" aria-label="识别候选">
+                {visible.map((item) => {
+                  const stored = saved.includes(item.id);
+                  return (
+                    <div
+                      className="smart-item"
+                      key={item.id}
+                      data-id={item.id}
+                      data-kind={item.kind}
+                      data-active={item === active}
+                      data-pending={needsReview(item)}
+                      data-incomplete={!!item.incomplete}
+                      data-saved={stored}
+                      data-hover={item.id === hover}
+                      onMouseEnter={() => setHighlight(item.id)}
+                      onMouseLeave={() => setHighlight(undefined)}
+                    >
+                      <input
+                        type="checkbox"
+                        aria-label={'勾选 ' + item.name}
+                        checked={selected.includes(item.id)}
+                        disabled={busy}
+                        onChange={(e) =>
+                          check(
+                            e.target.checked
+                              ? [...selected, item.id]
+                              : selected.filter((id) => id !== item.id),
+                          )
+                        }
+                      />
+                      <button
+                        type="button"
+                        aria-label={item.name}
+                        title={
+                          item.name + ' · ' + kinds[item.kind] + ' · ' + item.cells.length + ' 格'
+                        }
+                        aria-pressed={active === item}
+                        onClick={() => select(item.id)}
+                      >
+                        {item.parent && <span className="smart-child">└</span>}
+                        <i style={{ background: chip(candidates.indexOf(item)) }} />
+                        <span>{item.name}</span>
+                        <small>{item.cells.length} 格</small>
+                        {stored ? (
+                          <small className="smart-ok">已入库</small>
+                        ) : needsReview(item) ? (
+                          <small className="smart-warning">待核</small>
+                        ) : (
+                          <small>{item.manual ? '人工' : '可入库'}</small>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+                {!visible.length && (
+                  <p>
+                    {!revision
+                      ? '等待识别结果'
+                      : filter
+                        ? '没有待核项'
+                        : '未发现建筑，可点选实心格识别单件。'}
+                  </p>
+                )}
+              </div>
+              {active && (
+                <div className="smart-info">
+                  <div className="smart-row">
+                    <strong>
+                      {kinds[active.kind]} · {active.name}
+                    </strong>
+                    <span className="smart-space" />
+                    <ToolButton
+                      label="确认当前"
+                      icon={Check}
+                      disabled={
+                        locked || active.incomplete || (!active.reasons.length && active.manual)
+                      }
+                      title={
+                        active.incomplete
+                          ? '范围未知，请扩大范围后重新框选'
+                          : '已核对范围及依附关系，确认当前候选'
+                      }
+                      onClick={() => edit({ op: 'confirm', ids: current })}
+                    />
+                  </div>
+                  {active.incomplete && (
+                    <p className="smart-warning">
+                      范围未知，请扩大范围后重新框选，补齐来源再复核。
+                    </p>
+                  )}
+                  {active.reasons.map((reason, i) => (
+                    <p key={i} className="smart-warning">
+                      {reason}
+                    </p>
+                  ))}
+                  {active.evidence.map((text, i) => (
+                    <p key={i}>{text}</p>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="smart-row smart-report">
+            <output className="smart-status" title={feedback || state.notice}>
+              {feedback || state.notice}
+            </output>
+            <span>
+              {undone ? '已撤回' : stopped ? '已暂停' : busy ? '处理中' : 'r' + revision} · 已入库{' '}
+              {saved.length}
+            </span>
+          </div>
+          <div className="smart-row smart-actions">
+            <ToolButton
+              label="新建批次"
+              icon={Plus}
+              disabled={busy || granting}
+              onClick={() => setAsk('new')}
+            />
+            <ToolButton
+              label="撤回本批"
+              icon={RotateCcw}
+              disabled={busy || !revision || undone}
+              onClick={() => setAsk('undo')}
+            />
+            <ToolButton
+              label="停止"
+              icon={CirclePause}
+              disabled={!revision || stopped || undone}
+              onClick={() => void run(() => job.stop())}
+            />
+            <ToolButton
+              label="继续"
+              icon={Play}
+              disabled={!revision || busy || undone}
+              onClick={() => void run(() => job.resume())}
+            />
+            <span className="smart-space" />
+            {checkedPending > 0 && (
+              <span className="smart-warning">将跳过 {checkedPending} 件待核</span>
+            )}
+            <ToolButton
+              label="导出当前"
+              icon={Download}
+              disabled={locked || !active || needsReview(active)}
+              title="保存独立结构副本，不覆盖原地图"
+              onClick={() =>
+                active &&
+                void run(async () => {
+                  const path = await job.saveCopy(active.id);
+                  say('已保存 ' + path);
+                })
+              }
+            />
+            <ToolButton
+              label="当前入库"
+              icon={FolderPlus}
+              title={active?.reasons.length ? '请先解决当前待核项' : '只保存实心格，空隙不覆盖目标'}
+              disabled={locked || !active || needsReview(active) || saved.includes(active.id)}
+              onClick={() => void run(() => job.store(current))}
+            />
+            <ToolButton
+              label="勾选入库"
+              icon={ListChecks}
+              title="分别保存勾选的对象，跳过待核项"
+              disabled={locked || !selected.length || selected.length === checkedPending}
+              onClick={() => void run(() => job.store(selected))}
+            />
+          </div>
+        </div>
+      </Dialog>
+      {logs && (
+        <Dialog title="操作记录" onClose={() => showLogs(false)}>
+          <div className="smart-history">
+            <p>本批次 · {state.batchId}</p>
+            <ol>
+              {state.logs
+                .slice()
+                .reverse()
+                .map((text, i) => (
+                  <li key={i}>{text}</li>
+                ))}
+            </ol>
+          </div>
+        </Dialog>
+      )}
+      {ask && (
+        <Dialog
+          title={ask === 'undo' ? '撤回本批素材' : '新建识别批次'}
+          onClose={() => setAsk(undefined)}
+        >
+          <p>
+            {ask === 'undo'
+              ? '撤回本批新入库且未使用、未修改的素材，保留已使用或有变更的素材。'
+              : '重新识别并替换本次复核断点。已入库的素材保留。'}
+          </p>
+          <div className="smart-row">
+            <ToolButton label="取消" icon={X} onClick={() => setAsk(undefined)} />
+            <ToolButton
+              label={ask === 'undo' ? '确认撤回' : '确认新建'}
+              icon={Check}
+              onClick={confirm}
+            />
+          </div>
+        </Dialog>
+      )}
+    </>
+  );
+}

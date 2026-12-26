@@ -2739,3 +2739,207 @@ test('P1-33A/G four region files to detached warehouse and source revalidation',
     expect((await readFile(source)).equals(before)).toBe(true);
   });
 });
+
+import { verifyDeepseek34, withMcp34 } from './mcp34-driver';
+
+test('P1-34 six-shop desktop MCP discovery, execution, replay, restart and batch undo', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110_000);
+  const profile = info.outputPath('recognition');
+  const open = async (page: Page) => {
+    await page.getByRole('button', { name: '场景', exact: true }).click();
+    await page.getByRole('menuitem', { name: '智能识别 · 连排商街' }).click();
+    const studio = page.locator('.smart-studio');
+    await expect(studio.locator('.smart-item[data-kind=unit]')).toHaveCount(6);
+    await expect(studio).toHaveAttribute('data-busy', 'false');
+    return studio;
+  };
+  await withDesktop(profile, async (page) => {
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(e.message));
+    const studio = await open(page);
+    const btn = (name: string) => studio.getByRole('button', { name, exact: true });
+    await page.screenshot({ path: info.outputPath('shops.png') });
+    // Capture our own test grant in this isolated WebView, never touch the OS clipboard.
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        value: {
+          writeText: async (s: string) => {
+            (window as Window & { testGrant?: string }).testGrant = s;
+          },
+        },
+      });
+    });
+    await btn('启用 MCP').click();
+    const port = Number(await studio.locator('.smart-port').getAttribute('data-port'));
+    await btn('复制临时密钥').click();
+    const secret = await page.evaluate(() => {
+      const w = window as Window & { testGrant?: string };
+      const key = w.testGrant;
+      delete w.testGrant;
+      return key;
+    });
+    if (!secret) throw Error('Missing isolated MCP test grant');
+    if (process.env.OWF_TEST_DSH === '1') {
+      const result = await verifyDeepseek34(port, secret);
+      expect(result.total).toBe(7);
+      expect(result.readonly).toBe(true);
+    }
+    await withMcp34(
+      port,
+      secret,
+      async (client) => {
+        expect(await client.list()).toEqual(['owf_help', 'owf_run']);
+        const h = await client.call('owf_help', { query: '将这排商铺加入素材库' });
+        expect(h.total).toBe(7);
+        const act = h.actions.find(
+          (r: { arguments: { action: string } }) => r.arguments.action === 'store_candidates',
+        );
+        expect(act.arguments.input.candidateIds.length).toBe(6);
+        const [one, two] = await Promise.all([
+          client.call('owf_run', act.arguments),
+          client.call('owf_run', act.arguments),
+        ]);
+        const result = one.replayed ? two : one;
+        expect([one, two].filter((r) => r.replayed)).toHaveLength(1);
+        expect(result.skipped).toEqual([]);
+        expect(result.stored).toHaveLength(6);
+        expect((await client.call('owf_run', act.arguments)).replayed).toBe(true);
+        await expect(studio.locator('.smart-item[data-saved=true]')).toHaveCount(6);
+      },
+      'guided',
+    );
+    await withMcp34(port, secret, async (client) => {
+      const list = await client.call('list_candidates');
+      const { revision, batchId } = list;
+      const frame = await client.call('capture_slice', { view: 'top' });
+      expect(frame.size).toBe(320);
+      const point = await client.call('resolve_pixel', { frameId: frame.frameId, x: 160, y: 160 });
+      expect(point.hit.at[1]).toBe(70);
+      const wrong = await client.call('store_candidates', {
+        opId: 'wrong',
+        revision,
+        batchId: 'expired-batch',
+        candidateIds: [list.candidates[0].id],
+      });
+      expect(wrong.error).toBeTruthy();
+      const bad = await client.call('subtract_selection', {
+        opId: 'out',
+        batchId,
+        revision,
+        candidateId: list.candidates[1].id,
+        points: [[700, 0, -4]],
+      });
+      expect(bad.error).toBeTruthy();
+      const edit = await client.call('subtract_selection', {
+        opId: 'remove',
+        batchId,
+        revision,
+        candidateId: list.candidates[1].id,
+        points: [[-16, 65, -3]],
+      });
+      expect(edit.revision).toBe(revision + 1);
+      const stale = await client.call('resolve_pixel', { frameId: frame.frameId, x: 160, y: 160 });
+      expect(stale.error).toBeTruthy();
+      const old = await client.call('stop_batch', { opId: 'old', revision, batchId });
+      expect(old.error).toBeTruthy();
+      const stop = await client.call('stop_batch', {
+        opId: 'ok',
+        revision: edit.revision,
+        batchId,
+      });
+      expect(stop.stopped).toBe(true);
+    });
+    await btn('停用 MCP').click();
+    await btn('继续').click();
+    await btn('撤销').click();
+    await expect(studio.locator('.smart-item[data-saved=true]')).toHaveCount(6);
+    await expect(studio).toHaveAttribute('data-busy', 'false');
+    expect(problems).toEqual([]);
+  });
+  await withDesktop(profile, async (page) => {
+    const studio = await open(page);
+    await expect(studio.locator('.smart-item[data-saved=true]')).toHaveCount(6);
+    await studio.getByRole('button', { name: '撤回本批' }).click();
+    await page.getByRole('button', { name: '确认撤回' }).click();
+    await expect(studio).toHaveAttribute('data-undone', 'true');
+    await expect(studio.locator('.smart-item[data-saved=true]')).toHaveCount(0);
+    await studio.getByRole('button', { name: '新建批次' }).click();
+    await page.getByRole('button', { name: '确认新建' }).click();
+    await studio.locator('.smart-item[data-kind=unit] button').first().click();
+    await studio.getByRole('button', { name: '当前入库' }).click();
+    await expect(studio.locator('.smart-item[data-saved=true]')).toHaveCount(1);
+  });
+});
+test('P1-34 select an ornament, expand and shrink a furniture group without collecting the wall', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  await withDesktop(info.outputPath('furniture'), async (page) => {
+    const btn = (name: string) => page.getByRole('button', { name, exact: true });
+    await btn('场景').click();
+    await page.getByRole('menuitem', { name: '智能识别 · 靠墙书桌' }).click();
+    const studio = page.locator('.smart-studio');
+    await expect(studio).toHaveAttribute('data-busy', 'false');
+    const canvas = page.getByLabel('智能识别视图');
+    const r = (await canvas.boundingBox())!;
+    await canvas.click({ position: { x: (r.width * 4.5) / 13, y: (r.height * 3.5) / 11 } });
+    await btn('识别单件').click();
+    await expect(studio.locator('.smart-item[data-active=true]')).toHaveAttribute(
+      'data-kind',
+      'object',
+    );
+    const single = await studio.locator('.smart-item[data-active=true]').getAttribute('data-id');
+    await btn('扩大一级').click();
+    await expect(studio.locator('.smart-item[data-active=true]')).toHaveAttribute(
+      'data-kind',
+      'set',
+    );
+    await btn('缩小一级').click();
+    await expect(studio.locator('.smart-item[data-active=true]')).toHaveAttribute(
+      'data-id',
+      single!,
+    );
+    await page.screenshot({ path: info.outputPath('furniture.png') });
+    if (await btn('确认当前').isEnabled()) await btn('确认当前').click();
+    await btn('导出当前').click();
+    const report = studio.locator('.smart-status');
+    await expect(report).toHaveText(/extraction-\d+\.schem/);
+    const file = (await report.innerText()).replace(/^已保存 /, '');
+    expect(file).toMatch(/OpenWorldForge[\\/]Exports[\\/]extraction-\d+\.schem$/);
+    const bytes = await readFile(file);
+    const decoded = await decodeSchematic(bytes);
+    expect(decoded.blocks).toHaveLength(1);
+    expect(decoded.blocks[0]?.state).toBe('minecraft:potted_fern');
+    if ((await readFile(file)).equals(bytes)) await unlink(file);
+    await btn('当前入库').click();
+    await expect(studio.locator('.smart-item[data-saved=true]')).toHaveCount(1);
+  });
+});
+
+test('P1-34 browser reads beyond the active 3x3 window and reopens a sparse selection', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(90000);
+  await withDesktop(info.outputPath('extended-window'), async (page) => {
+    const root = info.outputPath('CrossWindow');
+    await writeWorldFixture(root, 1024);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await button('浏览完整世界').click();
+    await page.locator('[data-world-folder]').setInputFiles(root);
+    await expect(page.getByLabel('主世界地图', { exact: true })).toBeVisible();
+    await button('提取建筑').click();
+    const set = async (field: string, x: number, y: number, z: number) => {
+      for (const [axis, value] of Object.entries({ X: x, Y: y, Z: z }))
+        await page.getByLabel(field + axis, { exact: true }).fill(String(value));
+    };
+    await set('范围起点', -32, 64, -16);
+    await set('范围终点', 31, 65, 15);
+    await button('添加扣除坐标').click();
+    await set('扣除1起点', 0, 65, 0);
+    await set('扣除1终点', 0, 65, 0);
+    await button('核对选区').click();
+    await expect(page.locator('.wb-extraction')).toContainText(/2048.*显式空气 2047.*扣除 1/);
+    await button('记住选区').click();
+    await button('核验并恢复选区').click();
+    await button('送入单栋工作台').click();
+    await expect(page.locator('.ex-head')).toContainText('64 × 2 × 32');
+  });
+});

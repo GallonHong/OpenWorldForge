@@ -3,6 +3,7 @@ import { Scissors, X } from 'lucide-react';
 import { ToolButton } from '@owf/ui';
 import type { XYZ } from '@owf/client';
 import {
+  outsideWindow,
   parseBookmark,
   selectionSize,
   type ExtractionSelection,
@@ -184,7 +185,10 @@ export function useWorldExtraction(
         </button>
         <button onClick={() => void restore()}>核验并恢复选区</button>
       </div>
-      <p>拖动框选或填写两个对角坐标，起止格均包含。扣除单格时填相同坐标。仅提取当前 3 × 3 区块。</p>
+      <p>
+        拖动框选或填写两个对角坐标，起止格均包含。超出当前 3 × 3 区块时自动补读，水平各轴最多 128
+        格，总计最多 65,536 格。
+      </p>
       <div className="wb-boxes">
         <BoxFields
           name="范围"
@@ -215,7 +219,14 @@ export function useWorldExtraction(
         ))}
       </div>
       <div className="wb-row">
-        {dims ? <span>{dims.join(' × ')} 格</span> : <span className="wb-error">{error}</span>}
+        {dims ? (
+          <span>
+            {outsideWindow(view.center, selection) && '跨窗口街区 · '}
+            {dims.join(' × ')} 格
+          </span>
+        ) : (
+          <span className="wb-error">{error}</span>
+        )}
         <button
           disabled={!dims}
           onClick={async () => {

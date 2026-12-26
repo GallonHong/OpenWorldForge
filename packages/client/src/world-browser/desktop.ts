@@ -3,6 +3,7 @@ import { parsePreview, type VoxelPreview } from '../voxels';
 import { chunkKey, locateWorldCoord } from './coords';
 import { WorldTileCoordinator } from './tile-coordinator';
 import {
+  outsideWindow,
   selectionSize,
   validateExtraction,
   type Extracted,
@@ -213,7 +214,8 @@ export class DesktopWorld {
     return view;
   }
 
-  private async verifyWindow([x, z]: Coord, signal: AbortSignal) {
+  private async verifyWindow([x, z]: Coord, signal: AbortSignal, selection: ExtractionSelection) {
+    selectionSize(selection);
     if (this.closed) throw new Error('只读浏览已结束');
     // Bypass both LRUs. File metadata alone is not evidence of unchanged chunks.
     const fresh = await openWorldSource(this.files, signal);
@@ -226,8 +228,8 @@ export class DesktopWorld {
     const records = present.map((r) => [r.chunk, r.record?.length ?? 0]);
     const parts = present.map((r) => r.record ?? new Uint8Array());
     const { chunkX, chunkZ } = locateWorldCoord(x, z);
-    const center = [chunkX, chunkZ];
-    const fingerprint = await digest(
+    const center: Coord = [chunkX, chunkZ];
+    let fingerprint = await digest(
       frame(
         {
           version: 1,
@@ -240,12 +242,61 @@ export class DesktopWorld {
         parts,
       ),
     );
+    let district: [Coord, number][] | undefined;
+    if (outsideWindow([x, z], selection)) {
+      district = [];
+      const [[x0, , z0], [x1, , z1]] = selection.bounds;
+      const lo = locateWorldCoord(x0, z0),
+        hi = locateWorldCoord(x1, z1);
+      // The native reader verifies the original window as an exact byte
+      // prefix. Include each additional selected Java chunk exactly once.
+      // Bedrock already has a pinned full index verified by sourceId above.
+      const extra: Uint8Array[] = [];
+      let size = parts.reduce((n, p) => n + p.length, 0);
+      if (java) {
+        for (let cz = lo.chunkZ; cz <= hi.chunkZ; cz += 3) {
+          for (let cx = lo.chunkX; cx <= hi.chunkX; cx += 3) {
+            const tiles = await fresh.readWindow((cx + 1) * 16, (cz + 1) * 16, signal);
+            for (const tile of tiles) {
+              const [tx, tz] = tile.chunk;
+              if (
+                tx > hi.chunkX ||
+                tz > hi.chunkZ ||
+                (Math.abs(tx - chunkX) <= 1 && Math.abs(tz - chunkZ) <= 1)
+              )
+                continue;
+              if (tile.status !== 'loaded' || !tile.record)
+                throw new Error(
+                  `街区补读失败（区块 ${tx}, ${tz}）· ${tile.diagnostic ?? '区块未生成'}`,
+                );
+              size += tile.record.length;
+              if (size > 16 * 1024 * 1024) throw new Error('街区区块记录超过 16 MiB，请缩小选区');
+              district.push([tile.chunk, tile.record.length]);
+              extra.push(tile.record);
+            }
+          }
+        }
+      }
+      fingerprint = await digest(
+        frame(
+          {
+            version: 2,
+            fingerprint,
+            bounds: selection.bounds,
+            subtract: selection.subtract,
+            district,
+          },
+          extra,
+        ),
+      );
+      parts.push(...extra);
+    }
     signal.throwIfAborted();
-    return { fingerprint, records, parts, center };
+    return { fingerprint, records, parts, center, district };
   }
 
   async verifyBookmark(saved: WindowBookmark, signal: AbortSignal) {
-    const { fingerprint } = await this.verifyWindow(saved.center, signal);
+    const { fingerprint } = await this.verifyWindow(saved.center, signal, saved.selection);
     if (this.closed || fingerprint !== saved.fingerprint)
       throw new Error('原窗口内容不匹配，未恢复选区。请重新选择原始世界快照');
   }
@@ -265,7 +316,11 @@ export class DesktopWorld {
       this.published === published &&
       this.cache.getGeneration() === local;
     if (!published || !current()) throw new Error('窗口已过期，请刷新后重新选择');
-    const { fingerprint, records, parts, center } = await this.verifyWindow(view.center, signal);
+    const { fingerprint, records, parts, center, district } = await this.verifyWindow(
+      view.center,
+      signal,
+      selection,
+    );
     if (!current() || (expected && fingerprint !== expected))
       throw new Error('原始来源或窗口已变化，请重新核对');
     const generation = nextGeneration();
@@ -275,6 +330,7 @@ export class DesktopWorld {
         generation,
         center,
         records,
+        district,
         mesh: false,
         extract: {
           bounds: selection.bounds,

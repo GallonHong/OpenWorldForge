@@ -117,7 +117,10 @@ import { useBuild } from './free-build/useBuild';
 import { outputProjectStructure } from '../../../packages/client/src/free-build/output';
 import { WorldBrowser } from './world-browser';
 import { ExtractionStudio } from './extraction/ExtractionStudio';
+import { recognitionSample } from '../../../packages/client/src/extraction/recognition-samples';
+import { digest as sourceDigest } from '../../../packages/client/src/world-browser/source';
 import {
+  slot as extractionSlot,
   exampleShops,
   extractSelection,
   sourceBlocks,
@@ -245,6 +248,7 @@ function App() {
   const { visible: sidebar, toggle: toggleSidebar } = workspace;
   const [dialog, setDialog] = useState<DialogName>();
   const [extracted, setExtracted] = useState<Snapshot>();
+  const [smart, setSmart] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [librarySelection, setLibrarySelection] = useState<{ id: number; target: XYZ }>();
   const masters = useRef(new Map<number, LinkedSource>());
@@ -312,21 +316,56 @@ function App() {
     setLoadError('');
     setDialog(name);
   }
-  function inspectBuilding(src: Snapshot) {
+  function inspectBuilding(src: Snapshot, automatic = false) {
+    setSmart(automatic);
     sourceBlocks(src);
     viewer.current?.cancelBuildStroke();
     setLibraryOpen(false);
     setExtracted(src);
     setDialog('单栋提取');
   }
-  async function extractActive() {
+  async function currentSnapshot(spec: Parameters<typeof extractSelection>[2]) {
+    if (!world || !edit) throw Error('工程已关闭');
+    const src = await extractSelection(edit.token, edit.revision, spec, world.input.name);
+    const input = world.input;
+    // Persist only a digest. Distinguish separate projects containing an identical selection.
+    const project =
+      input.projectFolder ??
+      (input.bytes.length ? await sourceDigest(input.bytes) : src.fingerprint);
+    src.fingerprint = await sourceDigest(
+      new TextEncoder().encode(JSON.stringify([input.name, project])),
+    );
+    return src;
+  }
+  async function inspectNearbyObject() {
+    if (!world || !edit || !activeBox || busy || pending || selection.checking) return;
+    const point = activeBox.min;
+    const bounds = projectBounds ?? world.data;
+    const min = point.map((n, i) => Math.max(n - 8, bounds.min[i]!)) as XYZ;
+    const max = point.map((n, i) => Math.min(n + 8, bounds.max[i]!)) as XYZ;
+    setBusy(true);
+    setLoadError('');
+    try {
+      const selection = selectionStep(undefined, null, { min, max }, 'replace', false);
+      const src = await currentSnapshot(selection);
+      const focusSlot = extractionSlot(point, src.size, src.min);
+      if (!src.cells.some(([i, p]) => i === focusSlot && p > 0))
+        throw Error('请先点中一件家具或装饰的实心方块');
+      inspectBuilding({ ...src, focusSlot }, true);
+    } catch (e) {
+      setLoadError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function extractActive(automatic = false) {
     if (!edit || !world || !activeBox || busy || pending || selection.checking) return;
     const spec =
       selection.selected?.spec ?? selectionStep(undefined, null, activeBox, 'replace', false);
     setBusy(true);
     setLoadError('');
     try {
-      inspectBuilding(await extractSelection(edit.token, edit.revision, spec, world.input.name));
+      inspectBuilding(await currentSnapshot(spec), automatic);
     } catch (e) {
       setLoadError(String(e));
     } finally {
@@ -1157,6 +1196,32 @@ function App() {
                       disabled: !edit || !activeBox || busy || !!pending || selection.checking,
                     },
                     {
+                      label: '智能识别当前选区…',
+                      run: () => void extractActive(true),
+                      disabled: !edit || !activeBox || busy || !!pending || selection.checking,
+                    },
+                    {
+                      label: '识别点中内饰 · 周围 8 格',
+                      run: () => void inspectNearbyObject(),
+                      disabled:
+                        !edit ||
+                        !activeBox ||
+                        !activeBox.min.every((v, i) => v === activeBox.max[i]) ||
+                        busy ||
+                        !!pending ||
+                        selection.checking,
+                    },
+                    {
+                      label: '智能识别 · 连排商街',
+                      run: () => inspectBuilding(recognitionSample('shops'), true),
+                      disabled: busy || !!pending,
+                    },
+                    {
+                      label: '智能识别 · 靠墙书桌',
+                      run: () => inspectBuilding(recognitionSample('desk'), true),
+                      disabled: busy || !!pending,
+                    },
+                    {
                       label: '共墙双店 · 分栋示例',
                       run: () => inspectBuilding(exampleShops(true)),
                       disabled: busy || !!pending,
@@ -1957,6 +2022,8 @@ function App() {
       {dialog === '单栋提取' && extracted ? (
         <ExtractionStudio
           src={extracted}
+          library={libraryStore.current ?? undefined}
+          smart={smart}
           onClose={closeExtraction}
           onOpen={openExtractedCopy}
           onStore={async (name, bytes) => {

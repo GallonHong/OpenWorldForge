@@ -15,6 +15,99 @@ async function makeSchem(block: string) {
   return encodeSchematic(doc, [{ x: 0, y: 0, z: 0, state: block }]);
 }
 
+describe('local extraction batches', () => {
+  it('records concurrent attempts once, shares across batches and restores without reviving requests', async () => {
+    const backend = new MemoryLibraryBackend();
+    const store = new AssetLibraryStore(backend);
+    const reopened = new AssetLibraryStore(backend);
+    const input = { name: 'shop.schem', bytes: await makeSchem('minecraft:stone') };
+    const [ref, retry] = await Promise.all([
+      store.storeExtracted('a', 'op', input),
+      reopened.storeExtracted('a', 'op', input),
+    ]);
+    expect(retry).toEqual(ref);
+    expect(await reopened.extractionReceipts('a')).toEqual([{ opId: 'op', ...ref }]);
+    expect(await reopened.storeExtracted('b', 'op', input)).toEqual(ref);
+    expect((await store.listAssets()).total).toBe(1);
+    await expect(
+      store.storeExtracted('a', 'op', { ...input, bytes: await makeSchem('minecraft:glass') }),
+    ).rejects.toThrow('内容');
+    expect(await reopened.undoExtraction('a')).toEqual({ removed: 0, preserved: 1 });
+    expect(await store.extractionUndone('a')).toBe(true);
+    expect(await store.extractionReceipts('a')).toEqual([]);
+    expect(await store.getOriginalBytes(ref)).toEqual(input.bytes);
+    expect(await store.undoExtraction('b')).toEqual({ removed: 1, preserved: 0 });
+    expect((await reopened.listAssets()).total).toBe(0);
+    await expect(store.getVersion(ref)).rejects.toThrow('不存在');
+    expect(await store.undoExtraction('b')).toEqual({ removed: 0, preserved: 0 });
+    expect(await reopened.restoreExtracted('op')).toEqual(ref);
+    expect(await store.getOriginalBytes(ref)).toEqual(input.bytes);
+    await expect(store.storeExtracted('b', 'other', input)).rejects.toThrow('撤回');
+    await expect(store.storeExtracted('c', 'op', input)).rejects.toThrow('撤回');
+  });
+
+  it('preserves subsequent metadata edits, placement, version upgrades and manual removal', async () => {
+    const store = new AssetLibraryStore(new MemoryLibraryBackend(), () => 1735689600000);
+    const input = { name: 'room.schem', bytes: await makeSchem('minecraft:stone') };
+    const create = (id: string) => store.storeExtracted('batch', id, input);
+    const renamed = await create('rename');
+    await store.renameAsset(renamed.assetId, '新名字');
+    const tagged = await create('tag');
+    await store.setTags(tagged.assetId, ['建筑', '室内']);
+    const starred = await create('star');
+    await store.setFavorite(starred.assetId, true);
+    await store.setFavorite(starred.assetId, false);
+    const used = await create('used');
+    await store.toAssetPayload(used);
+    const upgraded = await create('upgrade');
+    await store.createVersion(upgraded.assetId, {
+      ...input,
+      bytes: await makeSchem('minecraft:dirt'),
+    });
+    const deleted = await create('deleted');
+    await store.removeAsset(deleted.assetId);
+    await expect(create('deleted')).rejects.toThrow('移除');
+    await create('untouched');
+    expect((await store.undoExtraction('batch')).removed).toBe(1);
+    expect((await store.listAssets()).total).toBe(5);
+    expect((await store.getVersion(renamed)).entry.name).toBe('新名字');
+    expect((await store.getVersion(upgraded)).entry.versions).toEqual([1, 2]);
+    await expect(store.restoreExtracted('deleted')).rejects.toThrow();
+  });
+
+  it('honors cancellation before and during preparation without publishing a receipt or withdrawal', async () => {
+    const store = new AssetLibraryStore(new MemoryLibraryBackend());
+    const input = { name: 'shop.schem', bytes: await makeSchem('minecraft:stone') };
+    const controller = new AbortController();
+    const pending = store.storeExtracted('a', 'op', input, controller.signal);
+    controller.abort();
+    const aborted = { name: 'AbortError' };
+    await expect(pending).rejects.toMatchObject(aborted);
+    await expect(
+      store.storeExtracted('a', 'op', { ...input, bytes: new Uint8Array() }, controller.signal),
+    ).rejects.toMatchObject(aborted);
+    expect(await store.extractionReceipts('a')).toEqual([]);
+    expect((await store.listAssets()).total).toBe(0);
+    const ref = await store.storeExtracted('a', 'op', input);
+    await expect(store.undoExtraction('a', controller.signal)).rejects.toMatchObject(aborted);
+    expect(await store.extractionUndone('a')).toBe(false);
+    expect(await store.extractionReceipts('a')).toEqual([{ opId: 'op', ...ref }]);
+  });
+
+  it('cancels a not-yet-parsed item and isolates invalid input', async () => {
+    const store = new AssetLibraryStore(new MemoryLibraryBackend());
+    const input = { name: 'shop.schem', bytes: await makeSchem('minecraft:stone') };
+    const pending = store.storeExtracted('a', 'op', input);
+    await store.undoExtraction('a');
+    await expect(pending).rejects.toThrow('撤回');
+    await expect(
+      store.storeExtracted('b', 'op', { ...input, bytes: new Uint8Array() }),
+    ).rejects.toThrow();
+    expect(await store.extractionReceipts('b')).toEqual([]);
+    expect((await store.listAssets()).total).toBe(0);
+  });
+});
+
 async function makeNbt(block: string) {
   const doc = createSchematic({ width: 2, height: 1, length: 1 }, 3465);
   return (await encodeExtra('nbt', doc, [{ x: 0, y: 0, z: 0, state: block }])).bytes;
@@ -124,6 +217,11 @@ describe('AssetLibraryStore (P1-13 Stage 1)', () => {
     const inner = new MemoryLibraryBackend();
     let failWrites = false;
     const flaky: LibraryBackend = {
+      storeExtracted: inner.storeExtracted.bind(inner),
+      undoExtraction: inner.undoExtraction.bind(inner),
+      extractionUndone: inner.extractionUndone.bind(inner),
+      extractionReceipts: inner.extractionReceipts.bind(inner),
+      restoreExtracted: inner.restoreExtracted.bind(inner),
       listEntries: () => inner.listEntries(),
       getEntry: (id) => inner.getEntry(id),
       getVersion: (ref) => inner.getVersion(ref),

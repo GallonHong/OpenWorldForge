@@ -6,6 +6,213 @@ use serde_json::{Value, json};
 mod fixture;
 use fixture::{frame, warehouse};
 
+#[path = "../../formats/tests/fixtures/leveldb.rs"]
+mod db;
+
+#[test]
+#[ignore = "replay synthetic W04 requests captured by extraction.test.ts in OWF_DISTRICT_FRAMES"]
+fn replay_frontend_district() {
+    let dir = std::path::PathBuf::from(std::env::var_os("OWF_DISTRICT_FRAMES").unwrap());
+    let load = |name: &str| std::fs::read(dir.join(format!("{name}.bin"))).unwrap();
+    let browser = Browser::default();
+    browser.open(&load("open")).unwrap();
+    let view = browser.window(&load("view")).unwrap();
+    assert_eq!(
+        view.tiles.iter().filter(|t| t.status == "loaded").count(),
+        9
+    );
+    let result = serde_json::to_value(browser.window(&load("district")).unwrap()).unwrap();
+    let output = &result["extraction"]["Ok"];
+    assert_eq!(output["size"], json!([64, 2, 32]));
+    assert_eq!(output["holes"], json!([3104]));
+    let cells = output["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), 4095);
+    assert_eq!(cells.iter().filter(|c| c[1] == 0).count(), 2047);
+    assert_eq!(
+        output["palette"][cells[0][1].as_u64().unwrap() as usize]["id"],
+        "minecraft:stone"
+    );
+}
+
+#[test]
+fn district_reads_eight_java_chunks_once_and_keeps_the_interactive_window() {
+    // Original W05 warehouse straddles the seam of two disjoint 3x3 reads.
+    let (records, base) = warehouse();
+    let browser = Browser::default();
+    browser.open(&java_source(1)).unwrap();
+    let view = |generation| {
+        frame(
+            json!({"generation":generation,"token":1,"mesh":false,
+        "center":[0,32],"records":records}),
+            &base,
+        )
+    };
+    browser.window(&view(2)).unwrap();
+    let mut data = base.clone();
+    let mut more = Vec::new();
+    for x in [-3, -2] {
+        for z in [31, 32] {
+            let bytes = write_be_root(&NbtRoot {
+                name: String::new(),
+                entries: vec![
+                    ("xPos".into(), N::Int(x)),
+                    ("zPos".into(), N::Int(z)),
+                    (
+                        "sections".into(),
+                        N::List {
+                            elem_type: 10,
+                            items: vec![N::Compound(vec![
+                                ("Y".into(), N::Byte(4)),
+                                (
+                                    "block_states".into(),
+                                    N::Compound(vec![(
+                                        "palette".into(),
+                                        N::List {
+                                            elem_type: 10,
+                                            items: vec![N::Compound(vec![(
+                                                "Name".into(),
+                                                N::String("minecraft:air".into()),
+                                            )])],
+                                        },
+                                    )]),
+                                ),
+                            ])],
+                        },
+                    ),
+                ],
+            })
+            .unwrap();
+            more.push(json!([[x, z], bytes.len() + 5]));
+            data.extend(((bytes.len() + 1) as u32).to_be_bytes());
+            data.push(3);
+            data.extend(bytes);
+        }
+    }
+    let request = |generation, district: Value, bytes: &[u8]| {
+        browser.window(&frame(
+            json!({"generation":generation,"token":1,"mesh":false,
+            "center":[0,32],"records":records,"district":district,
+            "extract":{"generation":2,"bounds":[[-48,64,496],[15,65,527]],
+            "subtract":[[[0,65,512],[0,65,512]]]}}),
+            bytes,
+        ))
+    };
+    let result = serde_json::to_value(request(3, json!(more), &data).unwrap()).unwrap();
+    let ok = &result["extraction"]["Ok"];
+    assert_eq!(ok["size"], json!([64, 2, 32]));
+    assert_eq!(ok["holes"], json!([3120]));
+    let cells = ok["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), 4095);
+    assert_eq!(cells.iter().filter(|c| c[1] == 0).count(), 3068);
+    assert!(
+        cells
+            .windows(2)
+            .all(|w| w[0][0].as_u64() < w[1][0].as_u64())
+    );
+    for (i, id) in [(3055, "minecraft:chest"), (3056, "minecraft:oak_sign")] {
+        assert_eq!(
+            ok["palette"][cells[i][1].as_u64().unwrap() as usize]["id"],
+            id
+        );
+        assert_eq!(ok["entities"][i - 3055][0], i);
+    }
+    let mut changed = data.clone();
+    changed[20] ^= 1;
+    assert!(
+        request(4, json!(more), &changed)
+            .err()
+            .unwrap()
+            .contains("变化")
+    );
+    assert!(
+        request(5, json!([]), &base)
+            .err()
+            .unwrap()
+            .contains("未生成")
+    );
+    let mut duplicate = more.clone();
+    duplicate.push(json!([[-2, 31], 0]));
+    assert!(
+        request(6, json!(duplicate), &data)
+            .err()
+            .unwrap()
+            .contains("重复")
+    );
+    browser.cancel(7).unwrap();
+    assert!(request(7, json!(more), &data).is_err());
+    // No district attempt can replace the exact W05 window used by the old path.
+    let single = browser
+        .window(&frame(
+            json!({"generation":8,"token":1,"mesh":false,
+        "center":[0,32],"records":records,"extract":{"generation":2,
+        "bounds":[[-2,64,510],[2,65,514]],"subtract":[]}}),
+            &base,
+        ))
+        .unwrap();
+    assert!(single.extraction.unwrap().is_ok());
+    browser.window(&view(9)).unwrap();
+    assert!(request(10, json!(more), &data).is_err());
+}
+
+#[test]
+fn district_uses_the_pinned_bedrock_index_and_never_accepts_missing_sections() {
+    use owf_formats::structure::write_le_root;
+    let mut rows = Vec::new();
+    for x in -2i32..=1 {
+        for z in -1i32..=0 {
+            let mut key = x.to_le_bytes().to_vec();
+            key.extend(z.to_le_bytes());
+            key.extend([47, 4]);
+            let mut value = vec![9, 1, 4, 0];
+            let name = if x == -2 {
+                "minecraft:air"
+            } else {
+                "minecraft:stone"
+            };
+            value.extend(
+                write_le_root(&NbtRoot {
+                    name: String::new(),
+                    entries: vec![
+                        ("name".into(), N::String(name.into())),
+                        ("states".into(), N::Compound(vec![])),
+                        ("version".into(), N::Int(18087969)),
+                    ],
+                })
+                .unwrap(),
+            );
+            rows.push((key, Some(value)));
+        }
+    }
+    let files = db::files(&rows);
+    let members = files
+        .iter()
+        .map(|(name, v)| (name, v.len()))
+        .collect::<Vec<_>>();
+    let bytes = files.values().flatten().copied().collect::<Vec<_>>();
+    let browser = Browser::default();
+    browser
+        .open(&frame(
+            json!({"generation":1,"bedrock":true,"files":members}),
+            &bytes,
+        ))
+        .unwrap();
+    browser
+        .window(&window(1, 2, false, json!([]), &[]))
+        .unwrap();
+    let query = |generation, top| {
+        browser.window(&frame(json!({
+        "generation":generation,"token":1,"center":[0,0],"mesh":false,"records":[],"district":[],
+        "extract":{"generation":2,"bounds":[[-32,64,-16],[31,top,15]],"subtract":[]}
+    }),&[]))
+    };
+    let result = serde_json::to_value(query(3, 64).unwrap()).unwrap();
+    let cells = result["extraction"]["Ok"]["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), 2048);
+    assert_eq!(cells.iter().filter(|c| c[1] == 0).count(), 512);
+    assert!(query(4, 80).err().unwrap().contains("未生成"));
+    assert!(query(5, 96).err().unwrap().contains("65,536"));
+}
+
 fn java_source(generation: u64) -> Vec<u8> {
     frame(
         json!({"generation":generation,"bedrock":false,"files":[]}),

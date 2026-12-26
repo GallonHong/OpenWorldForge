@@ -1,0 +1,248 @@
+#!/usr/bin/env node
+// The desktop owns the grant and all operations. Only the enumerated
+// extraction calls cross this private connection, never raw MCP messages.
+import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { connect } from 'node:net';
+import { guidedCall, guidedTools } from './guide34.mjs';
+
+const port = Number(process.env.OWF_MCP_PORT);
+const token = process.env.OWF_MCP_TOKEN ?? '';
+delete process.env.OWF_MCP_TOKEN;
+const requestLimit = 256 * 1024;
+const resultLimit = 1024 * 1024;
+const version = '2026-07-28';
+const legacy = '2025-11-25';
+const serverInfo = { name: 'OpenWorldForge Extraction', version: '1.0.0' };
+const capabilities = { tools: { listChanged: false } };
+const instructions =
+  process.env.OWF_MCP_MODE === 'classic'
+    ? '目标限定为桌面选区。写入前读取修订和对象编号，按 opId 重试，跳过待核项。'
+    : '先用 owf_help(query=用户目标)。从 actions 选一个动作，把 arguments 原样传给 owf_run。若 needs 非空先补齐。不要猜编号、坐标或修订。超时先查进度，重试沿用相同 opId。操作完成后只报告成功数、待核数和原因。';
+const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const integer = (minimum, maximum) => ({ type: 'integer', minimum, maximum });
+const idSchema = { type: 'string', minLength: 1, maxLength: 128, pattern: '^[a-zA-Z0-9._:-]+$' };
+const array = (items, minItems, maxItems) => ({ type: 'array', items, minItems, maxItems });
+const coord = integer(-2147483648, 2147483647);
+const point = array(coord, 3, 3);
+const types = {
+  id: idSchema,
+  offset: integer(0, Number.MAX_SAFE_INTEGER),
+  revision: integer(0, Number.MAX_SAFE_INTEGER),
+  limit: integer(1, 100),
+  pixel: integer(0, 2047),
+  coordinate: coord,
+  view: { type: 'string', enum: ['front', 'right', 'back', 'left', 'top', 'bottom'] },
+  axis: { type: 'string', enum: ['X', 'Y', 'Z'] },
+  ids: { ...array(idSchema, 1, 256), uniqueItems: true },
+  group: { ...array(idSchema, 2, 256), uniqueItems: true },
+  points: array(point, 1, 4096),
+  seeds: array(point, 1, 32),
+};
+const catalog = JSON.parse(
+  readFileSync(new URL('./extraction34-tools.json', import.meta.url), 'utf8'),
+);
+const tools = Object.entries(catalog).map(([name, { description, args }]) => {
+  const properties = {},
+    required = [];
+  for (const [key, type] of Object.entries(args)) {
+    if (!type.endsWith('?')) required.push(key);
+    properties[key] = types[type.replace(/\?$/, '')];
+  }
+  return {
+    name,
+    description,
+    inputSchema: { type: 'object', properties, required, additionalProperties: false },
+  };
+});
+const published = guidedTools(tools);
+function valid(schema, value) {
+  if (schema.type === 'integer')
+    return Number.isSafeInteger(value) && value >= schema.minimum && value <= schema.maximum;
+  if (schema.type === 'array')
+    return (
+      Array.isArray(value) &&
+      value.length >= schema.minItems &&
+      value.length <= schema.maxItems &&
+      (!schema.uniqueItems || new Set(value).size === value.length) &&
+      value.every((v) => valid(schema.items, v))
+    );
+  return (
+    typeof value === 'string' &&
+    (schema.enum
+      ? schema.enum.includes(value)
+      : value.length <= schema.maxLength && /^[a-zA-Z0-9._:-]+$/.test(value))
+  );
+}
+const failure = (code, message) => ({ error: { code, message } });
+function callDesktop(name, args, signal) {
+  const schema = tools.find((t) => t.name === name)?.inputSchema;
+  if (
+    !schema ||
+    !object(args) ||
+    schema.required.some((key) => !Object.hasOwn(args, key)) ||
+    Object.entries(args).some(
+      ([k, v]) => !Object.hasOwn(schema.properties, k) || !valid(schema.properties[k], v),
+    ) ||
+    Object.hasOwn(args, 'axis') !== Object.hasOwn(args, 'level') ||
+    (name === 'select_by_seeds' && args.seeds.length > 1 && !args.candidateId)
+  )
+    return failure('INVALID_REQUEST', '请核对参数、当前修订和候选编号。可用 owf_help 查询。');
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !/^[a-fA-F0-9]{64}$/.test(token))
+    return failure('NOT_CONFIGURED', '请在提取窗口启用 MCP，并配置本机端口与授权凭据。');
+  const body = JSON.stringify({ token, name, args }) + '\n';
+  if (Buffer.byteLength(body) > requestLimit) return failure('LIMIT', '请求过大，请缩小操作范围。');
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve(failure('CANCELLED', '已取消'));
+    const socket = connect({ host: '127.0.0.1', port });
+    const chunks = [];
+    let size = 0;
+    const finish = (data) => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      socket.destroy();
+      resolve(data);
+    };
+    const abort = () => finish(failure('CANCELLED', '已取消'));
+    const timer = setTimeout(
+      () => finish(failure('TIMEOUT', '连接超时，重新连接后请先查批次。')),
+      65000,
+    );
+    signal.addEventListener('abort', abort, { once: true });
+    socket.once('connect', () => socket.write(body));
+    socket.once('error', () => finish(failure('UNAVAILABLE', '本机授权不可用，请核对桌面连接。')));
+    socket.once('end', () => finish(failure('DISCONNECTED', '连接已断开，请先查批次。')));
+    socket.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > resultLimit + 1) return finish(failure('LIMIT', '响应过大，请分页查询。'));
+      chunks.push(chunk);
+      if (!chunk.includes(10)) return;
+      try {
+        const result = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (object(result)) return finish(result);
+      } catch {
+        /* Never expose payloads or credentials in diagnostics. */
+      }
+      finish(failure('INVALID_RESULT', '桌面返回数据无效。'));
+    });
+  });
+}
+
+const inflight = new Map();
+let phase = 'new';
+function send(id, body) {
+  const line = JSON.stringify({ jsonrpc: '2.0', id, ...body });
+  process.stdout.write(line + '\n');
+}
+function rpcError(id, code, message, data) {
+  send(id, { error: { code, message, data } });
+}
+async function dispatch(msg) {
+  if (!object(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string')
+    return rpcError(null, -32600, 'Invalid request');
+  const { id, method, params = {} } = msg;
+  if (id === undefined) {
+    if (method === 'notifications/initialized' && phase === 'starting') phase = 'ready';
+    if (method === 'notifications/cancelled') inflight.get(params?.requestId)?.abort();
+    return;
+  }
+  if (typeof id !== 'string' && !Number.isSafeInteger(id))
+    return rpcError(null, -32600, 'Invalid request ID');
+  if (!object(params) || inflight.has(id))
+    return rpcError(id, -32602, 'Invalid parameters or duplicate ID');
+  const meta = params._meta;
+  const wanted = meta?.['io.modelcontextprotocol/protocolVersion'];
+  const modern = wanted !== undefined || method === 'server/discover';
+  const reply = (result) =>
+    send(id, {
+      result: modern
+        ? {
+            ...result,
+            resultType: 'complete',
+            _meta: { 'io.modelcontextprotocol/serverInfo': serverInfo },
+          }
+        : result,
+    });
+  if (modern) {
+    if (typeof wanted !== 'string' || !object(meta['io.modelcontextprotocol/clientCapabilities']))
+      return rpcError(id, -32602, 'Missing MCP metadata');
+    if (wanted !== version)
+      return rpcError(id, -32022, 'Unsupported protocol version', { supported: [version] });
+    if (method === 'server/discover')
+      return reply({
+        supportedVersions: [version],
+        capabilities,
+        instructions,
+        ttlMs: 0,
+        cacheScope: 'private',
+      });
+  } else if (method === 'initialize') {
+    if (
+      phase !== 'new' ||
+      typeof params.protocolVersion !== 'string' ||
+      !object(params.capabilities) ||
+      !object(params.clientInfo)
+    )
+      return rpcError(id, -32602, 'Invalid initialize');
+    phase = 'starting';
+    return reply({ protocolVersion: legacy, capabilities, serverInfo, instructions });
+  }
+  if (method === 'ping') return reply({});
+  if (!modern && phase !== 'ready')
+    return rpcError(id, -32002, 'Initialize first or supply per-request MCP metadata');
+  if (method === 'tools/list')
+    return reply({ tools: published, ...(modern ? { ttlMs: 0, cacheScope: 'private' } : {}) });
+  if (method !== 'tools/call') return rpcError(id, -32601, 'Method not found');
+  const { name, arguments: args = {} } = params;
+  if (!published.some((t) => t.name === name) || !object(args))
+    return rpcError(id, -32602, 'Unknown tool or invalid arguments');
+  const controller = new AbortController();
+  const call = async (tool, input) => callDesktop(tool, input, controller.signal);
+  if (inflight.size >= 8) return rpcError(id, -32000, 'Too many simultaneous requests');
+  inflight.set(id, controller);
+  try {
+    const data = await (name === 'owf_help' || name === 'owf_run'
+      ? guidedCall(name, args, tools, call)
+      : call(name, args));
+    if (controller.signal.aborted) return;
+    const { pngBase64, ...structuredContent } = data;
+    const content = [{ type: 'text', text: JSON.stringify(structuredContent) }];
+    if (typeof pngBase64 === 'string')
+      content.push({ type: 'image', data: pngBase64, mimeType: 'image/png' });
+    reply({ isError: !!data.error, content, structuredContent });
+  } catch {
+    if (!controller.signal.aborted) rpcError(id, -32603, 'Tool execution failed');
+  } finally {
+    inflight.delete(id);
+  }
+}
+
+// Discard oversized lines without accumulating arbitrary input in readline.
+let bytes = 0,
+  parts = [];
+for await (const chunk of process.stdin) {
+  let start = 0;
+  while (start < chunk.length) {
+    const end = chunk.indexOf(10, start);
+    const slice = chunk.subarray(start, end === -1 ? chunk.length : end);
+    bytes += slice.length;
+    if (bytes < requestLimit) parts.push(slice);
+    if (end === -1) break;
+    if (bytes >= requestLimit) rpcError(null, -32600, 'Input exceeds 256 KiB');
+    else {
+      try {
+        const msg = JSON.parse(
+          new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)),
+        );
+        void dispatch(msg).catch(() => rpcError(null, -32603, 'Internal error'));
+      } catch {
+        rpcError(null, -32700, 'Parse error');
+      }
+    }
+    bytes = 0;
+    parts = [];
+    start = end + 1;
+    if (process.stdout.writableNeedDrain) await once(process.stdout, 'drain');
+  }
+}
+for (const controller of inflight.values()) controller.abort();

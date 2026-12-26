@@ -1,0 +1,311 @@
+//! Split independent masses before looking for storeys and frontage divisions.
+//! Projecting the entire selection to XZ would lose upper residences and eaves.
+use super::*;
+use std::collections::VecDeque;
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    lo: Point,
+    hi: Point,
+}
+impl Bounds {
+    fn of(g: &Grid, cells: &[usize]) -> Self {
+        let mut lo = g.point(cells[0]);
+        let mut hi = lo;
+        for &i in cells {
+            let p = g.point(i);
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        Self { lo, hi }
+    }
+    fn span(self, k: usize) -> i32 {
+        self.hi[k] - self.lo[k] + 1
+    }
+}
+
+fn foliage(name: &str) -> bool {
+    name.ends_with("_leaves")
+        || matches!(
+            name,
+            "leaves" | "leaves2" | "vine" | "short_grass" | "tall_grass"
+        )
+}
+
+pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
+    let mut available = vec![false; g.slots.len()];
+    // A continuous ground layer under several houses is not a connecting wall.
+    let ground = g.solids.iter().take_while(|&&i| i < g.plane).count() == g.plane && g.size[1] >= 4;
+    for &i in &g.solids {
+        available[i] = (!ground || i >= g.plane) && !foliage(g.name(i));
+    }
+    let mut result = Vec::new();
+    let mut active = vec![false; g.slots.len()];
+    for &i in &g.solids {
+        if !available[i] {
+            continue;
+        }
+        let mut queue = VecDeque::from([i]);
+        let mut cells = vec![];
+        available[i] = false;
+        while let Some(j) = queue.pop_front() {
+            work.tick()?;
+            cells.push(j);
+            g.neighbors(j, |s| {
+                if available[s] {
+                    available[s] = false;
+                    queue.push_back(s);
+                }
+            });
+        }
+        let mut b = Bounds::of(g, &cells);
+        if cells.len() < 6 || b.span(1) < 2 || b.span(0).max(b.span(2)) < 2 {
+            continue;
+        }
+        if ground && b.lo[1] == 1 {
+            b.lo[1] = 0;
+            for x in b.lo[0]..=b.hi[0] {
+                for z in b.lo[2]..=b.hi[2] {
+                    work.tick()?;
+                    cells.push(g.slot([x, 0, z]).unwrap());
+                }
+            }
+        }
+        if result.len() >= MAX_GROUPS {
+            return Err("候选数量超过预算，请缩小框选范围".into());
+        }
+        let parent = result.len();
+        let ordinal = result
+            .iter()
+            .filter(|c: &&Candidate| c.parent.is_none())
+            .count()
+            + 1;
+        result.push(candidate(
+            "building",
+            format!("建筑 {ordinal}"),
+            cells,
+            "按六面连通主体定位，未用预填栋数".into(),
+        ));
+        let root = &mut result[parent];
+        let mut unknown = false;
+        let mut heights = vec![0; g.size[1] as usize];
+        for &s in &root.cells {
+            active[s] = true;
+            heights[s / g.plane] += 1;
+            g.neighbors(s, |adj| unknown |= g.slots[adj] == UNKNOWN);
+        }
+        if unknown {
+            root.incomplete = true;
+            root.reasons.push("主体接触未观测格，范围可能截断".into());
+        }
+        if (0..3).any(|k| (b.lo[k] == 0 && !(ground && k == 1)) || b.hi[k] == g.size[k] - 1) {
+            root.incomplete = true;
+            root.reasons.push("主体触及取样边界，请核对是否截断".into());
+        }
+        if b.span(0).min(b.span(2)) < 3 || b.span(1) < 4 {
+            root.reasons.push("只有立面或残片，纵深和栋数待核".into());
+        } else {
+            let area = b.span(0) * b.span(2);
+            let decks: Vec<i32> = (b.lo[1]..=b.hi[1])
+                .filter(|&y| heights[y as usize] * 5 >= area * 4)
+                .collect();
+            if let Some(&floor) = decks.first()
+                && let Some(&roof) = decks.iter().find(|&&y| y >= floor + 3)
+            {
+                let upper = decks.iter().any(|&y| y >= roof + 3);
+                let band = Bounds {
+                    lo: [b.lo[0], floor, b.lo[2]],
+                    hi: [b.hi[0], roof, b.hi[2]],
+                };
+                root.evidence
+                    .push(format!("检测到地板和顶板，层间高差 {} 格", roof - floor));
+                if upper {
+                    root.evidence
+                        .push("上层保留在整栋，未沿首层分界继续切分".into());
+                }
+                let units = frontage(g, &active, band, upper, parent, root, work)?;
+                if result.len() + units.len() > MAX_GROUPS {
+                    return Err("单元候选超过预算，请缩小范围".into());
+                }
+                result.extend(units);
+            } else {
+                root.reasons
+                    .push("缺少成对的地板和顶板，保留整体待核".into());
+            }
+        }
+        for &s in &result[parent].cells {
+            active[s] = false;
+        }
+    }
+    // A small decoration may contain no building at all. Keep the window
+    // interactive so a user can still pick a single object in the same scene.
+    Ok(result)
+}
+
+struct Profile {
+    axis: usize,
+    cuts: Vec<i32>,
+    doors: Vec<i32>,
+    cores: Vec<i32>,
+}
+
+fn walkable(g: &Grid, s: usize) -> bool {
+    g.slots[s] == 0 || (g.solid(s) && g.name(s).ends_with("_door"))
+}
+
+fn profile(
+    g: &Grid,
+    active: &[bool],
+    b: Bounds,
+    a: usize,
+    work: &mut Work,
+) -> Result<Profile, String> {
+    let d = 2 - a;
+    let mut doors: [Vec<i32>; 2] = Default::default();
+    let mut prev = [false; 2];
+    let mut walls: Vec<(i32, i32)> = vec![];
+    let mut cores = vec![];
+    for u in b.lo[a] + 1..b.hi[a] {
+        let slot = |v: i32, y: i32| {
+            let p = if a == 0 { [u, y, v] } else { [v, y, u] };
+            g.slot(p).unwrap()
+        };
+        let clear = |v| walkable(g, slot(v, b.lo[1] + 1)) && walkable(g, slot(v, b.lo[1] + 2));
+        for (k, v) in [b.lo[d], b.hi[d]].into_iter().enumerate() {
+            let opening = clear(v) && active[slot(v, b.lo[1])];
+            if opening && !prev[k] {
+                doors[k].push(u);
+            }
+            prev[k] = opening;
+        }
+        let mut covered = 0;
+        let mut core = false;
+        for v in b.lo[d] + 1..b.hi[d] {
+            core |= clear(v) && active[slot(v, b.lo[1])];
+            for y in b.lo[1] + 1..b.hi[1] {
+                work.tick()?;
+                let s = slot(v, y);
+                if active[s] && !g.name(s).ends_with("_door") {
+                    covered += 1;
+                }
+            }
+        }
+        if core {
+            cores.push(u);
+        }
+        // Combine a thick separating wall into one proposed centre line.
+        if covered * 5 >= 4 * (b.span(d) - 2) * (b.span(1) - 2) {
+            if let Some((_, last)) = walls.last_mut()
+                && *last == u - 1
+            {
+                *last = u;
+            } else {
+                walls.push((u, u));
+            }
+        }
+    }
+    let mut cuts = vec![b.lo[a]];
+    for (lo, hi) in walls {
+        if cores.iter().any(|&x| x > *cuts.last().unwrap() && x < lo)
+            && cores.iter().any(|&x| x > hi)
+        {
+            cuts.push((lo + hi) / 2);
+        }
+    }
+    cuts.push(b.hi[a]);
+    let [front, back] = doors;
+    let doors = if back.len() > front.len() {
+        back
+    } else {
+        front
+    };
+    Ok(Profile {
+        axis: a,
+        cuts,
+        doors,
+        cores,
+    })
+}
+
+fn frontage(
+    g: &Grid,
+    active: &[bool],
+    b: Bounds,
+    upper: bool,
+    parent: usize,
+    root: &mut Candidate,
+    work: &mut Work,
+) -> Proposals {
+    let choices = [
+        profile(g, active, b, 0, work)?,
+        profile(g, active, b, 2, work)?,
+    ];
+    let p = choices
+        .into_iter()
+        .max_by_key(|p| {
+            let supported = p
+                .cuts
+                .windows(2)
+                .filter(|w| p.doors.iter().any(|&x| w[0] < x && x < w[1]))
+                .count();
+            (supported >= 2, p.cuts.len(), supported)
+        })
+        .unwrap();
+    root.evidence.push(format!(
+        "沿 {} 轴有 {} 处入口线索、{} 道纵深隔墙",
+        if p.axis == 0 { "X" } else { "Z" },
+        p.doors.len(),
+        p.cuts.len() - 2
+    ));
+    if p.cuts.len() == 2 {
+        if p.cores.is_empty() {
+            root.reasons.push("缺少已知室内净空，未推定内部归属".into());
+        } else if p.doors.len() > 1 {
+            root.evidence
+                .push("入口之间未发现贯通隔墙，按大厅或连续外壳保留整体".into());
+        }
+        return Ok(vec![]);
+    }
+    if p.cuts.len() > MAX_GROUPS {
+        return Err("开间数量超过预算".into());
+    }
+    let mut units = Vec::new();
+    for (k, w) in p.cuts.windows(2).enumerate() {
+        let mut cells = vec![];
+        for &s in &root.cells {
+            work.tick()?;
+            let q = g.point(s);
+            if q[1] >= b.lo[1]
+                && q[1] <= b.hi[1] - i32::from(upper)
+                && (w[0]..=w[1]).contains(&q[p.axis])
+            {
+                cells.push(s);
+            }
+        }
+        if cells.is_empty() {
+            continue;
+        }
+        let mut part = candidate(
+            "unit",
+            format!("首层单元 {}", k + 1),
+            cells,
+            "按首层纵深隔墙及可通行净空分区，分界墙可被相邻两侧共同引用".into(),
+        );
+        part.parent = Some(parent);
+        let n = p.doors.iter().filter(|&&u| u > w[0] && u < w[1]).count();
+        if n == 1 {
+            part.evidence.push("一个沿街入口对应一个分区".into());
+        } else {
+            part.reasons
+                .push(format!("入口线索 {n} 处，需核对房间与店面关系"));
+        }
+        part.incomplete = root.incomplete;
+        if !root.reasons.is_empty() {
+            part.reasons.push("所属建筑的观测范围待核".into());
+        }
+        units.push(part);
+    }
+    Ok(units)
+}

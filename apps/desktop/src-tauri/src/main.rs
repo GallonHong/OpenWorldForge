@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod construction;
 mod extraction;
+mod extraction_mcp;
 mod generation;
 mod planning;
+mod recognition;
 mod resources;
 mod world_browser;
 mod world_plan;
@@ -491,6 +493,8 @@ async fn clear_assets(
 fn main() {
     tauri::Builder::default()
         .manage(Workspace::default())
+        .manage(extraction_mcp::Bridge::default())
+        .manage(recognition::Studio::default())
         .manage(owf_session::editing::generation::Clock::default())
         .manage(owf_session::world_browser::Browser::default())
         .manage(world_plan::Planner::default())
@@ -524,6 +528,12 @@ fn main() {
             extraction::separate_buildings,
             extraction::bedrock_building_copy,
             extraction::save_extraction,
+            extraction_mcp::extraction_mcp_open,
+            extraction_mcp::extraction_mcp_close,
+            extraction_mcp::extraction_mcp_reply,
+            recognition::start_recognition,
+            recognition::review_candidates,
+            recognition::end_recognition,
             bridge_probe,
             save_copy,
             export_structure,

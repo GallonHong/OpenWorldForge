@@ -18,7 +18,7 @@ type Point = [i32; 3];
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
     pub(super) generation: u64,
-    bounds: [Point; 2],
+    pub(super) bounds: [Point; 2],
     subtract: Vec<[Point; 2]>,
 }
 #[derive(Serialize)]

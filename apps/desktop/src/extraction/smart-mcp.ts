@@ -1,0 +1,254 @@
+import {
+  Channel,
+  extractionRequest as invoke,
+} from '../../../../packages/client/src/extraction/desktop';
+import type { XYZ } from '@owf/client';
+import {
+  captureSnapshot,
+  capturePng,
+  renderCapture,
+  resolvePixel,
+  type CaptureView,
+  type CaptureFrame,
+} from '@owf/viewport';
+import { bounds, slot } from '../../../../packages/client/src/extraction';
+import type { SmartAction, SmartCandidate, SmartJob } from './SmartJob';
+
+// Only the local desktop owns the snapshot, user grant and IndexedDB connection.
+// The native allow-list checks names and wire types before posting to this channel.
+type Args = {
+  opId?: string;
+  revision?: number;
+  batchId?: string;
+  candidateId?: string;
+  candidateIds?: string[];
+  seeds?: XYZ[];
+  points?: XYZ[];
+  view?: CaptureView;
+  axis?: 'X' | 'Y' | 'Z';
+  level?: number;
+  frameId?: string;
+  x?: number;
+  y?: number;
+  offset?: number;
+  limit?: number;
+};
+type Message = {
+  id: number;
+  name: string;
+  scope: string;
+  deadline: number;
+  args: Args;
+  cancelled?: boolean;
+};
+export type Connection = {
+  info: { port: number; secret: string; expiresAt: number };
+  close: () => void;
+};
+type LastFrame = {
+  revision: number;
+  source: ReturnType<typeof captureSnapshot>;
+  frame: CaptureFrame;
+};
+
+export function dispatcher(job: SmartJob) {
+  let last: LastFrame | undefined;
+  const summary = (item: SmartCandidate) => ({
+    id: item.id,
+    kind: item.kind,
+    name: item.name,
+    parent: item.parent,
+    count: item.cells.length,
+    ready: !item.incomplete && !item.reasons.length,
+    reasons: item.reasons,
+    manual: item.manual,
+    saved: job.getSnapshot().saved.includes(item.id),
+  });
+  const slots = (coords: XYZ[]) =>
+    coords.map((p) => {
+      if (p.some((n, i) => n < job.src.min[i]! || n >= job.src.min[i]! + job.src.size[i]!))
+        throw Error('点位超出当前选区');
+      return slot(p, job.src.size, job.src.min);
+    });
+  return async (
+    name: string,
+    args: Args,
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown>> => {
+    signal.throwIfAborted();
+    const v = job.getSnapshot();
+    const { revision, batchId } = v;
+    if (args.batchId && args.batchId !== batchId) throw Error('批次已切换');
+    if (name === 'list_candidates') {
+      const start = args.offset ?? 0,
+        end = start + (args.limit ?? 50);
+      return {
+        revision,
+        batchId,
+        total: v.candidates.length,
+        candidates: v.candidates.slice(start, end).map(summary),
+        nextOffset: end < v.candidates.length ? end : null,
+        stopped: v.stopped,
+        undone: v.undone,
+      };
+    }
+    if (name === 'get_batch')
+      return {
+        revision,
+        batchId,
+        stopped: v.stopped,
+        busy: v.busy,
+        undone: v.undone,
+        saved: v.saved,
+        pending: v.candidates.filter((c) => c.reasons.length).map(summary),
+        logs: v.logs.slice(-20),
+      };
+    if (name === 'inspect_candidate') {
+      const c = job.candidate(args.candidateId!);
+      return {
+        revision,
+        batchId,
+        ...summary(c),
+        bounds: bounds(job.group(c)),
+        evidence: c.evidence,
+      };
+    }
+    if (name === 'capture_slice') {
+      const blocks = args.candidateId ? job.group(job.candidate(args.candidateId)) : job.blocks;
+      if ((args.axis === undefined) !== (args.level === undefined))
+        throw Error('请同时给出 axis 和 level');
+      const axis = args.axis === 'X' ? 0 : args.axis === 'Y' ? 1 : 2;
+      const source = captureSnapshot(blocks);
+      const frame = renderCapture(source, args.view!, {
+        size: 320,
+        slice: args.level === undefined ? undefined : { axis, min: args.level, max: args.level },
+      });
+      const png = new Uint8Array(await (await capturePng(frame)).arrayBuffer());
+      signal.throwIfAborted();
+      if (revision !== job.getSnapshot().revision) throw Error('候选已变更，旧帧失效');
+      let binary = '';
+      for (let i = 0; i < png.length; i += 8192)
+        binary += String.fromCharCode(...png.subarray(i, i + 8192));
+      last = { revision, source, frame };
+      return {
+        revision,
+        frameId: frame.camera.frameId,
+        size: frame.camera.size,
+        view: args.view,
+        pngBase64: btoa(binary),
+      };
+    }
+    if (name === 'resolve_pixel') {
+      if (!last || last.revision !== revision) throw Error('请重新取景');
+      return {
+        revision,
+        hit: resolvePixel(last.source, last.frame, args.frameId!, args.x!, args.y!),
+      };
+    }
+    if (!args.opId || args.batchId !== batchId) throw Error('缺少操作编号或批次已切换');
+    return job.replay(args.opId, { name, args }, async () => {
+      signal.throwIfAborted();
+      if (job.getSnapshot().revision !== args.revision || job.getSnapshot().batchId !== batchId)
+        throw Error('候选已变化，请重新查询');
+      if (name === 'stop_batch') {
+        await job.stop();
+        return { batchId, revision, stopped: true };
+      }
+      if (name === 'undo_batch') {
+        return {
+          batchId,
+          undone: true,
+          ...(await job.undoBatch(signal)),
+          revision: job.getSnapshot().revision,
+        };
+      }
+      if (name === 'store_candidates') {
+        return { batchId, revision, ...(await job.store(args.candidateIds!, signal)) };
+      }
+      let action: SmartAction;
+      switch (name) {
+        case 'scan_region':
+          action = { op: 'scan' };
+          break;
+        case 'select_by_seeds': {
+          const points = slots(args.seeds!);
+          action =
+            points.length === 1
+              ? { op: 'focus', slots: points }
+              : { op: 'split', ids: [args.candidateId!], slots: points };
+          if (points.length > 1 && !args.candidateId) throw Error('拆分需要指定 candidateId');
+          break;
+        }
+        case 'merge_selection':
+          action = { op: 'merge', ids: args.candidateIds };
+          break;
+        case 'mark_shared':
+          action = { op: 'share', ids: args.candidateIds, slots: slots(args.points!) };
+          break;
+        case 'subtract_selection':
+          action = { op: 'subtract', ids: [args.candidateId!], slots: slots(args.points!) };
+          break;
+        default:
+          throw Error('未开放该操作');
+      }
+      const next = await job.edit({ ...action, automatic: true }, signal);
+      last = undefined;
+      return {
+        batchId,
+        revision: next.revision,
+        total: next.candidates.length,
+        candidates: next.candidates.slice(0, 50).map(summary),
+      };
+    });
+  };
+}
+
+export async function openGuide(job: SmartJob, expire: () => void): Promise<Connection> {
+  const channel = new Channel<Message>();
+  const scope = crypto.randomUUID();
+  const secret = (crypto.randomUUID() + crypto.randomUUID()).replaceAll('-', '');
+  const pending = new Map<number, AbortController>();
+  const call = dispatcher(job);
+  let closed = false;
+  channel.onmessage = (msg) => {
+    if (closed || scope !== msg.scope) return;
+    if (msg.cancelled) {
+      pending.get(msg.id)?.abort();
+      return;
+    }
+    if (msg.deadline <= Date.now()) return;
+    const ctrl = new AbortController();
+    pending.set(msg.id, ctrl);
+    const timer = setTimeout(() => ctrl.abort(), msg.deadline - Date.now());
+    void (async () => {
+      try {
+        const result = await call(msg.name, msg.args, ctrl.signal).catch((err) => ({
+          error: {
+            code: 'operation_failed',
+            message: err instanceof Error ? err.message : String(err),
+          },
+        }));
+        if (!closed && !ctrl.signal.aborted && msg.deadline > Date.now())
+          await invoke('extraction_mcp_reply', { scope, id: msg.id, result });
+      } finally {
+        clearTimeout(timer);
+        pending.delete(msg.id);
+      }
+    })().catch(() => ctrl.abort());
+  };
+  const { port, expiresAt } = await invoke<{ port: number; expiresAt: number }>(
+    'extraction_mcp_open',
+    { scope, secret, channel, batchId: job.getSnapshot().batchId },
+  );
+  const timeout = setTimeout(expire, Math.max(0, expiresAt - Date.now()));
+  return {
+    info: { port, expiresAt, secret },
+    close() {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timeout);
+      pending.forEach((c) => c.abort());
+      void invoke('extraction_mcp_close', { scope }).catch(() => {});
+    },
+  };
+}

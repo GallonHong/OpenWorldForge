@@ -1,7 +1,17 @@
 import { useMemo, useRef, useState } from 'react';
-import { Archive, Box, Camera, Check, Download, FolderPlus, Scissors } from 'lucide-react';
+import {
+  Archive,
+  Box,
+  Camera,
+  Check,
+  Download,
+  FolderPlus,
+  Scissors,
+  ScanSearch,
+} from 'lucide-react';
 import { Dialog, ToolButton } from '@owf/ui';
-import type { XYZ } from '@owf/client';
+import { SmartStudio } from './SmartStudio';
+import type { AssetLibraryStore, XYZ } from '@owf/client';
 import {
   sourceBlocks,
   saveExtraction,
@@ -43,11 +53,14 @@ function emptyHistory(): ChangeSet {
 }
 type Props = {
   src: Snapshot;
+  library?: AssetLibraryStore;
+  smart?: boolean;
   onClose: () => void;
   onStore: (name: string, bytes: Uint8Array) => Promise<void>;
   onOpen: (file: File) => Promise<void>;
 };
-export function ExtractionStudio({ src, onClose, onStore, onOpen }: Props) {
+export function ExtractionStudio({ src, onClose, onStore, onOpen, smart = false, library }: Props) {
+  const [recognizing, setRecognizing] = useState(smart);
   const blocks = useMemo(() => sourceBlocks(src), [src]);
   const [side, setSide] = useState<1 | 2>(1);
   const [layer, setLayer] = useState<number | null>(null);
@@ -231,6 +244,14 @@ export function ExtractionStudio({ src, onClose, onStore, onOpen }: Props) {
   const allReviewed =
     !!part && result.undecided === 0 && (!split || result.groups.every((g) => g.length));
   const selectedIndex = blocks.findIndex((b) => b.index === picked?.index);
+  if (recognizing && library)
+    return (
+      <SmartStudio
+        src={src}
+        library={library}
+        onClose={smart ? onClose : () => setRecognizing(false)}
+      />
+    );
   return (
     <Dialog
       title="单栋提取工作台"
@@ -257,6 +278,14 @@ export function ExtractionStudio({ src, onClose, onStore, onOpen }: Props) {
             icon={Scissors}
             onClick={() => setCapture(false)}
           />
+          {library && (
+            <ToolButton
+              label="智能识别"
+              icon={ScanSearch}
+              disabled={busy}
+              onClick={() => setRecognizing(true)}
+            />
+          )}
           <ToolButton
             label="摄影棚"
             active={capture}

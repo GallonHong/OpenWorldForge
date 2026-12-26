@@ -154,7 +154,7 @@ export function WorldBrowser({
       pending.current = controller;
       const { signal } = controller;
       setError('');
-      setProgress('核验原始窗口并读取选区…');
+      setProgress('核验原始窗口并补读选区所需区块…');
       try {
         const { session } = loaded;
         let view = loaded.view;

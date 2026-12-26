@@ -15,7 +15,7 @@ import shops from '../../../../contracts/attached-shops.example.json';
 
 export const saveExtraction = (bytes: Uint8Array) => invoke<string>('save_extraction', bytes);
 
-export type Snapshot = WorldExtraction;
+export type Snapshot = WorldExtraction & { focusSlot?: number };
 export type Owner = 0 | 1 | 2 | 3 | 4; // undecided, A, B, shared, excluded
 export type Block = {
   x: number;

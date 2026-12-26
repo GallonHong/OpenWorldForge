@@ -53,9 +53,21 @@ export function selectionSize({ bounds, subtract }: ExtractionSelection): XYZ {
   if (subtract.some(([c, d]) => c.some((v, k) => v < a[k]! || d[k]! > b[k]!)))
     throw new Error('扣除范围须位于选区内');
   const size = a.map((v, k) => b[k]! - v + 1) as XYZ;
-  if (size[1] > 512 || size[0] * size[1] * size[2] > 65536)
-    throw new Error('单栋最多 65,536 格，高度不超过 512 格');
+  if (size[1] > 512 || size[0] * size[1] * size[2] > 65536 || size[0] > 128 || size[2] > 128)
+    throw new Error('选区最多 65,536 格，水平各轴最多 128 格，高度最多 512 格');
+  if ([a[0], a[2], b[0], b[2]].some((v) => Math.abs(v) > 30_000_000))
+    throw new Error('选区超出世界坐标范围');
   return size;
+}
+
+/** Windows are aligned to the minimum selected chunk, not the camera. */
+export function outsideWindow([x, z]: [number, number], { bounds }: ExtractionSelection) {
+  const cx = Math.floor(x / 16),
+    cz = Math.floor(z / 16);
+  return bounds.some(
+    ([bx, , bz]) =>
+      Math.abs(Math.floor(bx / 16) - cx) > 1 || Math.abs(Math.floor(bz / 16) - cz) > 1,
+  );
 }
 
 export function parseBookmark(text: string): WindowBookmark {

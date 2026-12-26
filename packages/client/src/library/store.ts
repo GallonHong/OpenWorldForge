@@ -1,4 +1,14 @@
 import { assetInput, type AssetPayload } from '../assets';
+import {
+  attach,
+  extractionKey,
+  receipt,
+  reference,
+  release,
+  restore,
+  type Operation,
+  type Prepared,
+} from './extracted';
 import type { XYZ } from '../voxels';
 import {
   formatFromFileName,
@@ -21,10 +31,15 @@ import {
   type LibraryThumbnail,
   type LibraryVersionInfo,
   type LibraryVersionRef,
+  type ExtractionReceipt,
+  type ExtractionUndo,
 } from './types';
 
 const DB_NAME = 'owf-asset-library';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
+const OPERATIONS = 'extractionOperations';
+const UNDONE = 'withdrawnExtractions';
+const BY_BATCH = 'byBatch';
 const STORE_ASSETS = 'assets';
 const STORE_VERSIONS = 'versions';
 const STORE_BLOBS = 'blobs';
@@ -35,8 +50,15 @@ function versionKey(ref: LibraryVersionRef): string {
 }
 
 // Compare the head inside the write transaction, after asynchronous parsing and hashing.
-function checkHead(current: LibraryAssetEntry | undefined, expected: number) {
-  if ((current?.latestVersion ?? 0) !== expected)
+function checkHead(
+  current: LibraryAssetEntry | undefined,
+  expected: number,
+  next?: LibraryAssetEntry,
+) {
+  if (
+    (current?.latestVersion ?? 0) !== expected ||
+    (current && next && (current.revision ?? 0) + 1 !== next.revision)
+  )
     throw new Error('素材已变化或已移除，请刷新后重试');
 }
 
@@ -106,6 +128,16 @@ function cloneBytes(bytes: Uint8Array): Uint8Array {
 
 /** Storage backend isolating index metadata, version rows, raw source blobs, and thumbnails. */
 export interface LibraryBackend {
+  storeExtracted(
+    batchId: string,
+    opId: string,
+    input: Prepared,
+    signal?: AbortSignal,
+  ): Promise<LibraryVersionRef>;
+  undoExtraction(batchId: string, signal?: AbortSignal): Promise<ExtractionUndo>;
+  extractionReceipts(batchId: string): Promise<ExtractionReceipt[]>;
+  extractionUndone(batchId: string): Promise<boolean>;
+  restoreExtracted(opId: string): Promise<LibraryVersionRef>;
   listEntries(): Promise<LibraryAssetEntry[]>;
   getEntry(assetId: string): Promise<LibraryAssetEntry | undefined>;
   getVersion(ref: LibraryVersionRef): Promise<LibraryVersionInfo | undefined>;
@@ -124,6 +156,8 @@ export interface LibraryBackend {
 
 /** In-memory backend for unit tests and environments without IndexedDB. */
 export class MemoryLibraryBackend implements LibraryBackend {
+  private readonly operations = new Map<string, Operation>();
+  private readonly undone = new Set<string>();
   private readonly entries = new Map<string, LibraryAssetEntry>();
   private readonly versions = new Map<string, LibraryVersionInfo>();
   private readonly blobs = new Map<string, Uint8Array>();
@@ -170,7 +204,8 @@ export class MemoryLibraryBackend implements LibraryBackend {
     blob: Uint8Array,
   ): Promise<void> {
     const key = versionKey(version);
-    checkHead(this.entries.get(entry.assetId), version.version - 1);
+    checkHead(this.entries.get(entry.assetId), version.version - 1, entry);
+    if (this.versions.has(key)) throw new Error('素材版本已存在');
     this.blobs.set(key, cloneBytes(blob));
     this.versions.set(key, {
       ...version,
@@ -185,7 +220,7 @@ export class MemoryLibraryBackend implements LibraryBackend {
   }
 
   async putEntry(entry: LibraryAssetEntry): Promise<void> {
-    checkHead(this.entries.get(entry.assetId), entry.latestVersion);
+    checkHead(this.entries.get(entry.assetId), entry.latestVersion, entry);
     this.entries.set(entry.assetId, {
       ...entry,
       tags: [...entry.tags],
@@ -211,6 +246,74 @@ export class MemoryLibraryBackend implements LibraryBackend {
 
   async clearThumbnails(): Promise<void> {
     this.thumbnails.clear();
+  }
+
+  // No await inside these mutations. Validation and copying precede publication.
+  async storeExtracted(batch: string, id: string, input: Prepared, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (this.undone.has(batch)) throw new Error('提取批次已撤回');
+    const old = this.operations.get(id);
+    const op = attach(
+      batch,
+      id,
+      input,
+      old,
+      old && this.entries.get(old.assetId),
+      old && this.blobs.get(versionKey(old)),
+    );
+    if (!old) {
+      const key = versionKey(op);
+      if (this.entries.has(op.assetId) || this.versions.has(key)) throw new Error('素材标识已存在');
+      const copy = structuredClone(input);
+      this.entries.set(op.assetId, copy.entry);
+      this.versions.set(key, copy.version);
+      this.blobs.set(key, copy.raw);
+    }
+    this.operations.set(id, op);
+    return reference(op);
+  }
+
+  async extractionReceipts(batch: string) {
+    return [...this.operations.values()]
+      .filter((op) => op.batches.includes(batch))
+      .map(receipt)
+      .sort((a, b) => (a.opId < b.opId ? -1 : a.opId > b.opId ? 1 : 0));
+  }
+
+  async extractionUndone(batch: string) {
+    return this.undone.has(batch);
+  }
+
+  async undoExtraction(batch: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const changes = [...this.operations.values()]
+      .filter((op) => op.batches.includes(batch))
+      .map((op) => release(op, batch, this.entries.get(op.assetId)));
+    let removed = 0;
+    for (const op of changes) {
+      this.operations.set(op.opId, op);
+      if (op.archived) {
+        this.entries.delete(op.assetId);
+        removed++;
+      }
+    }
+    this.undone.add(batch);
+    return { removed, preserved: changes.length - removed };
+  }
+
+  async restoreExtracted(id: string) {
+    const op = this.operations.get(id);
+    const entry = restore(op);
+    if (
+      !op ||
+      this.entries.has(entry.assetId) ||
+      !this.blobs.has(versionKey(op)) ||
+      !this.versions.has(versionKey(op))
+    )
+      throw new Error('归档素材缺失或标识冲突');
+    this.entries.set(entry.assetId, entry);
+    delete op.archived;
+    return reference(op);
   }
 }
 
@@ -241,6 +344,12 @@ export class IndexedDbLibraryBackend implements LibraryBackend {
       const req = globalThis.indexedDB.open(this.dbName, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
+        if (!db.objectStoreNames.contains(OPERATIONS)) {
+          db.createObjectStore(OPERATIONS, { keyPath: 'opId' }).createIndex(BY_BATCH, 'batches', {
+            multiEntry: true,
+          });
+        }
+        if (!db.objectStoreNames.contains(UNDONE)) db.createObjectStore(UNDONE);
         if (!db.objectStoreNames.contains(STORE_ASSETS)) {
           db.createObjectStore(STORE_ASSETS, { keyPath: 'assetId' });
         }
@@ -254,7 +363,13 @@ export class IndexedDbLibraryBackend implements LibraryBackend {
           db.createObjectStore(STORE_THUMBNAILS);
         }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        req.result.onversionchange = () => {
+          req.result.close();
+          this.dbPromise = undefined;
+        };
+        resolve(req.result);
+      };
       req.onerror = () => reject(wrapIdbError(req.error, '打开本地素材库失败'));
     });
     return this.dbPromise;
@@ -264,8 +379,12 @@ export class IndexedDbLibraryBackend implements LibraryBackend {
     stores: string[],
     mode: IDBTransactionMode,
     work: (tx: IDBTransaction) => Promise<T> | T,
+    signal?: AbortSignal,
   ): Promise<T> {
     const db = await this.open();
+    // Opening can wait for a schema upgrade. Once started, the transaction
+    // publishes both the change and its receipt, or rolls both back.
+    signal?.throwIfAborted();
     return new Promise<T>((resolve, reject) => {
       const tx = db.transaction(stores, mode);
       let value: T;
@@ -276,7 +395,8 @@ export class IndexedDbLibraryBackend implements LibraryBackend {
       };
       tx.onabort = () => reject(wrapIdbError(tx.error, '素材库事务已回滚，原有数据保持不变'));
       tx.onerror = () => reject(wrapIdbError(tx.error, '素材库读写失败'));
-      Promise.resolve(work(tx))
+      Promise.resolve()
+        .then(() => work(tx))
         .then((res) => {
           value = res;
           hasValue = true;
@@ -357,6 +477,7 @@ export class IndexedDbLibraryBackend implements LibraryBackend {
       checkHead(
         await this.reqToPromise(tx.objectStore(STORE_ASSETS).get(entry.assetId)),
         version.version - 1,
+        entry,
       );
       tx.objectStore(STORE_BLOBS).add(cloneBytes(blob), key);
       tx.objectStore(STORE_VERSIONS).add(version, key);
@@ -369,6 +490,7 @@ export class IndexedDbLibraryBackend implements LibraryBackend {
       checkHead(
         await this.reqToPromise(tx.objectStore(STORE_ASSETS).get(entry.assetId)),
         entry.latestVersion,
+        entry,
       );
       tx.objectStore(STORE_ASSETS).put(entry);
     });
@@ -407,6 +529,104 @@ export class IndexedDbLibraryBackend implements LibraryBackend {
     await this.runTx([STORE_THUMBNAILS], 'readwrite', (tx) => {
       tx.objectStore(STORE_THUMBNAILS).clear();
     });
+  }
+
+  async storeExtracted(batch: string, id: string, input: Prepared, signal?: AbortSignal) {
+    return this.runTx(
+      [STORE_ASSETS, STORE_VERSIONS, STORE_BLOBS, OPERATIONS, UNDONE],
+      'readwrite',
+      async (tx) => {
+        const ops = tx.objectStore(OPERATIONS);
+        const entries = tx.objectStore(STORE_ASSETS);
+        const blobs = tx.objectStore(STORE_BLOBS);
+        const versions = tx.objectStore(STORE_VERSIONS);
+        if (await this.reqToPromise(tx.objectStore(UNDONE).count(batch)))
+          throw new Error('提取批次已撤回');
+        const old: Operation | undefined = await this.reqToPromise(ops.get(id));
+        const key = versionKey(old ?? input.version);
+        const exists = old && (await this.reqToPromise(versions.count(key)));
+        const op = attach(
+          batch,
+          id,
+          input,
+          old,
+          exists ? await this.reqToPromise(entries.get(old!.assetId)) : undefined,
+          exists ? await this.reqToPromise(blobs.get(key)) : undefined,
+        );
+        if (!old) {
+          entries.add(input.entry);
+          versions.add(input.version, key);
+          blobs.add(input.raw, key);
+        }
+        if (op !== old) ops.put(op);
+        return reference(op);
+      },
+      signal,
+    );
+  }
+
+  private operationsFor(tx: IDBTransaction, batch: string): Promise<Operation[]> {
+    return this.reqToPromise(tx.objectStore(OPERATIONS).index(BY_BATCH).getAll(batch));
+  }
+
+  async extractionReceipts(batch: string) {
+    return this.runTx([OPERATIONS], 'readonly', async (tx) =>
+      (await this.operationsFor(tx, batch)).map(receipt),
+    );
+  }
+
+  async extractionUndone(batch: string) {
+    return this.runTx(
+      [UNDONE],
+      'readonly',
+      async (tx) => (await this.reqToPromise(tx.objectStore(UNDONE).count(batch))) > 0,
+    );
+  }
+
+  async undoExtraction(batch: string, signal?: AbortSignal) {
+    return this.runTx(
+      [OPERATIONS, UNDONE, STORE_ASSETS],
+      'readwrite',
+      async (tx) => {
+        const entries = tx.objectStore(STORE_ASSETS);
+        const changes = await this.operationsFor(tx, batch);
+        let removed = 0;
+        for (const old of changes) {
+          const op = release(old, batch, await this.reqToPromise(entries.get(old.assetId)));
+          tx.objectStore(OPERATIONS).put(op);
+          if (op.archived) {
+            entries.delete(op.assetId);
+            removed++;
+          }
+        }
+        // Includes cancellation before the first asset finished parsing.
+        tx.objectStore(UNDONE).put(true, batch);
+        return { removed, preserved: changes.length - removed };
+      },
+      signal,
+    );
+  }
+
+  async restoreExtracted(id: string) {
+    return this.runTx(
+      [OPERATIONS, STORE_ASSETS, STORE_VERSIONS, STORE_BLOBS],
+      'readwrite',
+      async (tx) => {
+        const ops = tx.objectStore(OPERATIONS);
+        const op: Operation | undefined = await this.reqToPromise(ops.get(id));
+        const entry = restore(op);
+        if (
+          !op ||
+          !(await this.reqToPromise(tx.objectStore(STORE_BLOBS).count(versionKey(op)))) ||
+          !(await this.reqToPromise(tx.objectStore(STORE_VERSIONS).count(versionKey(op))))
+        )
+          throw new Error('归档素材缺失');
+        tx.objectStore(STORE_ASSETS).add(entry);
+        delete op.archived;
+        ops.put(op);
+        return reference(op);
+      },
+    );
   }
 }
 
@@ -490,6 +710,44 @@ export class AssetLibraryStore {
    * Same display name with different content never overwrites an existing entry.
    */
   async addAsset(input: File | LibraryAddInput): Promise<LibraryAssetDetail> {
+    const { entry, version, raw } = await this.prepare(input);
+    await this.backend.putAssetAndVersion(entry, version, raw);
+    return { entry, version, record: buildRecord(entry, version) };
+  }
+
+  async storeExtracted(
+    batchId: string,
+    opId: string,
+    input: LibraryAddInput,
+    signal?: AbortSignal,
+  ): Promise<LibraryVersionRef> {
+    signal?.throwIfAborted();
+    extractionKey(batchId);
+    extractionKey(opId);
+    const prepared = await this.prepare(input);
+    signal?.throwIfAborted();
+    prepared.entry.extractionOp = opId;
+    return this.backend.storeExtracted(batchId, opId, prepared, signal);
+  }
+
+  async undoExtraction(batchId: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    return this.backend.undoExtraction(extractionKey(batchId), signal);
+  }
+
+  extractionReceipts(batchId: string) {
+    return this.backend.extractionReceipts(extractionKey(batchId));
+  }
+
+  extractionUndone(batchId: string) {
+    return this.backend.extractionUndone(extractionKey(batchId));
+  }
+
+  restoreExtracted(opId: string) {
+    return this.backend.restoreExtracted(extractionKey(opId));
+  }
+
+  private async prepare(input: File | LibraryAddInput): Promise<Prepared> {
     const normalized = await this.normalizeInput(input);
     const digest = await computeDigest(normalized.raw);
     const ts = validateTimestamp(this.now());
@@ -519,8 +777,7 @@ export class AssetLibraryStore {
       updatedAt: ts,
       ...(normalized.size ? { size: normalized.size } : {}),
     };
-    await this.backend.putAssetAndVersion(entry, version, normalized.raw);
-    return { entry, version, record: buildRecord(entry, version) };
+    return { entry, version, raw: normalized.raw };
   }
 
   /** Adds multiple files with per-item failure isolation. Never alters the active scene. */
@@ -564,6 +821,7 @@ export class AssetLibraryStore {
     };
     const nextEntry: LibraryAssetEntry = {
       ...existing,
+      revision: (existing.revision ?? 0) + 1,
       latestVersion: nextVersion,
       versions: [...existing.versions, nextVersion],
       format: normalized.format,
@@ -592,13 +850,16 @@ export class AssetLibraryStore {
 
   /** Rebuilds a transient `AssetPayload` on demand via `assetInput` for session placement. */
   async toAssetPayload(ref: LibraryVersionRef): Promise<AssetPayload> {
-    const { version } = await this.getVersion(ref);
+    const { entry, version } = await this.getVersion(ref);
     const raw = await this.backend.getBlob(ref);
     if (!raw) {
       throw new Error(`素材版本 v${version.version} 的原始文件数据缺失`);
     }
     const file = new File([cloneBytes(raw) as BlobPart], version.fileName);
-    return assetInput(file);
+    const payload = await assetInput(file);
+    // Protect the exact asset before handing it to a placement or upgrade.
+    if (entry.extractionOp && !entry.revision) await this.markUsed(ref.assetId);
+    return payload;
   }
 
   /** Reads raw un-wrapped original source bytes for an exact version. */
@@ -665,6 +926,7 @@ export class AssetLibraryStore {
     const next: LibraryAssetEntry = {
       ...entry,
       name: validateDisplayName(name),
+      revision: (entry.revision ?? 0) + 1,
       updatedAt: validateTimestamp(this.now()),
     };
     await this.backend.putEntry(next);
@@ -678,6 +940,7 @@ export class AssetLibraryStore {
     const next: LibraryAssetEntry = {
       ...entry,
       tags: validateTags(tags),
+      revision: (entry.revision ?? 0) + 1,
       updatedAt: validateTimestamp(this.now()),
     };
     await this.backend.putEntry(next);
@@ -691,6 +954,7 @@ export class AssetLibraryStore {
     const next: LibraryAssetEntry = {
       ...entry,
       favorite,
+      revision: (entry.revision ?? 0) + 1,
       updatedAt: validateTimestamp(this.now()),
     };
     await this.backend.putEntry(next);
@@ -705,6 +969,7 @@ export class AssetLibraryStore {
     const next: LibraryAssetEntry = {
       ...entry,
       lastUsedAt: ts,
+      revision: (entry.revision ?? 0) + 1,
     };
     await this.backend.putEntry(next);
     return next;

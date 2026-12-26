@@ -1,5 +1,6 @@
 //! Read-only file snapshots, wholly independent of the editable desktop workspace.
 //! Binary request: u32 LE JSON length, UTF-8 metadata, then ordered raw members.
+mod district;
 mod extraction;
 use crate::voxels::{Preview, render_cached};
 use owf_formats::{
@@ -35,6 +36,9 @@ struct Query {
     center: Coord,
     mesh: bool,
     records: Vec<(Coord, usize)>,
+    /// Extra Java records after the exact published-window byte prefix.
+    /// An empty list requests a wider pull from a pinned Bedrock index.
+    district: Option<Vec<(Coord, usize)>>,
     extract: Option<extraction::Request>,
 }
 #[derive(Serialize)]
@@ -81,6 +85,8 @@ struct Published {
 struct State {
     generation: u64,
     cancelled: u64,
+    district_generation: u64,
+    district_cancelled: bool,
     published: Option<Published>,
     active: Option<(u64, Option<Arc<BedrockIndex>>)>,
 }
@@ -141,6 +147,10 @@ impl Browser {
     }
     pub fn cancel(&self, generation: u64) -> Result<()> {
         let mut s = self.lock()?;
+        if generation == s.district_generation {
+            s.district_cancelled = true;
+            return Ok(());
+        }
         s.cancelled = s.cancelled.max(generation);
         // A cancelled open may already have finished before its reply reached the webview.
         if s.active
@@ -225,17 +235,19 @@ impl Browser {
     }
 
     pub fn window(&self, data: &[u8]) -> Result<Snapshot> {
-        let (
-            Query {
-                generation,
-                token,
-                center,
-                mesh,
-                records,
-                extract,
-            },
-            mut body,
-        ) = frame(data, MAX_WINDOW)?;
+        let (query, mut body) = frame::<Query>(data, MAX_WINDOW)?;
+        if query.district.is_some() {
+            return self.district(query, body);
+        }
+        let Query {
+            generation,
+            token,
+            center,
+            mesh,
+            records,
+            extract,
+            ..
+        } = query;
         if records.len() > 9 || center.iter().any(|n| n.unsigned_abs() > 1_875_000) {
             return Err("只读窗口坐标或区块数量越界");
         }

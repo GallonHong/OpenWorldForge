@@ -9,6 +9,7 @@ pub mod instances;
 pub mod landscape;
 pub mod materials;
 pub mod palette;
+pub mod recognition;
 pub mod regions;
 pub mod roads;
 pub mod selection_set;

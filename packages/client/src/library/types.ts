@@ -49,6 +49,10 @@ export interface LibraryVersionInfo {
 }
 
 export interface LibraryAssetEntry {
+  /** Local compare-and-swap counter. Older records start at zero. Not a content version. */
+  revision?: number;
+  /** Local provenance, never part of the exchange record. */
+  extractionOp?: string;
   assetId: string;
   name: string;
   latestVersion: number;
@@ -112,6 +116,11 @@ export interface LibraryBatchResult {
   added: LibraryAssetDetail[];
   failed: LibraryBatchFailure[];
 }
+
+export interface ExtractionReceipt extends LibraryVersionRef {
+  opId: string;
+}
+export type ExtractionUndo = { removed: number; preserved: number };
 
 export function platformForFormat(format: LibraryFormat): LibraryPlatform {
   return format === 'mcstructure' ? 'bedrock' : 'java';
