@@ -29,12 +29,14 @@ import {
   type MapTile,
   type Pair,
 } from './overview';
+import type { ExtractionControls } from './WorldExtraction';
 import './world-browser.css';
 
 export type { MapTile } from './overview';
 type Mode = 'map' | '3d';
 export interface WorldBrowserWorkbenchProps {
   source: WorldSourceDescriptor;
+  extraction?: ExtractionControls;
   regions: readonly Pair[];
   dimensions: readonly string[];
   spawn: Pair;
@@ -118,6 +120,7 @@ function Coordinates({ center, onJump }: Pick<WorldBrowserWorkbenchProps, 'cente
 }
 
 function TerrainMap({
+  extraction,
   center,
   spawn,
   regions,
@@ -125,7 +128,7 @@ function TerrainMap({
   scale,
   onZoom,
   onJump,
-}: Pick<WorldBrowserWorkbenchProps, 'center' | 'spawn' | 'tiles' | 'onJump'> & {
+}: Pick<WorldBrowserWorkbenchProps, 'center' | 'spawn' | 'tiles' | 'onJump' | 'extraction'> & {
   regions: ReadonlySet<string>;
   scale: number;
   onZoom: (delta: number) => void;
@@ -135,6 +138,8 @@ function TerrainMap({
   const [pan, setPan] = useState<Pair | null>(null);
   const [hover, setHover] = useState<Pair | null>(null);
   const view = pan ?? center;
+  const [rubber, setRubber] = useState<[Pair, Pair]>();
+  const marks = extraction?.selection;
   const lookup = useMemo(
     () => new Map(tiles.map((t) => [chunkKey(t.chunkX, t.chunkZ), t])),
     [tiles],
@@ -144,9 +149,10 @@ function TerrainMap({
   const info = readPoint(pointer, lookup, regions);
   const repaint = useRef<() => void>(() => {});
   useLayoutEffect(() => {
-    repaint.current = () => drawOverview(canvas.current!, view, scale, regions, tiles, spawn);
+    repaint.current = () =>
+      drawOverview(canvas.current!, view, scale, regions, tiles, spawn, marks, rubber);
     repaint.current();
-  }, [view, scale, regions, tiles, spawn]);
+  }, [view, scale, regions, tiles, spawn, marks, rubber]);
   useEffect(() => {
     const resize = new ResizeObserver(() => repaint.current());
     resize.observe(canvas.current!);
@@ -154,6 +160,7 @@ function TerrainMap({
   }, []);
   useEffect(() => {
     const cancel = () => {
+      setRubber(undefined);
       drag.current = null;
       setPan(null);
       setHover(null);
@@ -186,6 +193,7 @@ function TerrainMap({
     ];
   }
   function reset() {
+    setRubber(undefined);
     drag.current = null;
     setPan(null);
     setHover(null);
@@ -207,11 +215,22 @@ function TerrainMap({
             if (!d) setHover(point(e.clientX, e.clientY));
             else if (d.id === e.pointerId) {
               setHover(null);
-              setPan(offset(e.clientX, e.clientY));
+              if (marks) setRubber([point(d.x, d.z), point(e.clientX, e.clientY)]);
+              else setPan(offset(e.clientX, e.clientY));
             }
           }}
           onPointerUp={(e) => {
             if (drag.current?.id !== e.pointerId) return;
+            if (marks && extraction) {
+              const [x, z] = point(drag.current.x, drag.current.z);
+              const [u, v] = point(e.clientX, e.clientY);
+              extraction.draw([
+                [Math.min(x, u), marks.bounds[0][1], Math.min(z, v)],
+                [Math.max(x, u), marks.bounds[1][1], Math.max(z, v)],
+              ]);
+              reset();
+              return;
+            }
             const next = offset(e.clientX, e.clientY);
             const moved = Math.hypot(e.clientX - drag.current.x, e.clientY - drag.current.z) > 3;
             reset();
@@ -220,7 +239,7 @@ function TerrainMap({
           onPointerCancel={reset}
           onLostPointerCapture={reset}
           onPointerLeave={() => setHover(null)}
-          onDoubleClick={(e) => onJump(...point(e.clientX, e.clientY), '3d')}
+          onDoubleClick={(e) => !marks && onJump(...point(e.clientX, e.clientY), '3d')}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
             const step = Math.max(1, Math.round(48 / scale));
@@ -262,7 +281,13 @@ function TerrainMap({
           <span />
           {64 / scale} 格
         </div>
-        <span className="wb-help">拖动平移 · 滚轮缩放 · 双击进入三维</span>
+        <span className="wb-help">
+          {marks
+            ? extraction?.cutting
+              ? '拖动扣除范围'
+              : '拖动框选范围'
+            : '拖动平移 · 滚轮缩放 · 双击进入三维'}
+        </span>
         {info.diagnostic && (
           <div className="wb-error wb-diagnostic" title={info.diagnostic}>
             {info.diagnostic}
@@ -289,6 +314,7 @@ export function WorldBrowserWorkbench(props: WorldBrowserWorkbenchProps) {
   return <WorldBrowser key={props.source.sourceId} {...props} />;
 }
 function WorldBrowser({
+  extraction,
   source,
   regions,
   dimensions,
@@ -386,6 +412,7 @@ function WorldBrowser({
             onClick={() => setJumpOpen(!jumpOpen)}
           />
         )}
+        {extraction?.toggle}
         {busy && <ToolButton compact label="取消加载" icon={Square} onClick={onCancel} />}
         <ToolButton compact label="退出浏览" icon={X} onClick={onClose} />
       </div>
@@ -441,6 +468,7 @@ function WorldBrowser({
           )}
         </div>
       )}
+      {extraction?.panel}
       {(busy || progress) && (
         <div className="wb-progress" role="status">
           {progress || '正在读取世界…'}
@@ -454,6 +482,7 @@ function WorldBrowser({
       {isMap && (
         <>
           <TerrainMap
+            extraction={extraction}
             center={center}
             spawn={spawn}
             tiles={tiles}

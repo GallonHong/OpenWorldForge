@@ -8,7 +8,8 @@ import {
   type BrowserView,
   type BrowserTile,
 } from '../../../../packages/client/src/world-browser/desktop';
-import { sourceLimits } from '../../../../packages/client/src/world-browser';
+import { useWorldExtraction } from './WorldExtraction';
+import { sourceLimits, type WorldExtraction } from '../../../../packages/client/src/world-browser';
 import { WorldBrowserWorkbench } from './WorldBrowserWorkbench';
 import { WorldScene } from './WorldScene';
 import { legend, clamp, type MapTile } from './overview';
@@ -57,7 +58,13 @@ function BrowserStats({ session }: { session: DesktopWorld }) {
   );
 }
 
-export function WorldBrowser({ onClose }: { onClose: () => void }) {
+export function WorldBrowser({
+  onClose,
+  onExtract,
+}: {
+  onClose: () => void;
+  onExtract?: (payload: WorldExtraction) => void;
+}) {
   const folder = useRef<HTMLInputElement>(null),
     archive = useRef<HTMLInputElement>(null);
   const active = useRef<DesktopWorld | null>(null);
@@ -137,6 +144,44 @@ export function WorldBrowser({ onClose }: { onClose: () => void }) {
     e.currentTarget.value = '';
     if (files.length) void load(files);
   }
+  const extraction = useWorldExtraction(
+    loaded?.view,
+    !!progress,
+    async (selection, saved, confirm) => {
+      if (!loaded || !onExtract) return;
+      cancel();
+      const controller = new AbortController();
+      pending.current = controller;
+      const { signal } = controller;
+      setError('');
+      setProgress('核验原始窗口并读取选区…');
+      try {
+        const { session } = loaded;
+        let view = loaded.view;
+        if (saved) {
+          await session.verifyBookmark(saved, signal);
+          view = await session.jump(...saved.center, false, signal);
+          setLoaded({ session, view, mode: 'map' });
+        }
+        const result = await session.extract(
+          view,
+          selection,
+          signal,
+          saved?.fingerprint ?? confirm,
+        );
+        signal.throwIfAborted();
+        if (confirm) onExtract(result);
+        return result;
+      } catch (e) {
+        if (!signal.aborted) setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (pending.current === controller) {
+          pending.current = null;
+          setProgress('');
+        }
+      }
+    },
+  );
   if (!loaded)
     return (
       <section className="wb-host wb-start" aria-label="打开完整世界">
@@ -204,8 +249,15 @@ export function WorldBrowser({ onClose }: { onClose: () => void }) {
   return (
     <div className="wb-host">
       <div className="wb-content">
-        {mode === '3d' && <WorldScene view={view} busy={!!progress} />}
+        {mode === '3d' && (
+          <WorldScene
+            view={view}
+            busy={!!progress}
+            extraction={onExtract ? extraction : undefined}
+          />
+        )}
         <WorldBrowserWorkbench
+          extraction={onExtract ? extraction : undefined}
           source={descriptor}
           regions={regions}
           dimensions={dimensions}

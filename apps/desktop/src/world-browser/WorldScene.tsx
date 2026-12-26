@@ -4,6 +4,7 @@ import type { VoxelPreview, XYZ } from '@owf/client';
 import { locateWorldCoord } from '../../../../packages/client/src/world-browser';
 import type { BrowserView } from '../../../../packages/client/src/world-browser/desktop';
 
+import type { ExtractionControls } from './WorldExtraction';
 type Viewer = ReturnType<typeof createViewport>;
 function align(
   viewer: Viewer,
@@ -24,7 +25,17 @@ function align(
   viewer.restore({ ...pose, position, target });
 }
 
-export function WorldScene({ view, busy }: { view: BrowserView; busy: boolean }) {
+export function WorldScene({
+  view,
+  busy,
+  extraction,
+}: {
+  view: BrowserView;
+  busy: boolean;
+  extraction?: ExtractionControls;
+}) {
+  const current = useRef(extraction);
+  current.current = extraction;
   const ref = useRef<HTMLCanvasElement>(null);
   const editor = useRef<Viewer | null>(null);
   const [hit, setHit] = useState<BlockHit | null>(null);
@@ -43,7 +54,10 @@ export function WorldScene({ view, busy }: { view: BrowserView; busy: boolean })
       const noop = () => {};
       const viewer = createViewport(canvas, {
         onBlock: setHit,
-        onSelection: noop,
+        onSelection: (box, gesture) => {
+          if (box && current.current?.selection)
+            current.current.draw([box.min, box.max], gesture === 'subtract');
+        },
         onPick: noop,
         onFlight: noop,
         onRotate: noop,
@@ -77,6 +91,13 @@ export function WorldScene({ view, busy }: { view: BrowserView; busy: boolean })
       setFailure('无法显示当前窗口：' + String(e));
     }
   }, [view, preview, center, top]);
+  useLayoutEffect(() => {
+    const viewer = editor.current;
+    if (!viewer) return;
+    const bounds = extraction?.selection?.bounds;
+    viewer.setBoxMode(!!bounds && !busy, extraction?.cutting ? 'subtract' : 'replace');
+    viewer.setSelection(bounds ? { min: bounds[0], max: bounds[1] } : null);
+  }, [view, busy, extraction?.cutting, extraction?.selection]);
   const material = hit && preview?.palette[hit.state];
   return (
     <div className="wb-stage">

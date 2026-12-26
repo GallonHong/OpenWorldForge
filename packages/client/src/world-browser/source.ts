@@ -14,6 +14,7 @@ export { sourceLimits } from './source-input';
 
 export interface WorldSource extends ReturnType<typeof javaReader> {
   descriptor: WorldSourceDescriptor;
+  levelDigest: string;
   dimensions: string[];
   spawn: [number, number];
   regions: [number, number][];
@@ -21,7 +22,7 @@ export interface WorldSource extends ReturnType<typeof javaReader> {
   dbFiles?: Map<string, Uint8Array>;
 }
 
-async function digest(bytes: Uint8Array) {
+export async function digest(bytes: Uint8Array) {
   const hash = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
   return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
 }
@@ -159,6 +160,7 @@ export async function openWorldSource(
     signal.throwIfAborted();
     return {
       descriptor,
+      levelDigest: components[0]!,
       dimensions: [...dimensions],
       spawn: meta.spawn,
       regions,

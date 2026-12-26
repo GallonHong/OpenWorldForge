@@ -200,3 +200,234 @@ fn read_browser_generated_riverbend_requests() {
         }
     }
 }
+
+// W05: four actual Anvil records meeting at X=0, Z=512. A stone floor, one
+// chest, one sign, a waterlogged stair, and a street light to subtract.
+fn warehouse() -> (Value, Vec<u8>) {
+    let mut slots = vec![];
+    let mut data = vec![];
+    for (x, z, name) in [
+        (-1, 31, "chest"),
+        (0, 31, "oak_sign"),
+        (-1, 32, "oak_stairs"),
+        (0, 32, "lantern"),
+    ] {
+        let dx = if x < 0 { 15 } else { 0 };
+        let dz = if z == 31 { 15 } else { 0 };
+        let mut words = vec![0i64; 256];
+        words[..16].fill(0x1111_1111_1111_1111);
+        words[16 + dz] = 2 << (dx * 4);
+        let palette = ["air", "stone", name]
+            .into_iter()
+            .map(|id| {
+                let mut props = vec![("Name".into(), N::String(format!("minecraft:{id}")))];
+                if id == "oak_stairs" {
+                    props.push((
+                        "Properties".into(),
+                        N::Compound(vec![("waterlogged".into(), N::String("true".into()))]),
+                    ));
+                }
+                N::Compound(props)
+            })
+            .collect();
+        let section = N::Compound(vec![
+            ("Y".into(), N::Byte(4)),
+            (
+                "block_states".into(),
+                N::Compound(vec![
+                    (
+                        "palette".into(),
+                        N::List {
+                            elem_type: 10,
+                            items: palette,
+                        },
+                    ),
+                    ("data".into(), N::LongArray(words)),
+                ]),
+            ),
+        ]);
+        let mut entities = vec![];
+        if z == 31 {
+            let mut fields = vec![
+                (
+                    "id".into(),
+                    N::String(
+                        if x < 0 {
+                            "minecraft:chest"
+                        } else {
+                            "minecraft:sign"
+                        }
+                        .into(),
+                    ),
+                ),
+                ("x".into(), N::Int(x)),
+                ("y".into(), N::Int(65)),
+                ("z".into(), N::Int(511)),
+            ];
+            fields.push(if x < 0 {
+                (
+                    "Items".into(),
+                    N::List {
+                        elem_type: 10,
+                        items: vec![N::Compound(vec![
+                            ("Slot".into(), N::Byte(0)),
+                            ("Count".into(), N::Byte(3)),
+                            ("id".into(), N::String("minecraft:stone".into())),
+                        ])],
+                    },
+                )
+            } else {
+                ("Text1".into(), N::String("Harbor".into()))
+            });
+            entities.push(N::Compound(fields));
+        }
+        let bytes = write_be_root(&NbtRoot {
+            name: String::new(),
+            entries: vec![
+                ("xPos".into(), N::Int(x)),
+                ("zPos".into(), N::Int(z)),
+                (
+                    "sections".into(),
+                    N::List {
+                        elem_type: 10,
+                        items: vec![section],
+                    },
+                ),
+                (
+                    "block_entities".into(),
+                    N::List {
+                        elem_type: 10,
+                        items: entities,
+                    },
+                ),
+            ],
+        })
+        .unwrap();
+        slots.push(json!([[x, z], bytes.len() + 5]));
+        data.extend(((bytes.len() + 1) as u32).to_be_bytes());
+        data.push(3);
+        data.extend(bytes);
+    }
+    (json!(slots), data)
+}
+
+#[test]
+fn w05_four_region_building_preserves_air_holes_entities_and_rejects_changed_source() {
+    let (slots, data) = warehouse();
+    let browser = Browser::default();
+    browser.open(&java_source(1)).unwrap();
+    let query = |generation, source: &[u8], extract: Value| {
+        browser.window(&frame(json!({
+        "generation":generation,"token":1,"mesh":false,"center":[0,32],"records":slots,"extract":extract
+    }),source))
+    };
+    let selection = json!({"generation":2,"bounds":[[-2,64,510],[2,65,514]],"subtract":[[[0,65,512],[0,65,512]]]});
+    assert!(query(1, &data, selection.clone()).is_err());
+    let view = query(2, &data, Value::Null).unwrap();
+    assert_eq!(
+        view.tiles.iter().filter(|t| t.status == "loaded").count(),
+        4
+    );
+    let result = serde_json::to_value(query(3, &data, selection.clone()).unwrap()).unwrap();
+    let ok = &result["extraction"]["Ok"];
+    assert_eq!(ok["min"], json!([-2, 64, 510]), "{result}");
+    assert_eq!(ok["size"], json!([5, 2, 5]));
+    assert_eq!(ok["holes"], json!([37]));
+    let cells = ok["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), 49);
+    assert_eq!(cells.iter().filter(|c| c[1] == 0).count(), 21);
+    let palette = ok["palette"].as_array().unwrap();
+    assert!(palette.iter().all(|p| p["id"] != "minecraft:lantern"));
+    let state = |i: usize| &palette[cells[i][1].as_u64().unwrap() as usize];
+    assert_eq!(state(31)["id"], "minecraft:chest");
+    assert_eq!(state(32)["id"], "minecraft:oak_sign");
+    assert_eq!(state(36)["properties"]["waterlogged"], "true");
+    let entities = ok["entities"].as_array().unwrap();
+    assert_eq!(entities.len(), 2);
+    assert_eq!(entities[0][0], 31);
+    assert_eq!(entities[1][0], 32);
+    assert!(
+        entities
+            .iter()
+            .all(|row| row[1].as_str().unwrap().len() > 60)
+    );
+    let mut changed = data.clone();
+    changed[120] ^= 1;
+    assert!(
+        query(4, &changed, selection.clone())
+            .err()
+            .unwrap()
+            .contains("变化")
+    );
+    let unknown = json!({"generation":2,"bounds":[[-1,63,510],[0,64,510]],"subtract":[]});
+    let err = query(5, &data, unknown.clone())
+        .unwrap()
+        .extraction
+        .unwrap()
+        .err()
+        .unwrap();
+    assert!(err.contains("63"));
+    let mut excluded = unknown;
+    excluded["subtract"] = json!([[[-1, 63, 510], [0, 63, 510]]]);
+    assert!(
+        query(6, &data, excluded)
+            .unwrap()
+            .extraction
+            .unwrap()
+            .is_ok()
+    );
+    query(7, &data, Value::Null).unwrap();
+    assert!(query(8, &data, selection).is_err());
+}
+
+#[test]
+fn w06_four_page_stroke_is_atomic_after_cache_loss_reopen_and_protection() {
+    use owf_session::editing::{Action, Editor};
+    let (_, records) = warehouse();
+    let browser = Browser::default();
+    browser.open(&java_source(1)).unwrap();
+    let (mut edit, original) = Editor::open(records.clone(), 0, 127).unwrap();
+    let surface = |mut view: owf_session::voxels::Preview| {
+        view.edit = None;
+        serde_json::to_value(view).unwrap()
+    };
+    let stroke = || {
+        serde_json::from_value(json!({"action":"preview","stroke":{
+            "min":[-1,64,511],"max":[0,64,512],"brush":{"id":"minecraft:gold_block"}
+        }}))
+        .unwrap()
+    };
+    let before = edit.token();
+    edit.run(before, stroke()).unwrap();
+    assert!(edit.export(edit.token()).is_err());
+    assert!(edit.run(before, Action::Commit).is_err());
+    let committed = surface(edit.run(edit.token(), Action::Commit).unwrap());
+    let bytes = edit.export(edit.token()).unwrap();
+    assert_eq!(&bytes[8..8 + records.len()], records);
+    browser.close(1).unwrap();
+    drop(edit);
+    let (mut reopened, preview) = Editor::open(bytes.clone(), 0, 127).unwrap();
+    assert_eq!(surface(preview), committed);
+    assert_eq!(
+        surface(reopened.run(reopened.token(), Action::Undo).unwrap()),
+        surface(original)
+    );
+    assert_eq!(
+        surface(reopened.run(reopened.token(), Action::Redo).unwrap()),
+        committed
+    );
+    reopened
+        .run(
+            reopened.token(),
+            Action::Protect {
+                min: [0, 64, 512],
+                max: [0, 64, 512],
+            },
+        )
+        .unwrap();
+    let locked = reopened.export(reopened.token()).unwrap();
+    let (mut locked_edit, _) = Editor::open(locked.clone(), 0, 127).unwrap();
+    assert!(locked_edit.run(locked_edit.token(), Action::Undo).is_err());
+    assert_eq!(locked_edit.export(locked_edit.token()).unwrap(), locked);
+    assert!(Editor::open(bytes[..bytes.len() - 2].to_vec(), 0, 127).is_err());
+}

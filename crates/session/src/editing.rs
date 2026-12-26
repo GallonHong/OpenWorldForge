@@ -6,7 +6,7 @@ pub mod building;
 pub mod construction;
 pub mod crossing;
 pub mod district;
-mod entity;
+pub(crate) mod entity;
 pub mod generation;
 pub mod linked;
 pub mod materials;
@@ -22,7 +22,7 @@ mod structure;
 pub mod terrain;
 #[cfg(test)]
 mod tool_tests;
-mod tools;
+pub(crate) mod tools;
 use crate::voxels::{self, Preview};
 use owf_formats::Volume;
 use owf_world::tools::{BatchOp, BlockFilter, Box3i, Budget, Selection, apply_operation};
