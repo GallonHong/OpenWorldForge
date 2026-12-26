@@ -10,6 +10,8 @@ import { structureFixture, regionFixture } from './voxel-inputs';
 import { createSchematic, decodeSchematic, encodeSchematic } from '../packages/client/src/archivox';
 import { textureArchive } from './material-inputs';
 import { writeWorldFixture } from './world-browser-fixtures';
+import { verifyGraphFlow } from './planning-graph-flow';
+import { writeExtractionFixture } from './world-extraction-fixture';
 
 // Select a fresh loopback port per launch. WebView2 does not consistently
 // publish DevToolsActivePort on hosted Windows runners.
@@ -2597,5 +2599,143 @@ test('P1-29 region sketch, native surfaces, LOD and separate Java copy', async (
     );
     if ((await readFile(path)).equals(bytes)) await unlink(path);
     expect(errors).toEqual([]);
+  });
+});
+
+test('P1-33C/D/E material graph brush and native page invalidation', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(100000);
+  await withDesktop(info.outputPath('brush'), (page) =>
+    verifyGraphFlow(page, info.outputPath('planning-graph.png')),
+  );
+});
+
+test('P1-33B/F review C7, isolate both buildings and archive four matched views twice', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(90000);
+  await withDesktop(info.outputPath('review'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const box = page.getByRole('dialog', { name: '单栋提取工作台' });
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(e.message));
+    await b('场景').click();
+    await page.getByRole('menuitem', { name: '共墙双店 · 分栋示例' }).click();
+    await expect(box).toBeVisible();
+    const summary = page.locator('.ex-summary');
+    await expect(summary).toContainText('回拼 192');
+    await b('双种子拆分').click();
+    await expect(summary).toContainText('待核 13');
+    await expect(b('确认归属')).toBeDisabled();
+    await b('等距待核格设为共享').click();
+    await expect(summary).toContainText('共享 13');
+    await page.getByLabel('剖切 Y', { exact: true }).selectOption('75');
+    const map = page.getByLabel('分栋俯视图');
+    const r = (await map.boundingBox())!;
+    await map.click({ position: { x: r.width * 0.45, y: r.height * 0.5 } });
+    await b('整层归入 B').click();
+    await expect(summary).toContainText(
+      /A 栋 112\s+B 栋 92\s+共享 12\s+待核 0\s+排除 0\s+回拼 192/,
+    );
+    await b('撤销纠错').click();
+    await expect(summary).toContainText('共享 13');
+    await b('重做纠错').click();
+    await expect(summary).toContainText('共享 12');
+    await page.getByLabel('剖切 Y', { exact: true }).selectOption('');
+    await b('查看 B').click();
+    await b('确认归属').click();
+    await page.screenshot({ path: info.outputPath('review.png') });
+    await b('摄影棚').click();
+    await expect(page.getByLabel('单栋摄影棚')).toBeVisible();
+    await page.screenshot({ path: info.outputPath('capture.png') });
+    const exportZip = async () => {
+      await b('批量打包').click();
+      const out = box.locator('.ex-foot output');
+      await expect(out).toHaveText(/extraction-\d+\.zip/);
+      const file = await out.innerText();
+      expect(file).toMatch(/OpenWorldForge[\\/]Exports[\\/]extraction-\d+\.zip$/);
+      return file;
+    };
+    const first = await exportZip();
+    const bytes = await readFile(first);
+    const second = await exportZip();
+    expect(first).not.toBe(second);
+    const other = await readFile(second);
+    await writeFile(info.outputPath('shops.zip'), bytes, { flag: 'wx' });
+    expect((await readFile(first)).equals(bytes)).toBe(true);
+    for (const [file, data] of [
+      [first, bytes],
+      [second, other],
+    ] as const)
+      if ((await readFile(file)).equals(data)) await unlink(file);
+    await b('分栋复核').click();
+    await b('加入素材库').click();
+    await expect(box.locator('.ex-foot output')).toContainText('已加入本机素材库');
+    await b('打开副本').click();
+    await expect(box).toHaveCount(0);
+    await expect(page.getByText('Java · Sponge 蓝图')).toBeVisible();
+    await expect(b('另存工程')).toBeEnabled();
+    await page.getByLabel('切换视角').selectOption('top');
+    await page.locator('canvas').click();
+    await expect(page.locator('.state-title')).toContainText('minecraft:');
+    await b('场景').click();
+    await page.getByRole('menuitem', { name: '提取当前选区…' }).click();
+    await expect(box.locator('.ex-head')).toContainText('1 × 1 × 1');
+    await box.getByRole('button', { name: '关闭', exact: true }).click();
+    await expect(page.getByText('工作副本 · r0')).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+});
+
+test('P1-33A/G four region files to detached warehouse and source revalidation', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(90000);
+  await withDesktop(info.outputPath('warehouse-extract'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const root = info.outputPath('Harbor');
+    await writeExtractionFixture(root);
+    const source = resolve(root, 'region/r.-1.0.mca');
+    const before = await readFile(source);
+    const open = async () => {
+      await b('浏览完整世界').click();
+      await page.locator('[data-world-folder]').setInputFiles(root);
+      await expect(f('主世界地图')).toBeVisible();
+      await b('提取建筑').click();
+    };
+    await open();
+    await b('添加扣除坐标').click();
+    for (const corner of ['起点', '终点'])
+      for (const [k, v] of Object.entries({ X: 0, Y: 65, Z: 512 }))
+        await f('扣除1' + corner + k).fill(String(v));
+    await b('核对选区').click();
+    await expect(page.locator('.wb-extraction')).toContainText(/28.*显式空气 21.*扣除 1.*实体 2/);
+    await b('记住选区').click();
+    await page.screenshot({ path: info.outputPath('extraction.png') });
+    await b('核验并恢复选区').click();
+    await b('送入单栋工作台').click();
+    const box = page.getByRole('dialog', { name: '单栋提取工作台' });
+    await expect(box).toBeVisible();
+    await expect(box).toContainText('实体 2');
+    await b('确认归属').click();
+    await b('单栋导出').click();
+    const pathField = box.locator('.ex-foot output');
+    await expect(pathField).toHaveText(/extraction-\d+\.schem/);
+    const file = await pathField.innerText();
+    expect(file).toMatch(/OpenWorldForge[\\/]Exports[\\/]extraction-\d+\.schem$/);
+    const bytes = await readFile(file);
+    const copy = await decodeSchematic(new Uint8Array(bytes));
+    expect(copy.offset).toEqual([-2, 64, 510]);
+    expect(copy.dataVersion).toBe(3465);
+    expect(copy.blocks.filter((block) => !!block.entity)).toHaveLength(2);
+    expect(copy.blocks.filter((block) => block.state === 'minecraft:structure_void')).toEqual([
+      expect.objectContaining({ x: 2, y: 1, z: 2 }),
+    ]);
+    expect(copy.blocks.some((block) => block.state.includes('waterlogged=true'))).toBe(true);
+    await writeFile(info.outputPath('warehouse.schem'), bytes, { flag: 'wx' });
+    if ((await readFile(file)).equals(bytes)) await unlink(file);
+    await b('打开副本').click();
+    await expect(box).toHaveCount(0);
+    await expect(page.getByText('Java · Sponge 蓝图')).toBeVisible();
+    expect((await readFile(source)).equals(before)).toBe(true);
   });
 });

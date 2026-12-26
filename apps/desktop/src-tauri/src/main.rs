@@ -523,6 +523,7 @@ fn main() {
             extraction::extract_building,
             extraction::separate_buildings,
             extraction::bedrock_building_copy,
+            extraction::save_extraction,
             bridge_probe,
             save_copy,
             export_structure,

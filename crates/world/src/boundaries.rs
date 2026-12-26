@@ -49,7 +49,7 @@ pub fn partition(
                 requested: scanned as u128 + 1,
             });
         }
-        if scanned % 128 == 0 && cancel() {
+        if scanned.is_multiple_of(128) && cancel() {
             return Err(ToolError::Cancelled { scanned });
         }
         scanned += 1;

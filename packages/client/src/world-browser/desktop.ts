@@ -294,6 +294,11 @@ export class DesktopWorld {
       throw new Error('单栋提取结果已过期');
     if ('Err' in reply.extraction) throw new Error(reply.extraction.Err);
     validateExtraction(reply.extraction.Ok, selection);
-    return { ...reply.extraction.Ok, source: { ...this.source.descriptor }, fingerprint };
+    return {
+      ...reply.extraction.Ok,
+      source: { ...this.source.descriptor },
+      fingerprint,
+      dataVersion: this.source.dataVersion,
+    };
   }
 }

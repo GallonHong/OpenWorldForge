@@ -15,6 +15,7 @@ export { sourceLimits } from './source-input';
 export interface WorldSource extends ReturnType<typeof javaReader> {
   descriptor: WorldSourceDescriptor;
   levelDigest: string;
+  dataVersion?: number;
   dimensions: string[];
   spawn: [number, number];
   regions: [number, number][];
@@ -161,6 +162,7 @@ export async function openWorldSource(
     return {
       descriptor,
       levelDigest: components[0]!,
+      dataVersion: meta.dataVersion,
       dimensions: [...dimensions],
       spawn: meta.spawn,
       regions,

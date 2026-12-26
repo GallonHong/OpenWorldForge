@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import Ajv2020 from 'ajv/dist/2020';
 import schema from '../../../contracts/world-plan.schema.json';
+import materialPlan from '../../../contracts/world-plan.material.json';
 import invalid from '../../../contracts/world-plan.invalid.json';
 import {
   isWorldPlan,
@@ -13,6 +14,12 @@ describe('river valley planning', () => {
   it('checks successful and rejected documents with the shared v1 schema', () => {
     const validate = new Ajv2020().compile(schema);
     expect(validate(riverValleyExample())).toBe(true);
+    expect(validate(materialPlan)).toBe(true);
+    expect(isWorldPlan(materialPlan)).toBe(true);
+    const broken = structuredClone(materialPlan);
+    broken.regions[0]!.graph!.minSlope = 91;
+    expect(validate(broken)).toBe(false);
+    expect(isWorldPlan(broken)).toBe(false);
     expect(validate(invalid)).toBe(false);
     expect(validate({ ...riverValleyExample(), write: true })).toBe(false);
   });

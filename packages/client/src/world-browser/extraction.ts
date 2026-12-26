@@ -11,6 +11,7 @@ export interface ExtractionSelection {
  * Holes do not appear in cells. Unknown pages never yield an extraction. */
 export interface WorldExtraction {
   source: WorldSourceDescriptor;
+  dataVersion?: number;
   /** Content identity of the selected source window, independent of directory. */
   fingerprint: string;
   min: XYZ;

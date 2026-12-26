@@ -117,5 +117,14 @@ export async function readLevel(
   }
   const name = typeof data.LevelName === 'string' ? data.LevelName.trim().slice(0, 128) : '';
   if (!name && !data.DataVersion && !data.StorageVersion) throw new Error('缺少世界名称和版本信息');
-  return { version, spawn, name };
+  const dataVersion = Number(data.DataVersion);
+  return {
+    version,
+    spawn,
+    name,
+    dataVersion:
+      java && Number.isInteger(dataVersion) && dataVersion > 0 && dataVersion <= 2147483647
+        ? dataVersion
+        : undefined,
+  };
 }

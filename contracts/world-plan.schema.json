@@ -70,7 +70,7 @@
           "pattern": "\\S"
         },
         "kind": {
-          "enum": ["mountain", "lake", "forest", "reserve"]
+          "enum": ["mountain", "lake", "forest", "reserve", "material", "road"]
         },
         "outer": {
           "$ref": "#/$defs/ring"
@@ -122,6 +122,75 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 100
+        },
+        "graph": {
+          "$ref": "#/$defs/materialGraph"
+        }
+      }
+    },
+    "materialGraph": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "enabled", "seed", "minSlope", "bypass", "edges", "pool"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "minSlope": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 90
+        },
+        "bypass": {
+          "type": "boolean"
+        },
+        "edges": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "enum": ["height", "slope", "range", "mask", "palette", "output"]
+            }
+          }
+        },
+        "pool": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "required": ["id", "weight"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "enum": [
+                  "minecraft:stone",
+                  "minecraft:andesite",
+                  "minecraft:cobblestone",
+                  "minecraft:mossy_cobblestone",
+                  "minecraft:dirt",
+                  "minecraft:grass_block",
+                  "minecraft:sand",
+                  "minecraft:snow_block"
+                ]
+              },
+              "weight": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000
+              }
+            }
+          }
         }
       }
     }

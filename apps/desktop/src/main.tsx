@@ -116,6 +116,13 @@ import { FreeBuildWorkbench, StructureExportForm } from './free-build';
 import { useBuild } from './free-build/useBuild';
 import { outputProjectStructure } from '../../../packages/client/src/free-build/output';
 import { WorldBrowser } from './world-browser';
+import { ExtractionStudio } from './extraction/ExtractionStudio';
+import {
+  exampleShops,
+  extractSelection,
+  sourceBlocks,
+  type Snapshot,
+} from '../../../packages/client/src/extraction';
 import { WorldPlanStudio, saveWorldPlan } from './world-planning/WorldPlanStudio';
 import { worldPlanInput, type PlanDocument } from '@owf/client';
 import { PlanningPanel } from './PlanningPanel';
@@ -131,6 +138,7 @@ type DialogName =
   | '导出新结构'
   | '浏览完整世界'
   | '世界规划'
+  | '单栋提取'
   | '选址与智能放置'
   | '街区生成图';
 const modes = [
@@ -236,6 +244,7 @@ function App() {
   const workspace = useWorkspace();
   const { visible: sidebar, toggle: toggleSidebar } = workspace;
   const [dialog, setDialog] = useState<DialogName>();
+  const [extracted, setExtracted] = useState<Snapshot>();
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [librarySelection, setLibrarySelection] = useState<{ id: number; target: XYZ }>();
   const masters = useRef(new Map<number, LinkedSource>());
@@ -302,6 +311,43 @@ function App() {
     viewer.current?.cancelBuildStroke();
     setLoadError('');
     setDialog(name);
+  }
+  function inspectBuilding(src: Snapshot) {
+    sourceBlocks(src);
+    viewer.current?.cancelBuildStroke();
+    setLibraryOpen(false);
+    setExtracted(src);
+    setDialog('单栋提取');
+  }
+  async function extractActive() {
+    if (!edit || !world || !activeBox || busy || pending || selection.checking) return;
+    const spec =
+      selection.selected?.spec ?? selectionStep(undefined, null, activeBox, 'replace', false);
+    setBusy(true);
+    setLoadError('');
+    try {
+      inspectBuilding(await extractSelection(edit.token, edit.revision, spec, world.input.name));
+    } catch (e) {
+      setLoadError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function closeExtraction() {
+    setDialog(undefined);
+    setExtracted(undefined);
+  }
+  async function openExtractedCopy(file: File) {
+    if (busy || pending || !mayLeave()) return;
+    setBusy(true);
+    try {
+      const input = await fileInput(file);
+      const data = await loadPreview(input);
+      switchWorld({ input, data });
+      closeExtraction();
+    } finally {
+      setBusy(false);
+    }
   }
   function toggleBuild() {
     if (!edit || busy || pending) return;
@@ -1106,6 +1152,16 @@ function App() {
                     },
                     { label: '打开世界或结构…', run: () => files.current?.click(), disabled: busy },
                     {
+                      label: '提取当前选区…',
+                      run: () => void extractActive(),
+                      disabled: !edit || !activeBox || busy || !!pending || selection.checking,
+                    },
+                    {
+                      label: '共墙双店 · 分栋示例',
+                      run: () => inspectBuilding(exampleShops(true)),
+                      disabled: busy || !!pending,
+                    },
+                    {
                       label: '浏览完整世界…',
                       run: () => openStudio('浏览完整世界'),
                       disabled: busy || !!pending,
@@ -1898,7 +1954,17 @@ function App() {
           <code className="saved-path">{saved}</code>
         </Dialog>
       )}
-      {dialog === '世界规划' ? (
+      {dialog === '单栋提取' && extracted ? (
+        <ExtractionStudio
+          src={extracted}
+          onClose={closeExtraction}
+          onOpen={openExtractedCopy}
+          onStore={async (name, bytes) => {
+            if (!libraryStore.current) throw new Error('素材库不可用');
+            await libraryStore.current.addAsset({ name, bytes, tags: ['建筑提取'] });
+          }}
+        />
+      ) : dialog === '世界规划' ? (
         <WorldPlanStudio
           onClose={() => setDialog(undefined)}
           onCopy={openPlanCopy}
@@ -1907,7 +1973,7 @@ function App() {
       ) : dialog === '浏览完整世界' ? (
         <Dialog title={dialog} onClose={() => setDialog(undefined)}>
           <div className="world-window">
-            <WorldBrowser onClose={() => setDialog(undefined)} />
+            <WorldBrowser onExtract={inspectBuilding} onClose={() => setDialog(undefined)} />
           </div>
         </Dialog>
       ) : dialog === '街区生成图' && world && edit ? (
