@@ -22,6 +22,16 @@
 
 已有的跨版能力以 [P1-11 验证记录](../qa/P1-11-PLATFORM-BRIDGE.md) 为准。下文描述目标行为，不代表当前版本已支持。阶段按可验收结果推进，不承诺发布日期。
 
+### 旧版 MCEdit 蓝图导入提案
+
+[Issue #2](https://github.com/GallonHong/OpenWorldForge/issues/2)涉及打开世界、临时放置、素材库添加与版本替换。当前须[先转换为 Sponge](../EDITING.md)。目标是各入口共用一次检测和转换，源文件只读，取消时保留原场景与素材版本。
+
+1. 检查文件和解压预算、NBT 结构、尺寸及数组长度。先支持 MCEdit Alpha 数字 ID 家族，未知变体和伪装后缀给出明确原因。先对照 [Archivox 固定版解码器](https://github.com/ariamather/Archivox/blob/d3df54cf229ef47166b48de3a71d542ad08c44e6/packages/schematic/src/mcedit.ts)，接入前核实映射表、依赖许可及[第三方声明](../../THIRD_PARTY.md)。
+2. 在内存中转换为 Sponge 工作副本。沿用 [schematicInput](../../packages/client/src/blueprints.ts)、[assetInput](../../packages/client/src/assets.ts)与[素材库归一化](../../packages/client/src/library/store.ts)。先显示偏移、状态推断、未知 ID、普通实体和方块实体损失，再由玩家决定是否接受。保留首次解码报告及源格式，重新读取副本不能抹掉警告。
+3. 未知格不得当作空气清除目标。无法保留缺失位置时仅供检查，阻止直接放置和替换。导出另选新文件名，普通 Sponge 无法携带的缺失语义须明确提示。首版不回写旧格式。
+
+**验收 MC01–MC03。** MC01 用原版楼梯、倒置半砖、负偏移和 `AddBlocks` 高低半字节对照转换前后状态。MC02 用含未知 ID 和旧容器的样本检查首次警告、重开提示和目标格保护，见[上游样本记录](../research/FORGEDETAIL.md)。MC03 依次测试改后缀、错误数组、超预算与用户取消，确认原件哈希、工程历史和素材版本不变。
+
 ## 2. 交互原则 · Less is more
 
 **编辑时看世界，找素材时打开抽屉，选中对象后再显示参数。** 沿用现有深色界面、停靠面板、搜索框与工具按钮。五种来源共用一个入口，主工具栏不增加五套工具。
