@@ -9,6 +9,7 @@ import { readFile, unlink, rmdir } from 'node:fs/promises';
 import { structureFixture, regionFixture } from './voxel-inputs';
 import { createSchematic, decodeSchematic, encodeSchematic } from '../packages/client/src/archivox';
 import { textureArchive } from './material-inputs';
+import { writeWorldFixture } from './world-browser-fixtures';
 
 // Select a fresh loopback port per launch. WebView2 does not consistently
 // publish DevToolsActivePort on hosted Windows runners.
@@ -2191,6 +2192,309 @@ test('P1-23 flat Bedrock layers and Java bench start with real bounds', async ({
     await leave();
     // Only the empty, randomly named directory created for this test can be removed.
     if (basename(dirname(flat.file)) === folder) await rmdir(dirname(flat.file));
+    expect(problems).toEqual([]);
+  });
+});
+
+test('P1-24 a repeated stroke is one edit and verified construction export keeps undo', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('construct'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const canvas = page.locator('canvas');
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(e.message));
+    const save = async (name = '另存工程') => {
+      await b(name).click();
+      const file = await page.locator('.saved-path').innerText();
+      const bytes = await readFile(file);
+      await b('关闭').click();
+      return { file, bytes };
+    };
+    const leave = async () => {
+      page.once('dialog', async (d) => {
+        await d.accept();
+      });
+      await b('返回小屋').click();
+      await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    };
+    const selectTop = async () => {
+      await f('切换视角').selectOption('top');
+    };
+    await b('新建工程').click();
+    await f('工程名称').fill('拖铺回归');
+    await b('创建工程').click();
+    await expect(page.getByText('Java · 自建工程')).toBeVisible();
+    await selectTop();
+    await b('建造').click();
+    await expect(page.getByLabel('自由建造')).toBeVisible();
+    const rect = (await canvas.boundingBox())!;
+    const step = Math.min(
+      rect.height / ((26.8 * Math.sqrt(2049)) / 23),
+      rect.width / ((33.2 * Math.sqrt(2049)) / 23),
+    );
+    const move = async (x: number) =>
+      page.mouse.move(
+        rect.x + rect.width / 2 + step * (x + 0.5),
+        rect.y + rect.height / 2 + step * 0.5,
+      );
+    const line = async (cancel = false) => {
+      await move(-2);
+      await page.mouse.down();
+      await move(2);
+      await move(-2);
+      await move(2);
+      if (cancel) await page.keyboard.press('Escape');
+      await page.mouse.up();
+    };
+    await move(-2);
+    await expect(page.locator('.fb-status')).toContainText('-2, 64, 0');
+    await line(true);
+    await expect(page.getByText('未保存 · r0')).toBeVisible();
+    await line();
+    await expect(page.getByText('5 个方块', { exact: true })).toBeVisible();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    await expect(b('应用修改')).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath('row.png') });
+    await b('导出新结构').click();
+    const row = await save('确认导出');
+    const doc = await decodeSchematic(new Uint8Array(row.bytes));
+    expect(doc.blocks).toHaveLength(5);
+    expect(doc.offset).toEqual([-16, 60, -16]);
+    if ((await readFile(row.file)).equals(row.bytes)) await unlink(row.file);
+    await page.keyboard.press('Control+z');
+    await expect(page.getByText('0 个方块', { exact: true })).toBeVisible();
+    await page.keyboard.press('Control+y');
+    await expect(page.getByText('5 个方块', { exact: true })).toBeVisible();
+    await move(0);
+    await page.mouse.click(
+      rect.x + rect.width / 2 + 0.5 * step,
+      rect.y + rect.height / 2 + 0.5 * step,
+      { button: 'middle' },
+    );
+    await expect(page.getByText(/已吸取 minecraft:cobblestone/)).toBeVisible();
+    await page.keyboard.down('Shift');
+    await line();
+    await page.keyboard.up('Shift');
+    await expect(page.getByText('0 个方块', { exact: true })).toBeVisible();
+    await page.keyboard.press('b');
+    await expect(page.getByRole('group', { name: '选区布尔模式' })).toBeVisible();
+    await page.keyboard.press('q');
+    await expect(page.getByLabel('自由建造')).toHaveCount(0);
+    await leave();
+    expect(problems).toEqual([]);
+  });
+});
+
+test('P1-25 read-only region jumps and corrupt archives leave the project unchanged', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('browse'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(e.message));
+    const leave = async () => {
+      page.once('dialog', async (d) => {
+        await d.accept();
+      });
+      await b('返回小屋').click();
+      await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    };
+    const root = info.outputPath('fixture-world');
+    await writeWorldFixture(root, 1024);
+    const path = resolve(root, 'region/r.-1.-1.mca');
+    const before = await readFile(path);
+    await b('新建工程').click();
+    await b('创建工程').click();
+    await expect(page.getByText('未保存 · r0')).toBeVisible();
+    await b('浏览完整世界').click();
+    await page.locator('[data-world-folder]').setInputFiles(root);
+    await expect(f('主世界地图')).toBeVisible({ timeout: 15000 });
+    await f('世界 X').fill('-1');
+    await f('世界 Z').fill('-1');
+    await b('进入三维').click();
+    await expect(f('只读世界三维视口')).toHaveAttribute('data-ready', 'true', { timeout: 15000 });
+    await expect(page.locator('[data-world-pick]')).toContainText('X -1 · Y 64 · Z -1');
+    await expect(page.locator('[data-world-pick]')).toContainText('minecraft:gold_block');
+    await b('坐标跳转').click();
+    await f('世界 X').fill('511');
+    await f('世界 Z').fill('511');
+    await b('进入三维').click();
+    await expect(page.locator('[data-world-pick]')).toContainText('minecraft:emerald_block');
+    await b('退出浏览').click();
+    await expect(page.getByText('未保存 · r0')).toBeVisible();
+    await b('浏览完整世界').click();
+    await page.locator('[data-mcworld]').setInputFiles({
+      name: 'damaged.mcworld',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from('broken'),
+    });
+    await expect(page.getByRole('dialog').getByRole('alert')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByText('未保存 · r0')).toBeVisible();
+    expect((await readFile(path)).equals(before)).toBe(true);
+    await leave();
+    expect(problems).toEqual([]);
+  });
+});
+
+test('P1-26 and P1-27 recalculate sites, place a warehouse and undo after reopening', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('warehouse'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(e.message));
+    const save = async (name = '另存工程') => {
+      await b(name).click();
+      const file = await page.locator('.saved-path').innerText();
+      const bytes = await readFile(file);
+      await b('关闭').click();
+      return { file, bytes };
+    };
+    const leave = async () => {
+      page.once('dialog', async (d) => {
+        await d.accept();
+      });
+      await b('返回小屋').click();
+      await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    };
+    await b('新建工程').click();
+    await b('超平坦').click();
+    await f('工程名称').fill('河谷仓库');
+    await b('创建工程').click();
+    await expect(page.getByText('Java · 自建工程')).toBeVisible();
+    await b('选址与智能放置').click();
+    const p = page.getByRole('dialog');
+    await expect(f('接路权重 D')).toBeVisible();
+    await expect(p.locator('.su-inspector')).toBeVisible();
+    await page.screenshot({ path: info.outputPath('suitability.png') });
+    await b('手算对照').click();
+    for (const w of ['3', '8', '6']) {
+      await f('接路权重 D').fill(w);
+      await expect(f('接路权重 D')).toHaveValue(w);
+      await b('重新评分').click();
+      await expect(p.getByText(/接路 D \d+ 格 × /).first()).toBeVisible();
+      await expect(p.locator('.su-inspector')).toContainText('× ' + w);
+      const inspected = p.locator('.su-inspector');
+      await expect(inspected).toContainText(w === '8' ? '推荐首选 B' : '推荐首选 A');
+      await expect(inspected).toContainText('涉及保护区');
+    }
+    await b('仓库接路').click();
+    await b('示例仓库').click();
+    await b('使用中心区域').click();
+    await b('指定道路').click();
+
+    await b('计算方案').click();
+    await expect(b('预览方案')).toBeEnabled({ timeout: 17000 });
+    await page.screenshot({ path: info.outputPath('plan.png') });
+    await b('预览方案').click();
+    await expect(b('应用修改')).toBeVisible();
+    await b('应用修改').click();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    const saved = await save();
+    await b('返回小屋').click();
+    await f('选择世界文件').setInputFiles(saved.file);
+    await expect(page.getByText('工作副本 · r1')).toBeVisible();
+    await b('撤销').click();
+    await expect(page.getByText('未保存 · r2')).toBeVisible();
+    await leave();
+    if ((await readFile(saved.file)).equals(saved.bytes)) await unlink(saved.file);
+    expect(problems).toEqual([]);
+  });
+});
+
+test('P1-28 an actual district replans, restores old ownership and reopens', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('graph'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(e.message));
+    const save = async (name = '另存工程') => {
+      await b(name).click();
+      const file = await page.locator('.saved-path').innerText();
+      const bytes = await readFile(file);
+      await b('关闭').click();
+      return { file, bytes };
+    };
+    const leave = async () => {
+      page.once('dialog', async (d) => {
+        await d.accept();
+      });
+      await b('返回小屋').click();
+      await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    };
+    await b('场景').click();
+    await page.getByRole('menuitem', { name: '街区示例 · 河湾街区' }).click();
+    const d = page.getByRole('dialog');
+    await expect(b('运行生成图')).toBeEnabled({ timeout: 15000 });
+    const calc = async (n: number) => {
+      await b('运行生成图').click();
+      await expect(d).toContainText('变化 ' + n + ' 格', { timeout: 15000 });
+      await expect(b('预览变化')).toBeEnabled();
+    };
+    const change = async () => {
+      await b('预览变化').click();
+      await expect(b('应用修改')).toBeVisible({ timeout: 15000 });
+      await b('应用修改').click();
+      await expect(b('应用修改')).toHaveCount(0);
+    };
+    await f('缩短引道').check();
+    await b('运行生成图').click();
+    await expect(d).toContainText('北侧引道不足');
+    await expect(b('预览变化')).toBeDisabled();
+    await f('缩短引道').uncheck();
+    await calc(2112);
+    await expect(d).toContainText('A-south');
+    await expect(d).toContainText('[7, 7, 7, 7, 9, 9, 9, 9, 9]');
+    await page.screenshot({ path: info.outputPath('graph.png') });
+    await b('三方差异').click();
+    await page.screenshot({ path: info.outputPath('changes.png') });
+    await b('预览变化').click();
+    await expect(b('应用修改')).toBeVisible();
+    await b('取消预览').click();
+    await expect(page.getByText('工作副本 · r0')).toBeVisible();
+    await b('街区生成图').click();
+    await calc(2112);
+    await change();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    await page.screenshot({ path: info.outputPath('built.png') });
+    await b('街区生成图').click();
+    await b('仅改铺装配色').click();
+    await calc(530);
+    await change();
+    await expect(page.getByText('未保存 · r2')).toBeVisible();
+    await b('街区生成图').click();
+    await expect(b('仅改铺装配色')).toHaveAttribute('aria-pressed', 'true');
+    await b('道路东移 +12').click();
+    await b('山脊西移 -32').click();
+    await calc(2955);
+    await expect(d).toContainText('恢复旧范围 1449 格');
+    await change();
+    await expect(page.getByText('未保存 · r3')).toBeVisible();
+    await page.screenshot({ path: info.outputPath('reroute.png') });
+    const last = await save();
+    const out = await save('导出蓝图');
+    await b('返回小屋').click();
+    await f('选择世界文件').setInputFiles(last.file);
+    await expect(page.getByText('工作副本 · r3')).toBeVisible();
+    await b('街区生成图').click();
+    await expect(b('道路东移 +12')).toHaveAttribute('aria-pressed', 'true');
+    await b('运行生成图').click();
+    await expect(d).toContainText('变化 0 格');
+    await expect(b('预览变化')).toBeDisabled();
+    await b('关闭').click();
+    await b('撤销').click();
+    await expect(page.getByText('未保存 · r4')).toBeVisible();
+    await b('重做').click();
+    await expect(page.getByText('未保存 · r5')).toBeVisible();
+    await leave();
+    for (const o of [last, out]) if ((await readFile(o.file)).equals(o.bytes)) await unlink(o.file);
     expect(problems).toEqual([]);
   });
 });

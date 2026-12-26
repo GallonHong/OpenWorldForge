@@ -120,6 +120,7 @@ export function DistrictGraphWorkbench(props: DistrictGraphWorkbenchProps) {
     report.conflicts.length === 0 &&
     !props.staleBanner &&
     !runtime?.busy &&
+    !runtime?.running &&
     !runtime?.error &&
     (report.canPreview ?? (runtime?.report?.changed ?? 0) > 0);
   function select(id: string) {
@@ -129,7 +130,7 @@ export function DistrictGraphWorkbench(props: DistrictGraphWorkbenchProps) {
     setShowChanges(false);
   }
   return (
-    <div className="dg-panel" aria-busy={runtime?.busy}>
+    <div className="dg-panel" aria-busy={runtime?.busy || runtime?.running}>
       {runtime && <Controls {...runtime} />}
       {legacy && (
         <div className="dg-row dg-options">
@@ -164,7 +165,9 @@ export function DistrictGraphWorkbench(props: DistrictGraphWorkbenchProps) {
               active={showChanges}
               onClick={() => setShowChanges(true)}
             />
-            <span className="dg-muted">第 {report.generation} 次</span>
+            <span className="dg-muted" title={String(report.generation)}>
+              请求 {String(report.generation).slice(-7)}
+            </span>
             {runtime?.report && (
               <span>
                 变化 {runtime.report.changed} 格 · 恢复旧范围 {runtime.report.restored} 格
@@ -224,7 +227,9 @@ export function DistrictGraphWorkbench(props: DistrictGraphWorkbenchProps) {
       ) : (
         <div className="dg-empty" role="status">
           <GitBranch aria-hidden="true" />
-          {runtime?.busy ? '正在求值并检查冲突…' : '选择生成参数后运行，查看节点依赖和逐格差异。'}
+          {runtime?.busy || runtime?.running
+            ? '正在求值并检查冲突…'
+            : '选择生成参数后运行，查看节点依赖和逐格差异。'}
         </div>
       )}
       <div className="dg-row dg-actions">
@@ -261,7 +266,7 @@ export function DistrictGraphWorkbench(props: DistrictGraphWorkbenchProps) {
             <ToolButton icon={RotateCcw} label="回退快照" onClick={legacy.onRollback} />
           </>
         )}
-        <ToolButton icon={X} label="取消预览" onClick={props.onCancel} />
+        <ToolButton icon={X} label="取消预览" disabled={runtime?.busy} onClick={props.onCancel} />
       </div>
     </div>
   );

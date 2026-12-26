@@ -1,47 +1,17 @@
+export type {
+  PlacementSettings,
+  PlacementOption,
+  PlacementReport,
+} from '../../../../packages/client/src/placement-review';
 import type { Selection } from '@owf/client';
 import type {
-  PlacementCandidate,
-  Point2,
+  PlacementSettings,
+  PlacementReport,
   Point3,
 } from '../../../../packages/client/src/placement-review';
-import {
-  SUITABILITY_PRESETS,
-  type SuitabilityWeights,
-} from '../../../../packages/client/src/suitability';
+import { SUITABILITY_PRESETS } from '../../../../packages/client/src/suitability';
 
 export type PlacementAsset = { assetId: number; version: number; name: string; size: Point3 };
-export type PlacementSettings = {
-  assetId: number;
-  version: number;
-  entrance: Point3 | null;
-  out: Point2;
-  road: Point3 | null;
-  searchBudget: number;
-  weights: SuitabilityWeights;
-};
-export type PlacementOption = Pick<PlacementCandidate, 'id' | 'anchor' | 'mirrored' | 'score'> & {
-  rotation: number;
-  entrances: readonly Point3[];
-  path: readonly Point3[];
-  cut: number;
-  fill: number;
-  pave: number;
-  reads: number;
-  writes: number;
-  reason?: string;
-};
-export interface PlacementReport {
-  alternatives: readonly PlacementOption[];
-  rejected: readonly {
-    code: string;
-    at?: Point3 | null;
-    id: string;
-    checkedNodes: number;
-    message?: string;
-  }[];
-  checkedNodes: number;
-  message?: string;
-}
 export interface PlacementReviewWorkbenchProps {
   assets: readonly PlacementAsset[];
   settings: PlacementSettings;
@@ -49,6 +19,7 @@ export interface PlacementReviewWorkbenchProps {
   scope: Selection | null;
   scopeLabel: string;
   existingRoads?: number;
+  suggestedRoad?: Point3;
   plan: PlacementReport | null;
   onPlan: () => void;
   onPreview: (id: string) => void;

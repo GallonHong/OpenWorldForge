@@ -3,6 +3,7 @@ import type { MaterialSelectionRecord } from './block-catalog';
 import { isMaterial } from './materials';
 import { validateProjectCreate, type ProjectCreateIntent } from './project-templates';
 export type { ProjectCreateIntent } from './project-templates';
+import { validGraphSettings } from './district-graph/runtime';
 import { validDistrict, type DistrictReport, type DistrictRequest } from './district';
 import { validRoad, type RoadSpec, type RoadReport } from './road-profile';
 import type { BlueprintInfo } from './blueprints';
@@ -46,6 +47,8 @@ export type InstanceOp =
   | { kind: 'detach'; id: number };
 export type EditStatus = {
   project?: ProjectCreateIntent;
+  built?: number;
+  graphSettings?: import('./district-graph').DistrictSettings;
   hotbar?: (MaterialSelectionRecord | null)[];
   district?: DistrictReport;
   road?: RoadReport;
@@ -116,6 +119,18 @@ type PaintStroke = Selection & {
   pattern?: 'fill' | 'walls' | 'shell' | 'outline' | 'line';
 };
 export type EditAction =
+  | import('./placement-review').PlacementPreviewAction
+  | import('./district-graph').DistrictGraphPreviewAction
+  | {
+      action: 'build';
+      stroke: {
+        mode: 'place' | 'erase';
+        axis: 0 | 1 | 2;
+        samples: XYZ[];
+        material?: MaterialSelectionRecord;
+        revision: number;
+      };
+    }
   | { action: 'hotbar'; index: number; record: MaterialSelectionRecord | null }
   | { action: 'masked'; stroke: PaintStroke; selection: import('./selection-mask').SelectionSpec }
   | { action: 'district'; op: DistrictRequest }
@@ -287,6 +302,9 @@ export function parsePreview(raw: unknown): VoxelPreview {
   if (
     status !== undefined &&
     (!status ||
+      (status.graphSettings !== undefined && !validGraphSettings(status.graphSettings)) ||
+      (status.built !== undefined &&
+        (!Number.isSafeInteger(status.built) || status.built < 1 || status.built > 65536)) ||
       (status.district !== undefined && !validDistrict(status.district)) ||
       (status.road !== undefined && !validRoad(status.road)) ||
       (status.instances !== undefined &&

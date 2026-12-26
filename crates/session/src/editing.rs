@@ -3,11 +3,14 @@ mod asset;
 pub use asset::{AssetMeta, PlacementStats};
 pub(crate) mod bridge;
 pub mod building;
+pub mod construction;
 pub mod crossing;
 pub mod district;
 mod entity;
+pub mod generation;
 pub mod linked;
 pub mod materials;
+pub mod planning;
 use crate::block_eligibility::Material;
 use crate::project_origin::{self, ProjectCreateIntent};
 pub mod road;
@@ -267,6 +270,10 @@ impl History {
 pub struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectCreateIntent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built: Option<usize>,
+    #[serde(rename = "graphSettings", skip_serializing_if = "Option::is_none")]
+    pub graph_settings: Option<generation::Settings>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hotbar: materials::Slots,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -305,6 +312,9 @@ pub enum Action {
     // Only the Rust validator may construct this patch. IPC cannot deserialize it.
     #[serde(skip)]
     Building(Box<building::Prepared>),
+    Build {
+        stroke: Box<crate::build_strokes::StrokeRequest>,
+    },
     Hotbar {
         index: usize,
         record: Option<Material>,
@@ -326,6 +336,16 @@ pub enum Action {
     Masked {
         selection: selection::Spec,
         stroke: Stroke,
+    },
+    #[serde(rename = "graph_preview")]
+    GraphPreview {
+        #[serde(flatten)]
+        request: Box<generation::PreviewRequest>,
+    },
+    #[serde(rename = "placement_preview")]
+    PlacementPreview {
+        #[serde(flatten)]
+        request: Box<planning::PreviewRequest>,
     },
     District {
         op: Box<district::Request>,
@@ -352,6 +372,7 @@ pub enum Action {
     },
 }
 pub struct Editor {
+    graph: generation::Runtime,
     project: Option<ProjectCreateIntent>,
     source: Vec<u8>,
     material_origin: materials::Origin,
@@ -467,6 +488,7 @@ impl Editor {
             effects.push(eff);
         }
         let mut editor = Self {
+            graph: generation::Runtime::default(),
             material_origin,
             pending_paint: false,
             current,
@@ -552,7 +574,9 @@ impl Editor {
         } else if material.is_some() {
             return Err("选材只能用于笔刷或填充操作");
         }
-        let guard_paint = (brush.is_some() && interactive)
+        let building = matches!(action, Action::Build { .. });
+        let guard_paint = building
+            || (brush.is_some() && interactive)
             || (self.pending_paint && matches!(action, Action::Commit));
         match action {
             Action::Hotbar { index, record } => {
@@ -570,6 +594,27 @@ impl Editor {
                     next.hotbar.clear();
                 }
                 materials::validate_slots(&next.hotbar)?;
+            }
+            Action::Build { stroke } => {
+                pending = Some(Step::Patch(self.build_patch(&stroke)?));
+                // One mouse release, one revision. The common path below still
+                // checks the entire history, the patch and the mesh before publishing.
+                commit = true;
+            }
+            Action::GraphPreview { request } => {
+                let event = self.graph_step(*request)?;
+                warning = Some(format!(
+                    "街区生成 · {} 格 · 手工格与桥下空间保留",
+                    event.size()?
+                ));
+                destination = Some(event.bounds());
+                pending = Some(Step::Generation(Box::new(event)));
+            }
+            Action::PlacementPreview { request } => {
+                let (patch, bounds, key) = self.plan_warehouse_preview(&request)?;
+                destination = Some(bounds);
+                next_pending_asset = Some(key);
+                pending = Some(Step::Patch(patch));
             }
             Action::Building(prepared) => {
                 pending = Some(Step::Patch(prepared.0));
@@ -915,6 +960,8 @@ impl Editor {
         }
         result.edit = Some(Status {
             project: self.project.clone(),
+            built: building.then_some(changed),
+            graph_settings: generation::settings(&next),
             hotbar: next.hotbar.clone(),
             clipboard: self.clipboard.as_ref().map(|c| c.size),
             clipboard_cells: self.clipboard.as_ref().map(Snapshot::len),

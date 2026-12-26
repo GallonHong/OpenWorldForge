@@ -32,6 +32,10 @@ export class WorldTileCoordinator {
     return this.generation;
   }
 
+  residentKeys(): string[] {
+    return [...this.cache.keys()];
+  }
+
   getCacheSize(): number {
     return this.cache.size;
   }

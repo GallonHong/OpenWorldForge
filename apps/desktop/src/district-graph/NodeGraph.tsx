@@ -33,7 +33,7 @@ export function NodeGraph({
         className="dg-nodes"
         role="group"
         aria-label="生成图节点列表"
-        style={{ height: rows * 116 }}
+        style={{ height: 'calc(var(--dg-step, 116px) * ' + rows + ')' }}
       >
         <svg viewBox={'0 0 600 ' + rows * 116} preserveAspectRatio="none" aria-hidden="true">
           <defs>

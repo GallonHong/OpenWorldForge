@@ -37,7 +37,7 @@ const solutions: Record<string, string> = {
   water: '路线或地基涉及水域，请移至陆地。',
   outside_range: '超出已知范围，请检查地形覆盖。',
   outside_selection: '超出选区，请扩大或移动选区。',
-  unsupported_ground: '地基缺少支撑，请移至稳定地面。',
+  unsupported_ground: '地基或路面不适用，请核对支撑和接入点高度。',
   clearance_blocked: '通行净空不足，请换入口或朝向。',
   slope_limit: '坡度超限，请选择更平缓的接入点。',
   no_path: '没有可达路线，请检查障碍与道路端点。',
@@ -86,6 +86,7 @@ function issue(
   if (!scope) return '需要完整的可用选区，请先在场景中框选。';
   if (!asset) return '请先选择仓库及其精确版本。';
   if (!s.entrance) return '请标注入口，坐标相对于仓库最小角。';
+  if (s.entrance[1] !== 0) return '当前仅支持入口地板位于仓库底层 Y=0。';
   if (s.entrance.some((v, i) => !validInteger(v) || v < 0 || v >= asset.size[i]!))
     return '入口必须是仓库尺寸范围内的整数坐标。';
   const [x, , z] = s.entrance;
@@ -207,7 +208,7 @@ function Settings({
           </label>
         </>
       )}
-      <div className="pr-muted">以仓库最小角为原点，填写门口脚下格，向上留空两格。</div>
+      <div className="pr-muted">相对仓库最小角，入口地板 Y=0，向上留空两格。</div>
       <div className="pr-heading">
         <strong>接路 · 世界路面格</strong>
         {s.road ? (
@@ -222,7 +223,7 @@ function Settings({
             label="指定道路"
             icon={Plus}
             disabled={!scope}
-            onClick={() => scope && onChange({ ...s, road: [...scope.min] })}
+            onClick={() => scope && onChange({ ...s, road: props.suggestedRoad ?? [...scope.min] })}
           />
         )}
       </div>
@@ -230,7 +231,7 @@ function Settings({
         <Vector name="道路" at={s.road} onChange={(road) => onChange({ ...s, road })} />
       ) : (
         <div className="pr-muted">
-          {existingRoads ? '使用已有道路 · ' + existingRoads + ' 个锚点' : '未指定接入点'}
+          {existingRoads ? '使用已提交道路，由会话核对接入点' : '未指定接入点'}
         </div>
       )}
       <label className="pr-setting">

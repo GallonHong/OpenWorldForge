@@ -8,7 +8,8 @@ export type Pair = readonly [number, number];
 export interface MapTile {
   chunkX: number;
   chunkZ: number;
-  status: ChunkTileStatus | 'unsupported';
+  status: ChunkTileStatus;
+  blocks?: readonly string[];
   top?: readonly number[];
   colors?: readonly string[];
   diagnostic?: string;
@@ -44,6 +45,8 @@ export function readPoint(
   else if (top === air) label = '空白';
   else if (top === undefined || !Number.isFinite(top)) label = '尚未读';
   else label = 'Y ' + top + (color?.toLowerCase() === legend.water[1] ? ' · 水面' : '');
+  const id = tile?.blocks?.[offset];
+  if (id && top !== air) label += ' · ' + id;
   return { label, chunkX, chunkZ, regionX, regionZ, diagnostic: tile?.diagnostic };
 }
 

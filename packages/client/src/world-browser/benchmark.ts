@@ -170,7 +170,7 @@ export async function measureOverviewRoundTrip(
         const cz = origin[1] + dz;
         const [wx, wz] = chunkCenterToWorld(cx, cz);
         locateWorldCoord(wx, wz);
-        let status: 'loaded' | 'ungenerated' | 'corrupted' | 'evicted' = 'loaded';
+        let status: import('./types').ChunkTileStatus = 'loaded';
         let diagnostic: string | undefined;
         if (options.loadTile) {
           const r = await options.loadTile(cx, cz, controller.signal);

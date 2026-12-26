@@ -411,7 +411,7 @@ fn decode_bedrock_asset(
     })
 }
 
-fn transform_bedrock_entry(
+pub(super) fn transform_bedrock_entry(
     entry: &BedrockPaletteEntry,
     rotation: owf_world::tools::RotationY,
     mirror: owf_world::tools::Mirror,
@@ -424,6 +424,27 @@ fn transform_bedrock_entry(
     let mut out = Vec::with_capacity(states.len());
     for (k, v) in states {
         let next_v = match (k.as_str(), &v) {
+            ("weirdo_direction", NbtValue::Int(dir))
+                if entry.name().ends_with("_stairs") && (0..=3).contains(dir) =>
+            {
+                // Native stairs use east/west/south/north. Their Java shape is
+                // ambiguous in the pinned bridge, so preserve the native row.
+                use owf_world::tools::{Mirror, RotationY};
+                let mut d = match (mirror, *dir) {
+                    (Mirror::X, 0 | 1) | (Mirror::Z, 2 | 3) => *dir ^ 1,
+                    _ => *dir,
+                };
+                let turns = match rotation {
+                    RotationY::Deg0 => 0,
+                    RotationY::Deg90 => 1,
+                    RotationY::Deg180 => 2,
+                    RotationY::Deg270 => 3,
+                };
+                for _ in 0..turns {
+                    d = [2, 3, 1, 0][d as usize];
+                }
+                NbtValue::Int(d)
+            }
             ("facing_direction", NbtValue::Int(dir)) if (2..=5).contains(dir) => {
                 // Bedrock facing_direction: 2=north, 3=south, 4=west, 5=east
                 let mut d = *dir;
@@ -592,6 +613,8 @@ impl Editor {
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
         self.token = token;
         result.edit = Some(Status {
+            built: None,
+            graph_settings: generation::settings(&self.history),
             project: self.project.clone(),
             hotbar: self.history.hotbar.clone(),
             road: road::report(&self.history, None),

@@ -149,7 +149,7 @@
   position: relative;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  grid-auto-rows: 116px;
+  grid-auto-rows: var(--dg-step, 116px);
   place-items: center;
   min-width: 433px;
 }
@@ -368,5 +368,75 @@
   }
   .dg-graph {
     min-height: 0;
+  }
+}
+.ui-dialog:has(.dg-runtime) {
+  width: min(1060px, 96vw);
+  max-width: none;
+  max-height: 96dvh;
+  overflow: hidden;
+}
+.ui-dialog .ui-dialog-content:has(.dg-runtime) {
+  padding: 0;
+  max-height: none;
+  overflow: hidden;
+}
+.dg-runtime {
+  display: flex;
+  flex-direction: column;
+  height: min(682px, calc(96dvh - 48px));
+  font-size: 12px;
+}
+.dg-runtime .dg-panel {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+.dg-source {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  background: var(--ui-bar);
+  border-bottom: 1px solid var(--ui-rule);
+  --ui-row: 24px;
+}
+.dg-source strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+.dg-source span {
+  color: var(--ui-muted);
+}
+.dg-source .ui-tool {
+  background: var(--ui-raised);
+}
+.dg-source .ui-tool span {
+  color: var(--ui-text);
+}
+.dg-runtime .dg-empty {
+  padding: 8px;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+@media (max-height: 620px) {
+  .dg-runtime .dg-left {
+    --dg-step: 102px;
+  }
+  .dg-runtime .dg-node {
+    height: 65px;
+    grid-template-rows: 23px 1fr 1fr;
+  }
+  .dg-runtime .dg-node > span:not(:first-child) {
+    padding: 1px 6px;
+  }
+  .dg-runtime .dg-inspector {
+    gap: 4px;
+  }
+  .dg-runtime .dg-counts {
+    padding: 5px;
   }
 }

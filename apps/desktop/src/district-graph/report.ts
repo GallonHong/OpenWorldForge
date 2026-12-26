@@ -1,80 +1,21 @@
 import type {
-  BacktrackRecord,
-  Bounds3,
+  DistrictGraphReport,
+  DistrictSettings,
   DistrictDiffResult,
   DistrictNodeId,
   DistrictRunResult,
   ExecutionMode,
-  Vec3,
 } from '../../../../packages/client/src/district-graph';
 
-export interface DistrictSettings {
-  roadShift: boolean;
-  ridgeShift: boolean;
-  pavingOnly: boolean;
-  shortApproach: boolean;
-  locked: boolean;
-  facadeWidth: 29 | 30;
-  roadWidth: 13 | 11;
-  mode: ExecutionMode;
-}
-export const DEFAULT_DISTRICT_SETTINGS: DistrictSettings = {
-  roadShift: false,
-  ridgeShift: false,
-  pavingOnly: false,
-  shortApproach: false,
-  locked: false,
-  facadeWidth: 29,
-  roadWidth: 13,
-  mode: 'whole',
-};
+export { DEFAULT_DISTRICT_SETTINGS } from '../../../../packages/client/src/district-graph';
+export type {
+  DistrictSettings,
+  DistrictNode,
+  DistrictIssue,
+  DistrictChange,
+  DistrictGraphReport,
+} from '../../../../packages/client/src/district-graph';
 
-export interface DistrictNode {
-  nodeId: string;
-  label: string;
-  dependencies: readonly string[];
-  readCount: number;
-  changeCount: number;
-  cacheHit: boolean;
-  recomputed?: boolean;
-  inputs?: readonly string[];
-  outputs?: readonly string[];
-  bounds?: Bounds3;
-  candidates?: readonly string[];
-  rejectedCandidates?: readonly string[];
-}
-export interface DistrictIssue {
-  code: string;
-  nodeId: string;
-  message: string;
-  coords?: readonly Vec3[];
-  segment?: string;
-  suggestion?: string;
-  path?: readonly string[];
-}
-export interface DistrictChange {
-  at: Vec3;
-  base: string;
-  current: string;
-  next: string;
-  owner: string;
-  action: string;
-  node?: string;
-}
-export interface DistrictGraphReport {
-  ok: boolean;
-  generation: number;
-  nodes: readonly DistrictNode[];
-  conflicts: readonly DistrictIssue[];
-  backtracks: readonly BacktrackRecord[];
-  bridgeTransitionWidths: readonly number[];
-  restored: number;
-  changed: number;
-  diff?: DistrictDiffResult;
-  canPreview?: boolean;
-  snapshotDigest?: string;
-  changes?: readonly DistrictChange[];
-}
 export interface DistrictRuntimeProps {
   settings: DistrictSettings;
   report: DistrictGraphReport | null;
@@ -83,6 +24,7 @@ export interface DistrictRuntimeProps {
   onPreview: () => void;
   onCancel: () => void;
   busy: boolean;
+  running?: boolean;
   error?: string;
   staleBanner?: string | null;
 }

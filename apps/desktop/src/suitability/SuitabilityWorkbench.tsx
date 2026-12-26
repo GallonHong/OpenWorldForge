@@ -1,3 +1,8 @@
+export type {
+  SuitabilityCell,
+  ReportCandidate,
+  SuitabilityReport,
+} from '../../../../packages/client/src/suitability';
 import { useState } from 'react';
 import { Building2, House, Equal, LocateFixed, RefreshCw } from 'lucide-react';
 import { ToolButton } from '@owf/ui';
@@ -6,21 +11,14 @@ import {
   SUITABILITY_PRESETS,
   type SuitabilityCandidateInput,
   type SuitabilityWeights,
-  type SuitabilityEvaluationResult,
-  type TerrainFactSnapshot,
-  type TerrainFactCell,
+  type ReportCandidate,
+  type SuitabilityReport,
   type Point2,
   type Point3,
-  type ScoredCandidate,
 } from '../../../../packages/client/src/suitability';
 import { TerrainHeatmap } from './TerrainHeatmap';
 import './suitability.css';
 
-export type SuitabilityCell = TerrainFactCell & {
-  distanceToWater?: number | null;
-  relief?: number | null;
-  cost?: number | null;
-};
 const reasons = {
   protected_conflict: '涉及保护区',
   invalid_spatial_fact: '空间事实无效',
@@ -29,22 +27,9 @@ const reasons = {
   water: '与水域冲突',
   earthwork_limit: '超出挖填预算',
 };
-export type ReportCandidate = Omit<ScoredCandidate, 'excludeCode'> & {
-  excludeCode?: keyof typeof reasons;
-};
 function rejection(c: ReportCandidate) {
   const label = c.excludeCode ? reasons[c.excludeCode] : undefined;
   return [label, c.excludeReason].filter(Boolean).join(' · ') || '未通过资格校验';
-}
-export interface SuitabilityReport {
-  facts: Omit<TerrainFactSnapshot, 'cells'> & { cells: readonly SuitabilityCell[] };
-  result: Omit<SuitabilityEvaluationResult, 'ranked' | 'excluded'> & {
-    ranked: readonly ReportCandidate[];
-    excluded: readonly ReportCandidate[];
-  };
-  candidates: readonly SuitabilityCandidateInput[];
-  seed: number;
-  source?: string;
 }
 export interface SuitabilityWorkbenchProps {
   report: SuitabilityReport | null;

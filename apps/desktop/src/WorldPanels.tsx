@@ -284,6 +284,7 @@ export function WorldPanel({
   );
 }
 export function BlockPanel({
+  building,
   editor,
   report,
   data,
@@ -294,6 +295,7 @@ export function BlockPanel({
   hit: BlockHit | null;
   focus: () => void;
   editor?: ReactNode;
+  building?: boolean;
   report?: TextureReport;
 }) {
   const state = hit && data.palette[hit.state];
@@ -340,11 +342,24 @@ export function BlockPanel({
       ) : (
         <div className="pick-guide">
           <Boxes />
-          <b>单击一个方块</b>
-          <p>
-            {editor ? '按 B 拖动框选，再预览填充或删除。' : '查看世界坐标、命中面和状态属性。'}
-            <br />按 F 聚焦，Esc 清除选择。
-          </p>
+          {building ? (
+            <>
+              <b>放置与擦除</b>
+              <p>
+                单击空格放置，按住左键沿起笔面铺设。
+                <br />
+                按住 Shift 擦除，Esc 取消当前笔划。
+              </p>
+            </>
+          ) : (
+            <>
+              <b>{data.edit?.project && !data.pages.length ? '单击工作平面' : '单击一个方块'}</b>
+              <p>
+                {editor ? '按 B 拖动框选，再预览填充或删除。' : '查看世界坐标、命中面和状态属性。'}
+                <br />按 F 聚焦，Esc 清除选择。
+              </p>
+            </>
+          )}
         </div>
       )}
       <p className="world-note">

@@ -1,7 +1,7 @@
 // P1-25 types for read-only world browser, tile coordinates, LRU cache, and overview benchmarks.
 export type WorldSourcePlatform = 'java' | 'bedrock_dir' | 'mcworld';
 
-export type ChunkTileStatus = 'loaded' | 'ungenerated' | 'corrupted' | 'evicted';
+export type ChunkTileStatus = 'loaded' | 'ungenerated' | 'corrupted' | 'unsupported' | 'evicted';
 
 export interface WorldTileCoord {
   readonly worldX: number;

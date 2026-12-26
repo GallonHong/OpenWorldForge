@@ -304,7 +304,7 @@ function WorldBrowser({
   onCancel,
   onClose,
 }: WorldBrowserWorkbenchProps) {
-  const [zoom, setZoom] = useState(1);
+  const [zoom, setZoom] = useState(3);
   const changeZoom = useCallback(
     (delta: number) => setZoom((z) => Math.max(-5, Math.min(4, z + delta))),
     [],
@@ -312,6 +312,7 @@ function WorldBrowser({
   const [bookmarks, setBookmarks] = useState<WorldBookmark[]>([]);
   const [jumpOpen, setJumpOpen] = useState(false);
   const isMap = mode === 'map';
+  useEffect(() => setJumpOpen(false), [center]);
   const regionSet = useMemo(() => new Set(regions.map((r) => chunkKey(...r))), [regions]);
   const place = chunkKey(...center);
   const saved = bookmarks.some((b) => b.id === place);

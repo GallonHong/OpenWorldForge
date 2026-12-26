@@ -497,3 +497,45 @@ em {
     top: 34px;
   }
 }
+
+.ui-dialog:has(.world-window) {
+  width: calc(100vw - 32px);
+  max-width: none;
+  max-height: calc(100dvh - 20px);
+}
+.ui-dialog .ui-dialog-content:has(.world-window) {
+  padding: 0;
+  max-height: none;
+  overflow: hidden;
+}
+.world-window {
+  position: relative;
+  width: 100%;
+  height: calc(100dvh - 78px);
+}
+.viewport[data-build='true']:not([data-flight='true']) > canvas {
+  cursor: crosshair;
+}
+@media (max-width: 1360px) {
+  .main-tools
+    > .ui-tool:is([aria-label='导出新结构'], [aria-label='打开世界'], [aria-label='另存工程'])
+    span {
+    display: none;
+  }
+}
+@media (max-width: 980px) {
+  .main-tools,
+  .mode-group {
+    gap: 1px;
+  }
+  .main-tools {
+    padding-inline: 4px;
+  }
+  .main-tools > .ui-sep {
+    margin-inline: 1px;
+  }
+  .main-tools .ui-tool {
+    min-width: 24px;
+    padding-inline: 4px;
+  }
+}

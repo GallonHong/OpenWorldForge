@@ -122,7 +122,7 @@ pub(super) fn scan(
         }
         let mut saved: Option<Arc<[u8]>> = None;
         entries(&decoded, |key, value, start| {
-            if builder.records % 256 == 0 {
+            if builder.records.is_multiple_of(256) {
                 check(cancelled)?
             }
             let split = key.len().checked_sub(8).ok_or("LevelDB 内部键缺少序号")?;

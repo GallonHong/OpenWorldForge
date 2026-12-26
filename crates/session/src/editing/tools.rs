@@ -885,6 +885,7 @@ pub(super) enum Step {
     Linked(Box<linked::Event>),
     Road(Box<road::Event>),
     District(Box<district::Event>),
+    Generation(Box<generation::Event>),
 }
 impl Step {
     pub(super) fn size(&self) -> Result<usize> {
@@ -895,6 +896,7 @@ impl Step {
             Self::Linked(event) => event.size(),
             Self::Road(event) => event.size(),
             Self::District(e) => e.size(),
+            Self::Generation(e) => e.size(),
         }
     }
     pub(super) fn apply(&self, world: &mut Volume) -> Result<Effect> {
@@ -905,6 +907,7 @@ impl Step {
             Self::Linked(event) => event.apply(world),
             Self::Road(event) => event.apply(world),
             Self::District(e) => e.district_patch.apply(world),
+            Self::Generation(e) => e.apply(world),
         }
     }
     pub(super) fn terrain_doc(&self) -> Option<&terrain::TerrainDocument> {

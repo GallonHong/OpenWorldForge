@@ -35,7 +35,7 @@ export function adjacentBlock(hit: BlockHit): XYZ {
   return at;
 }
 
-const brushes: [string, Brush][] = [
+export const brushes: [string, Brush][] = [
   ['圆石', { id: 'minecraft:cobblestone' }],
   ['石砖', { id: 'minecraft:stone_bricks' }],
   ['橡木板', { id: 'minecraft:oak_planks' }],

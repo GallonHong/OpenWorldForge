@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod construction;
+mod generation;
+mod planning;
 mod resources;
+mod world_browser;
 use owf_session::editing::{Action, Editor};
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
@@ -391,11 +395,17 @@ async fn save_schematic(
     let dir = output_dir(&app, "Exports")?;
     tauri::async_runtime::spawn_blocking(move || {
         let guard = handle.lock().map_err(|_| "工作区不可用")?;
-        let extension = guard.as_ref().ok_or("没有蓝图")?.check_schematic(token)?;
+        let editor = guard.as_ref().ok_or("没有蓝图")?;
+        let (name, extension) = if let Some(project) = editor.project() {
+            editor.check_project_format(token, "java")?;
+            (project.display_name.as_str(), "schem")
+        } else {
+            ("blueprint", editor.check_schematic(token)?)
+        };
         if extension != "nbt" && bytes[0] == 10 {
             return Err("此蓝图须使用 Gzip 压缩".into());
         }
-        write_new(&dir, "blueprint", extension, &bytes)
+        write_new(&dir, name, extension, &bytes)
     })
     .await
     .map_err(|_| "蓝图写入中断")?
@@ -479,8 +489,21 @@ async fn clear_assets(
 fn main() {
     tauri::Builder::default()
         .manage(Workspace::default())
+        .manage(owf_session::editing::generation::Clock::default())
+        .manage(owf_session::world_browser::Browser::default())
         .invoke_handler(tauri::generate_handler![
             bootstrap,
+            construction::rotate_build_material,
+            generation::district_report,
+            generation::district_cancel,
+            construction::project_java,
+            construction::project_bedrock,
+            planning::suitability_report,
+            planning::placement_report,
+            world_browser::world_open,
+            world_browser::world_window,
+            world_browser::world_cancel,
+            world_browser::world_close,
             voxel_preview,
             create_project,
             read_recent_project,

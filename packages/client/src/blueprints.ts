@@ -315,9 +315,14 @@ export async function exportSchematic(
 ): Promise<[string, number]> {
   const delta = await invoke<Delta>('schematic_delta', { token });
   const output = await applySchematicDelta(info.original, delta, info.format);
+  const path = await saveVerifiedSchematic(token, output);
+  return [path, delta.writes.length + (delta.entity_writes?.length ?? 0)];
+}
+
+export async function saveVerifiedSchematic(token: number, output: Uint8Array) {
+  if (output.length > MAX_FILE) throw new Error('导出蓝图超过 16 MiB');
   const data = new Uint8Array(output.length + 8);
   new DataView(data.buffer).setBigUint64(0, BigInt(token), true);
   data.set(output, 8);
-  const path = await invoke<string>('save_schematic', data);
-  return [path, delta.writes.length + (delta.entity_writes?.length ?? 0)];
+  return invoke<string>('save_schematic', data);
 }
