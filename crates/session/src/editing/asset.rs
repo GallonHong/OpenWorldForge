@@ -473,7 +473,7 @@ fn transform_bedrock_entry(
     BedrockPaletteEntry::new(entry.name(), out, version).ok()
 }
 
-fn target_bedrock_version(source_bytes: &[u8]) -> Option<i32> {
+pub(super) fn target_bedrock_version(source_bytes: &[u8]) -> Option<i32> {
     let s = BedrockStructure::from_bytes(source_bytes, StructureLimits::default()).ok()?;
     let mut versions = BTreeSet::new();
     for entry in s.palette() {
@@ -586,6 +586,7 @@ impl Editor {
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
         self.token = token;
         result.edit = Some(Status {
+            road: road::report(&self.history, None),
             clipboard: self.clipboard.as_ref().map(|c| c.size),
             destination: None,
             warning: None,

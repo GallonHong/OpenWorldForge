@@ -1,4 +1,5 @@
 import type { AssetMeta, PlacementStats } from './assets';
+import { validRoad, type RoadSpec, type RoadReport } from './road-profile';
 import type { BlueprintInfo } from './blueprints';
 import { isValidTerrainDocument, type TerrainAction, type TerrainDocument } from './terrain';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -38,6 +39,7 @@ export type InstanceOp =
   | { kind: 'lock'; id: number; part_id: string; locked: boolean }
   | { kind: 'detach'; id: number };
 export type EditStatus = {
+  road?: RoadReport;
   instances?: LinkedInfo[];
   instance_preview?: {
     instance_id: number;
@@ -97,6 +99,7 @@ export type SelectionTool =
       allow_partial?: boolean;
     };
 export type EditAction =
+  | { action: 'road'; op: RoadSpec }
   | { action: 'copy'; source: Selection }
   | { action: 'tool'; tool: SelectionTool }
   | ({ action: 'protect' } & Selection)
@@ -227,6 +230,7 @@ export function parsePreview(raw: unknown): VoxelPreview {
   if (
     status !== undefined &&
     (!status ||
+      (status.road !== undefined && !validRoad(status.road)) ||
       (status.instances !== undefined &&
         (!Array.isArray(status.instances) ||
           status.instances.some(

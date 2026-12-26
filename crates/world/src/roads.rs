@@ -163,3 +163,72 @@ impl Transition {
         }
     }
 }
+
+/// A degree-one spline through the two bridge sockets and the free ends of
+/// their approaches. Longitudinal Z is monotone, so a bend cannot overwrite
+/// a previous section. Each end may drift sideways by at most one per row.
+#[derive(Clone, Copy, Debug)]
+pub struct Alignment {
+    pub sockets: [[i32; 3]; 2],
+    pub ends: [[i32; 3]; 2],
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slice {
+    pub center: [i32; 3],
+    pub section: Section,
+    /// Negative north of the deck, positive south of it.
+    pub station: i32,
+}
+impl Alignment {
+    pub fn sample(self, transition: Transition, budget: usize) -> Result<Vec<Slice>, FitError> {
+        use crate::tools::{Budget, line};
+        let [north, south] = self.sockets;
+        let [a, b] = self.ends;
+        if north[2] >= south[2]
+            || a[2] > north[2]
+            || south[2] > b[2]
+            || a[2].abs_diff(b[2]) as usize >= budget
+            || budget > 65536
+        {
+            return Err(FitError::InvalidProfile);
+        }
+        let mut rows = std::collections::BTreeMap::new();
+        for (start, end) in [(a, north), (north, south), (south, b)] {
+            let length = start[2].abs_diff(end[2]);
+            if start[0].abs_diff(end[0]) > length || start[1].abs_diff(end[1]) > length {
+                return Err(FitError::InvalidProfile);
+            }
+            for at in line(start, end, Budget::new(budget, budget))
+                .map_err(|_| FitError::InvalidProfile)?
+                .iter()
+            {
+                let station = at[2] - at[2].clamp(north[2], south[2]);
+                let section = transition.at(station.unsigned_abs() as u16);
+                let half = (section.width() / 2) as i32;
+                if section.width().is_multiple_of(2)
+                    || at[0].checked_sub(half).is_none()
+                    || at[0].checked_add(half).is_none()
+                {
+                    return Err(FitError::InvalidProfile);
+                }
+                rows.insert(
+                    at[2],
+                    Slice {
+                        center: at,
+                        section,
+                        station,
+                    },
+                );
+            }
+        }
+        if rows
+            .values()
+            .map(|r| r.section.width() as usize)
+            .sum::<usize>()
+            > budget
+        {
+            return Err(FitError::InvalidProfile);
+        }
+        Ok(rows.into_values().collect())
+    }
+}

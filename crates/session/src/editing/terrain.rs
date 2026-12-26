@@ -441,6 +441,13 @@ fn world_y_bounds(base: &Volume) -> [i32; 2] {
     }
 }
 
+pub(super) fn surface_at(base: &Volume, p: [i32; 2]) -> Option<Surface> {
+    let [lo, hi] = world_y_bounds(base);
+    if lo.abs_diff(hi) > 4096 {
+        return None;
+    }
+    inspect_base_column(base, p).map(|c| c.surface)
+}
 fn inspect_base_column(base: &Volume, [x, z]: [i32; 2]) -> Option<ColumnInfo> {
     let [y_min, y_max] = world_y_bounds(base);
     let mut water_top: Option<i32> = None;

@@ -142,3 +142,38 @@ fn mirrored_asymmetric_section_and_large_ramp_are_stable() {
     assert!(profile.at(u16::MAX - 1).width() <= big.width());
     assert_eq!(profile.at(u16::MAX), big);
 }
+
+#[test]
+fn linear_spline_uses_shared_socket_once_and_rejects_extremes() {
+    use owf_world::roads::{Alignment, Section, Transition};
+    let tr = Transition::fit(
+        Section {
+            left: 2,
+            carriageway: 9,
+            right: 2,
+        },
+        11,
+        7,
+        8,
+        [8, 8],
+    )
+    .unwrap();
+    let mut road = Alignment {
+        sockets: [[0, 68, -8], [0, 68, 8]],
+        ends: [[-3, 67, -16], [5, 70, 16]],
+    };
+    let rows = road.sample(tr, 65536).unwrap();
+    assert_eq!(rows.len(), 33);
+    assert_eq!(rows.first().unwrap().center, road.ends[0]);
+    assert_eq!(rows.last().unwrap().center, road.ends[1]);
+    assert_eq!(rows.iter().filter(|r| r.station == 0).count(), 17);
+    assert_eq!(rows[8].center, [0, 68, -8]);
+    assert_eq!(rows[24].center, [0, 68, 8]);
+    assert!(
+        rows.windows(2).all(|w| w[1].center[2] == w[0].center[2] + 1
+            && w[0].center[0].abs_diff(w[1].center[0]) <= 1)
+    );
+    assert!(road.sample(tr, 186).is_err());
+    road.ends[0][2] = i32::MIN;
+    assert!(road.sample(tr, 65536).is_err());
+}
