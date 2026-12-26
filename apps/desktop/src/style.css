@@ -4,6 +4,8 @@ body {
 main {
   display: grid;
   grid-template-rows: 36px 44px minmax(0, 1fr) auto 28px;
+  /* A new command must never widen the drawer or push the status bar off screen. */
+  grid-template-columns: minmax(0, 1fr);
   height: 100dvh;
   overflow: hidden;
 }
@@ -397,7 +399,31 @@ em {
     padding-block: 2px;
   }
 }
-@media (max-width: 950px) {
+@media (max-width: 1440px) {
+  .main-tools
+    > .ui-tool:is([aria-label='聚焦所选'], [aria-label='返回小屋'], [aria-label='大纲与细节'])
+    span {
+    display: none;
+  }
+  .main-tools > .ui-tool:has(span) {
+    padding-inline: 7px;
+  }
+}
+@media (max-width: 1230px) {
+  .main-tools
+    > .ui-tool:is([aria-label='资源包'], [aria-label='打开世界'], [aria-label='另存工程'])
+    span {
+    display: none;
+  }
+  .main-tools {
+    gap: 2px;
+    padding-inline: 6px;
+  }
+  .mode-group .ui-tool:has(span) {
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 1090px) {
   .main-tools > .ui-tool span {
     display: none;
   }
@@ -407,6 +433,14 @@ em {
   .hint {
     font-size: 11px;
     gap: 4px;
+  }
+}
+@media (max-width: 890px) {
+  .mode-group .ui-tool span {
+    display: none;
+  }
+  .mode-group .ui-tool:has(span) {
+    padding-inline: 5px;
   }
 }
 @media (max-width: 740px) {

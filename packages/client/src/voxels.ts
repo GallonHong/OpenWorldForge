@@ -1,4 +1,6 @@
 import type { AssetMeta, PlacementStats } from './assets';
+import type { MaterialSelectionRecord } from './block-catalog';
+import { isMaterial } from './materials';
 import { validDistrict, type DistrictReport, type DistrictRequest } from './district';
 import { validRoad, type RoadSpec, type RoadReport } from './road-profile';
 import type { BlueprintInfo } from './blueprints';
@@ -41,6 +43,7 @@ export type InstanceOp =
   | { kind: 'move'; id: number; previous: number; target: XYZ; keep_manual: boolean }
   | { kind: 'detach'; id: number };
 export type EditStatus = {
+  hotbar?: (MaterialSelectionRecord | null)[];
   district?: DistrictReport;
   road?: RoadReport;
   instances?: LinkedInfo[];
@@ -110,6 +113,7 @@ type PaintStroke = Selection & {
   pattern?: 'fill' | 'walls' | 'shell' | 'outline' | 'line';
 };
 export type EditAction =
+  | { action: 'hotbar'; index: number; record: MaterialSelectionRecord | null }
   | { action: 'masked'; stroke: PaintStroke; selection: import('./selection-mask').SelectionSpec }
   | { action: 'district'; op: DistrictRequest }
   | { action: 'road'; op: RoadSpec }
@@ -126,8 +130,12 @@ export type EditAction =
   | { action: 'terrain'; op: TerrainAction }
   | { action: 'commit' | 'cancel' | 'undo' | 'redo' }
   | { action: 'slice'; low: number; high: number };
-export async function editWorld(token: number, action: EditAction) {
-  return parsePreview(await invoke('voxel_edit', { token, action }));
+export async function editWorld(
+  token: number,
+  action: EditAction,
+  material?: MaterialSelectionRecord,
+) {
+  return parsePreview(await invoke('voxel_edit', { token, action, material }));
 }
 export const exportStructure = (token: number) =>
   invoke<[string, number]>('export_structure', { token });
@@ -269,6 +277,10 @@ export function parsePreview(raw: unknown): VoxelPreview {
           !status.instance_preview ||
           !Array.isArray(status.instance_preview.preserved) ||
           !status.instance_preview.preserved.every(xyz))) ||
+      (status.hotbar !== undefined &&
+        (!Array.isArray(status.hotbar) ||
+          status.hotbar.length !== 9 ||
+          status.hotbar.some((m) => m !== null && !isMaterial(m)))) ||
       (status.clipboard !== undefined &&
         (!xyz(status.clipboard) ||
           status.clipboard.some((n) => n < 1) ||

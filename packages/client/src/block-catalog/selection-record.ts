@@ -6,6 +6,9 @@ import type {
   MaterialValidationOptions,
   MaterialValidationResult,
   ProjectHotbarState,
+  CatalogBlockEntry,
+  PropertyMap,
+  PropertyValue,
   RestrictedReason,
 } from './types';
 
@@ -58,7 +61,7 @@ export function validateMaterialSelection(
         message: `属性 ${k} 类型不匹配：预期 ${def.valueTypes.join('|')}，实际为 ${actualType}`,
       };
     }
-    if (!def.allowedValues.includes(String(v))) {
+    if (!def.allowedValues.includes(v)) {
       return {
         ok: false,
         identityKey,
@@ -69,6 +72,18 @@ export function validateMaterialSelection(
     }
   }
 
+  if (
+    entry.properties.length !== Object.keys(record.properties).length ||
+    (entry.nativeRows && !entry.nativeRows.some((row) => matchesRow(row, record.properties)))
+  ) {
+    return {
+      ok: false,
+      identityKey,
+      allowedOps: ['sample'],
+      restrictedReasons: ['invalid_property'],
+      message: `方块 ${record.id} 缺少属性或属性组合不在对应版本的方块目录中`,
+    };
+  }
   const reasons: RestrictedReason[] = [...entry.restrictedReasons];
   const supportedVersions = catalog.supportedVersions?.[record.platform] ?? [];
   const versionOk = Boolean(record.version) && supportedVersions.includes(record.version);
@@ -215,4 +230,69 @@ export class ProjectHotbarStore {
     }
     return store;
   }
+}
+function matchesRow(row: PropertyMap, properties: PropertyMap): boolean {
+  return (
+    Object.keys(row).length === Object.keys(properties).length &&
+    Object.keys(row).every((k) => row[k] === properties[k])
+  );
+}
+
+export function typedValues(entry: CatalogBlockEntry, name: string): readonly PropertyValue[] {
+  return entry.properties.find((p) => p.name === name)?.allowedValues ?? [];
+}
+
+export function recordForEntry(entry: CatalogBlockEntry, query = ''): MaterialSelectionRecord {
+  const q = query.trim().toLowerCase();
+  const variant = q
+    ? (entry.variants?.find((v) => v.terms.includes(q)) ??
+      entry.variants?.find((v) => v.terms.some((t) => t.includes(q))))
+    : undefined;
+  const properties =
+    variant?.row ?? Object.fromEntries(entry.properties.map((p) => [p.name, p.defaultValue]));
+  const java = entry.platform === 'java';
+  return {
+    platform: entry.platform,
+    id: entry.id,
+    version: java ? '1.20.1' : '1.20.0',
+    targetFormat: java ? 'schem' : 'mcstructure',
+    properties: { ...properties },
+  };
+}
+
+export function displayName(entry: CatalogBlockEntry, properties: PropertyMap): string {
+  return entry.variants?.find((v) => v.row[v.key] === properties[v.key])?.label ?? entry.zhName;
+}
+
+/** Change a known state only. For coupled domains keep the most other values, breaking ties in palette order. */
+export function changeProperty(
+  entry: CatalogBlockEntry,
+  record: MaterialSelectionRecord,
+  name: string,
+  value: PropertyValue,
+): MaterialSelectionRecord | undefined {
+  if (
+    entry.id !== record.id ||
+    record.platform !== entry.platform ||
+    !typedValues(entry, name).includes(value)
+  )
+    return;
+  const old = record.properties;
+  if (Object.keys(old).length !== entry.properties.length) return;
+  if (entry.nativeRows) {
+    if (!entry.nativeRows.some((row) => matchesRow(row, old))) return;
+    let best: PropertyMap | undefined;
+    let min = Infinity;
+    for (const row of entry.nativeRows) {
+      if (row[name] !== value) continue;
+      const delta = entry.properties.filter((p) => row[p.name] !== old[p.name]).length;
+      if (delta < min) {
+        min = delta;
+        best = row;
+      }
+    }
+    return best && { ...record, properties: { ...best } };
+  }
+  if (Object.entries(old).some(([key, v]) => !typedValues(entry, key).includes(v))) return;
+  return { ...record, properties: { ...old, [name]: value } };
 }

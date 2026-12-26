@@ -1,12 +1,14 @@
 //! Single-user working copy. Each mutation is validated and meshed before it replaces the live state.
 mod asset;
 pub use asset::{AssetMeta, PlacementStats};
-mod bridge;
+pub(crate) mod bridge;
 pub mod building;
 pub mod crossing;
 pub mod district;
 mod entity;
 pub mod linked;
+pub mod materials;
+use crate::block_eligibility::Material;
 pub mod road;
 pub use entity::{EntitySummary, ItemSummary};
 mod schematic;
@@ -225,6 +227,8 @@ fn write_cell(world: &mut Volume, at: [i32; 3], target: u16) -> Result<()> {
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct History {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hotbar: materials::Slots,
     #[serde(default)]
     protected: Option<[[i32; 3]; 2]>,
     #[serde(default)]
@@ -238,6 +242,7 @@ impl History {
         if let Some([a, b]) = self.protected {
             Box3i::new(a, b).map_err(|_| "保护区无效")?;
         }
+        materials::validate_slots(&self.hotbar)?;
         self.terrain.validate()?;
         linked::validate_history(self)?;
         if self.steps.len() > MAX_STEPS || self.cursor > self.steps.len() {
@@ -256,6 +261,8 @@ impl History {
 
 #[derive(Serialize)]
 pub struct Status {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hotbar: materials::Slots,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub district: Option<district::Report>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -292,6 +299,10 @@ pub enum Action {
     // Only the Rust validator may construct this patch. IPC cannot deserialize it.
     #[serde(skip)]
     Building(Box<building::Prepared>),
+    Hotbar {
+        index: usize,
+        record: Option<Material>,
+    },
     Copy {
         source: Region,
     },
@@ -336,6 +347,8 @@ pub enum Action {
 }
 pub struct Editor {
     source: Vec<u8>,
+    material_origin: materials::Origin,
+    pending_paint: bool,
     data_version: i32,
     base: Volume,
     current: Volume,
@@ -392,8 +405,16 @@ impl Editor {
         } else {
             owf_formats::decode(&source)?
         };
+        let mut material_origin = materials::Origin::default();
         let base_entities = if base.source == "bedrock" {
-            structure::extract_bedrock_entities(&source)
+            if let Ok(input) =
+                owf_formats::structure::BedrockStructure::from_bytes(&source, Default::default())
+            {
+                material_origin = materials::Origin::from_bedrock(&input);
+                structure::extract_bedrock_entities(&input)
+            } else {
+                BTreeMap::new()
+            }
         } else {
             java_entities
         };
@@ -419,6 +440,8 @@ impl Editor {
             effects.push(eff);
         }
         let mut editor = Self {
+            material_origin,
+            pending_paint: false,
             current,
             base_entities,
             live_entities,
@@ -448,6 +471,23 @@ impl Editor {
         self.instance_conflict
     }
     pub fn run(&mut self, token: u64, action: Action) -> Result<Preview> {
+        self.run_checked(token, action, None, false)
+    }
+    pub fn run_interactive(
+        &mut self,
+        token: u64,
+        action: Action,
+        material: Option<Material>,
+    ) -> Result<Preview> {
+        self.run_checked(token, action, material, true)
+    }
+    fn run_checked(
+        &mut self,
+        token: u64,
+        action: Action,
+        material: Option<Material>,
+        interactive: bool,
+    ) -> Result<Preview> {
         self.instance_conflict = None;
         if token != self.token {
             return Err("工作区已变化，请重新选择");
@@ -468,7 +508,37 @@ impl Editor {
             return Err("请先应用或取消当前预览");
         }
         let cancel = matches!(action, Action::Cancel);
+        let brush = match &action {
+            Action::Preview { stroke } | Action::Masked { stroke, .. } => Some(&stroke.brush),
+            Action::Tool {
+                tool: Tool::Flood { brush, .. },
+            } => Some(brush),
+            _ => None,
+        };
+        if let Some(brush) = brush {
+            self.authorize_brush(brush, material.as_ref())?;
+        } else if material.is_some() {
+            return Err("选材只能用于笔刷或填充操作");
+        }
+        let guard_paint = (brush.is_some() && interactive)
+            || (self.pending_paint && matches!(action, Action::Commit));
         match action {
+            Action::Hotbar { index, record } => {
+                if index >= 9 {
+                    return Err("快捷栏槽位必须在 1 至 9 之间");
+                }
+                if let Some(m) = &record {
+                    self.capability(m).require()?;
+                }
+                if next.hotbar.is_empty() {
+                    next.hotbar.resize(9, None);
+                }
+                next.hotbar[index] = record;
+                if next.hotbar.iter().all(Option::is_none) {
+                    next.hotbar.clear();
+                }
+                materials::validate_slots(&next.hotbar)?;
+            }
             Action::Building(prepared) => {
                 pending = Some(Step::Patch(prepared.0));
             }
@@ -730,6 +800,9 @@ impl Editor {
         if let Some(s) = &pending {
             effect = s.apply(&mut world)?;
         }
+        if guard_paint {
+            self.guard_material_cells(&effect.cells)?;
+        }
         let changed = effect.changed;
         if pending.is_some() && changed == 0 && !matches!(&pending, Some(Step::Linked(_))) {
             return Err("没有匹配的变化");
@@ -748,6 +821,7 @@ impl Editor {
             }
         }
         if next.cursor != self.history.cursor
+            || next.hotbar != self.history.hotbar
             || next.protected != self.history.protected
             || next.terrain != self.history.terrain
         {
@@ -801,6 +875,7 @@ impl Editor {
             self.clipboard = Some(snapshot);
         }
         result.edit = Some(Status {
+            hotbar: next.hotbar.clone(),
             clipboard: self.clipboard.as_ref().map(|c| c.size),
             clipboard_cells: self.clipboard.as_ref().map(Snapshot::len),
             destination,
@@ -828,6 +903,7 @@ impl Editor {
             dirty: next.revision != self.saved,
         });
         self.history = next;
+        self.pending_paint = guard_paint && pending.is_some();
         self.pending = pending;
         self.pending_asset = next_pending_asset;
         self.token = token;

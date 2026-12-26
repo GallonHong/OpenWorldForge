@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Box,
@@ -61,6 +61,7 @@ import {
   exportStructure,
   exportSchematic,
   type EditAction,
+  type MaterialSelectionRecord,
   type Selection,
   loadPreview,
   regionInput,
@@ -91,13 +92,14 @@ import { BlockPanel, WorldPanel, type LoadedWorld } from './WorldPanels';
 import { Workspace, useWorkspace } from './Workspace';
 import { EditPanel, ConfirmEdit, targetBox, adjacentBlock, type EditCommands } from './EditPanel';
 import { AssetPanel } from './AssetPanel';
+import { useMaterials, MaterialWindow } from './Materials';
 import { SelectionBar, useSelectionTools, type SelectedMask } from './SelectionTools';
 import { TerrainPanel } from './TerrainPanel';
 import { LIBRARY_DRAG_MIME, LibraryDrawer } from './LibraryDrawer';
 import { Resources, useResources } from './Resources';
 import './style.css';
 
-type DialogName = '操作指南' | '运行信息' | '资源包管理';
+type DialogName = '操作指南' | '运行信息' | '资源包管理' | '方块库';
 const modes = [
   ['select', '选择', MousePointer2, 'Q'],
   ['pan', '平移', Hand, 'P'],
@@ -232,6 +234,15 @@ function App() {
     };
   }, [desktop]);
   const resources = useResources(world?.data, viewer, desktop);
+  const materials = useMaterials(edit, sessionKey, setNotice);
+  const activePacks = useMemo(
+    () => resources.layers.filter((l) => l.enabled).map((l) => l.pack),
+    [resources.layers],
+  );
+  function openMaterials() {
+    setLoadError('');
+    setDialog('方块库');
+  }
   const canFocus =
     ready && (selected === 'scene' ? hidden.size < partIds.length : !hidden.has(selected));
   const showAll = () => hide(new Set());
@@ -447,7 +458,7 @@ function App() {
       setBusy(false);
     }
   }
-  async function run(action: EditAction) {
+  async function run(action: EditAction, material?: MaterialSelectionRecord) {
     if (!edit || !world || busy) return;
     setBusy(true);
     setLoadError('');
@@ -456,16 +467,24 @@ function App() {
         setNotice('选区正在计算，请稍后重试');
         return;
       }
-      await performEdit(selection.selected ? maskAction(action, selection.selected.spec) : action);
+      await performEdit(
+        selection.selected ? maskAction(action, selection.selected.spec) : action,
+        material,
+      );
     } catch (reason) {
       setLoadError(String(reason));
     } finally {
       setBusy(false);
     }
   }
-  async function performEdit(action: EditAction) {
+  async function performEdit(action: EditAction, material?: MaterialSelectionRecord) {
     if (!edit || !world) return;
-    const data = await editWorld(edit.token, action);
+    const data = await editWorld(edit.token, action, material);
+    if (action.action === 'hotbar') {
+      setWorld({ ...world, data: { ...world.data, edit: data.edit! } });
+      setNotice('槽 ' + (action.index + 1) + (action.record ? ' 已更新' : ' 已清空'));
+      return;
+    }
     const slice = action.action === 'slice';
     if (action.action === 'copy') {
       setWorld({ ...world, data: { ...world.data, edit: data.edit! } });
@@ -703,16 +722,16 @@ function App() {
   useEffect(() => {
     viewer.current?.setDisplay(display);
   }, [display]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     viewer.current?.setMode(mode);
   }, [mode]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     viewer.current?.setBoxMode(
       boxing && !terrainMode && !pending && !busy,
       boxing ? selection.mode : 'replace',
     );
   }, [boxing, terrainMode, pending, busy, selection.mode]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     viewer.current?.setTerrainBrush(
       terrainMode && world && !activeTerrainPending && !busy
         ? {
@@ -999,6 +1018,15 @@ function App() {
           onClick={() => setDialog('资源包管理')}
           disabled={!ready || busy}
         />
+        {desktop && edit && (
+          <ToolButton
+            label="方块库"
+            icon={Boxes}
+            title="搜索方块、调整状态与九槽快捷栏"
+            disabled={busy || !!pending}
+            onClick={openMaterials}
+          />
+        )}
         <Separator />
         <div className="mode-group">
           {modes.map(([id, label, icon, shortcut]) => (
@@ -1260,6 +1288,8 @@ function App() {
                       />
                       <EditPanel
                         commands={editCommands}
+                        materials={materials}
+                        openMaterials={openMaterials}
                         key={sessionKey}
                         hit={block}
                         box={range ?? blank}
@@ -1540,7 +1570,16 @@ function App() {
           <code className="saved-path">{saved}</code>
         </Dialog>
       )}
-      {dialog === '资源包管理' ? (
+      {dialog === '方块库' ? (
+        <MaterialWindow
+          tools={materials}
+          busy={busy}
+          packs={activePacks}
+          error={loadError}
+          close={() => setDialog(undefined)}
+          assign={(index, record) => void run({ action: 'hotbar', index, record })}
+        />
+      ) : dialog === '资源包管理' ? (
         <Resources
           state={resources}
           close={() => setDialog(undefined)}

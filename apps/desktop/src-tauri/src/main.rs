@@ -44,6 +44,55 @@ async fn voxel_preview(
 }
 
 #[tauri::command]
+fn block_snapshot() -> tauri::ipc::Response {
+    tauri::ipc::Response::new(owf_session::editing::materials::SNAPSHOT.to_vec())
+}
+#[tauri::command]
+async fn block_capabilities(
+    workspace: tauri::State<'_, Workspace>,
+    token: u64,
+) -> Result<owf_session::editing::materials::Catalog, String> {
+    let handle = workspace.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = handle.lock().map_err(|_| "工作区不可用")?;
+        guard
+            .as_ref()
+            .ok_or("请先打开工程")?
+            .material_catalog(token)
+            .map_err(str::to_owned)
+    })
+    .await
+    .map_err(|_| "目录加载中断")?
+}
+#[tauri::command]
+fn block_probe(
+    workspace: tauri::State<'_, Workspace>,
+    token: u64,
+    material: owf_session::block_eligibility::Material,
+) -> Result<owf_session::editing::materials::Capability, String> {
+    workspace
+        .lock()
+        .map_err(|_| "工作区不可用")?
+        .as_ref()
+        .ok_or("请先打开工程")?
+        .material_probe(token, &material)
+        .map_err(str::to_owned)
+}
+#[tauri::command]
+fn block_sample(
+    workspace: tauri::State<'_, Workspace>,
+    token: u64,
+    at: [i32; 3],
+) -> Result<owf_session::block_eligibility::Material, String> {
+    workspace
+        .lock()
+        .map_err(|_| "工作区不可用")?
+        .as_ref()
+        .ok_or("请先打开工程")?
+        .sample_material(token, at)
+        .map_err(str::to_owned)
+}
+#[tauri::command]
 async fn selection_probe(
     workspace: tauri::State<'_, Workspace>,
     token: u64,
@@ -81,13 +130,14 @@ async fn voxel_edit(
     workspace: tauri::State<'_, Workspace>,
     token: u64,
     action: Action,
+    material: Option<owf_session::block_eligibility::Material>,
 ) -> Result<owf_session::voxels::Preview, String> {
     let handle = workspace.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut guard = handle.lock().map_err(|_| "工作区不可用")?;
         let editor = guard.as_mut().ok_or("请先打开方块场景")?;
         editor
-            .run(token, action)
+            .run_interactive(token, action, material)
             .map_err(|error| match editor.instance_conflict() {
                 Some([x, y, z]) => format!("{error}（{x}, {y}, {z}）"),
                 None => error.to_owned(),
@@ -296,6 +346,10 @@ fn main() {
             bootstrap,
             voxel_preview,
             voxel_edit,
+            block_snapshot,
+            block_capabilities,
+            block_probe,
+            block_sample,
             selection_probe,
             bridge_probe,
             save_copy,

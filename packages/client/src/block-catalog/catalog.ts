@@ -1,12 +1,12 @@
-// Builds searchable Java & Bedrock offline catalogs from `crates/session/src/editing/bridge_data.json`
-// plus a tiny built-in demo subset for browser UI preview without bundling the full snapshot.
-import { BLOCK_ALIASES, humanizeEnName, inferCategory } from './aliases';
+import { aliasFor, nativeVariants, humanizeEnName, inferCategory } from './aliases';
 import type {
   BlockCatalog,
   BlockPropertyDef,
   BridgeSnapshotRaw,
   CatalogBlockEntry,
   Platform,
+  PropertyMap,
+  PropertyValueType,
   RestrictedReason,
   ThumbnailSlotState,
 } from './types';
@@ -79,13 +79,14 @@ export function buildCatalogFromBridgeSnapshot(raw: BridgeSnapshotRaw): BlockCat
     if (writable) javaWritableIds += 1;
     else javaRestrictedIds += 1;
 
-    const alias = BLOCK_ALIASES[bareId];
+    const alias = aliasFor(bareId);
     javaEntries.push({
       platform: 'java',
       id: `minecraft:${bareId}`,
       bareId,
       zhName: alias?.zh ?? humanizeEnName(bareId),
       enName: alias?.en ?? humanizeEnName(bareId),
+      keywords: alias?.keywords,
       category: alias?.category ?? inferCategory(bareId),
       stateCount,
       properties,
@@ -96,48 +97,27 @@ export function buildCatalogFromBridgeSnapshot(raw: BridgeSnapshotRaw): BlockCat
   }
 
   // Bedrock entries: 696 distinct identifiers, 8,169 total states.
-  const bedrockGroups = new Map<
-    string,
-    {
-      count: number;
-      propValues: Map<string, Set<string>>;
-      propTypes: Map<string, Set<'string' | 'number' | 'boolean'>>;
-    }
-  >();
+  const bedrockGroups = new Map<string, PropertyMap[]>();
   for (const [name, states] of raw.bedrockPalette) {
-    let g = bedrockGroups.get(name);
-    if (!g) {
-      g = { count: 0, propValues: new Map(), propTypes: new Map() };
-      bedrockGroups.set(name, g);
-    }
-    g.count += 1;
-    for (const [k, v] of Object.entries(states)) {
-      let set = g.propValues.get(k);
-      if (!set) {
-        set = new Set();
-        g.propValues.set(k, set);
-      }
-      set.add(String(v));
-      let tSet = g.propTypes.get(k);
-      if (!tSet) {
-        tSet = new Set();
-        g.propTypes.set(k, tSet);
-      }
-      const vt = typeof v === 'boolean' ? 'boolean' : typeof v === 'number' ? 'number' : 'string';
-      tSet.add(vt);
-    }
+    const group = bedrockGroups.get(name) ?? [];
+    group.push(states);
+    bedrockGroups.set(name, group);
   }
 
   const bedrockEntries: CatalogBlockEntry[] = [];
   let bedrockWritableIds = 0;
   let bedrockRestrictedIds = 0;
   for (const [bareId, g] of [...bedrockGroups.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    const properties: BlockPropertyDef[] = [...g.propValues.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([name, vals]) => {
-        const sorted = [...vals].sort();
-        const types = [...(g.propTypes.get(name) ?? [])].sort();
-        return { name, defaultValue: sorted[0] ?? '', allowedValues: sorted, valueTypes: types };
+    const first =
+      (bareId.endsWith('_stairs') || bareId.includes('_slab')
+        ? g.find((row) => row.upside_down_bit === false || row.top_slot_bit === false)
+        : undefined) ?? g[0]!;
+    const properties: BlockPropertyDef[] = Object.keys(first)
+      .sort()
+      .map((name) => {
+        const allowedValues = [...new Set(g.map((row) => row[name]!))];
+        const valueTypes = [...new Set(allowedValues.map((v) => typeof v as PropertyValueType))];
+        return { name, defaultValue: first[name]!, allowedValues, valueTypes };
       });
     const reasons: RestrictedReason[] = [];
     if (isEntityRestricted(bareId)) reasons.push('entity_restricted');
@@ -146,15 +126,18 @@ export function buildCatalogFromBridgeSnapshot(raw: BridgeSnapshotRaw): BlockCat
     if (writable) bedrockWritableIds += 1;
     else bedrockRestrictedIds += 1;
 
-    const alias = BLOCK_ALIASES[bareId];
+    const alias = aliasFor(bareId);
     bedrockEntries.push({
       platform: 'bedrock',
       id: `minecraft:${bareId}`,
       bareId,
       zhName: alias?.zh ?? humanizeEnName(bareId),
       enName: alias?.en ?? humanizeEnName(bareId),
+      keywords: alias?.keywords,
       category: alias?.category ?? inferCategory(bareId),
-      stateCount: g.count,
+      stateCount: g.length,
+      nativeRows: g,
+      variants: nativeVariants(bareId, g),
       properties,
       writable,
       hasCrossPlatformMapping: false,
@@ -180,7 +163,7 @@ export function buildCatalogFromBridgeSnapshot(raw: BridgeSnapshotRaw): BlockCat
     },
     supportedVersions: {
       java: ['1.20', '1.20.1'],
-      bedrock: [bedrockVersionStr, '1.20'],
+      bedrock: [bedrockVersionStr, '1.20.0', '1.20'],
     },
     java: javaEntries,
     bedrock: bedrockEntries,
@@ -196,18 +179,26 @@ export function searchCatalog(
 ): CatalogBlockEntry[] {
   const list = catalog[platform];
   const q = query.trim().toLowerCase();
-  return list.filter((entry) => {
+  const matches = list.filter((entry) => {
     if (category && category !== 'all' && entry.category !== category) return false;
     if (!q) return true;
-    const alias = BLOCK_ALIASES[entry.bareId];
+
     return (
+      entry.variants?.some((v) => v.terms.some((t) => t.includes(q))) ||
       entry.id.toLowerCase().includes(q) ||
       entry.bareId.toLowerCase().includes(q) ||
       entry.zhName.toLowerCase().includes(q) ||
       entry.enName.toLowerCase().includes(q) ||
-      Boolean(alias?.keywords?.some((k) => k.toLowerCase().includes(q)))
+      Boolean(entry.keywords?.some((k) => k.toLowerCase().includes(q)))
     );
   });
+  if (!q) return matches;
+  const exact = (e: CatalogBlockEntry) =>
+    Number(
+      [e.id, e.bareId, e.zhName, e.enName].some((name) => name.toLowerCase() === q) ||
+        !!e.variants?.some((v) => v.terms.includes(q)),
+    );
+  return matches.sort((a, b) => exact(b) - exact(a));
 }
 
 /** Resolves display label & missing-texture fallback without mutating canonical block identity. */

@@ -586,6 +586,7 @@ impl Editor {
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
         self.token = token;
         result.edit = Some(Status {
+            hotbar: self.history.hotbar.clone(),
             road: road::report(&self.history, None),
             district: district::report(&self.history, None),
             clipboard: self.clipboard.as_ref().map(|c| c.size),

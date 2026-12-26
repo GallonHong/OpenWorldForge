@@ -127,3 +127,12 @@ A01 是坐标和事务样本，不代表完整建筑模型。后续用自制几�
 只读返回 `activeBoxId、totalCells、nonAirCells、bounds、pageMasks、conflict`。空集的 bounds 为 null。每页由 `page、slots、count、nonAirCount` 构成，按页 XYZ 再按 `x + 16z + 256y` 严增。客户端校验坐标、顺序、每页与整体计数。conflict 是首个落在保护区的选中格，仅供预警。最终判定只检查实际写入。
 
 填充、精确状态替换与删除用 `{action:"masked", stroke, selection}`。复制与移动在原有 `source` 上附同一 `selection`，不提供时仍按旧单框处理。Rust 在当前令牌内重新解析选择，使用去重集合的最小角作锚点，拒绝不支持组合选区的工具。`clipboard_cells` 保存实际格数，`clipboard` 保留外接尺寸。工程历史只保留实际变更和必要的实体数据，重开不依赖临时选区或剪贴板。
+
+### P1-22 · 离线选材与工程快捷栏
+
+[固定记录](../contracts/material.example.json)含 `platform/version/id/properties/targetFormat`。Java 1.20.1 的属性为文本，基岩 1.20.0 的属性保持原生布尔、整数与文本。基岩校验整条合法组合。版本与目标格式不匹配、来源未确认或未知属性一律保留信息并限制写入。原始目录与旧版同格式导出路径仍各自受来源校验约束。
+
+- `block_snapshot` 返回既有 Archivox 映射快照字节。`block_capabilities(token)` 返回本工程平台、源数据版本与按完整 ID 的默认状态能力。`block_probe(token, material)` 核对具体组合，`block_sample(token, at)` 从当前会话取样并排除附加层和实体。
+- `voxel_edit(token, action, material?)` 对新选材核对状态与笔刷一致，旧预设按原表示验证。原始 Java/基岩状态在小范围预设中只为旧工作副本保留，不承诺版本不符时可导出。完整记录经素材库选择时不会自动跨版。预览和确认都核对实际变更格的附加层及实体。
+- `{action:"hotbar",index,record}` 使用 0 至 8 下标，null 清槽。OWE1 的可选 `hotbar` 含 9 个完整记录或空值，旧工程缺省为空，变化会使工程变脏，不占用方块撤销历史。过期记录可查看，再次使用时重新校验。收藏和最近记录保存在本机，按平台区分。
+- `cargo run --locked -q -p owf-session --example catalog_audit` 逐平台输出默认状态、限制和汇总 JSON。它描述固定版本支持的同版编码候选，当前工作副本、目标位置、源调色板和导出回读可以进一步收紧结果。

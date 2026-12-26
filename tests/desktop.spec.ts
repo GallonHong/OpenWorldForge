@@ -21,12 +21,22 @@ async function testPort() {
   return address.port;
 }
 
-async function withDesktop(profile: string, check: (page: Page, pid: number) => Promise<void>) {
+async function withDesktop(
+  profile: string,
+  check: (page: Page, requestClose: () => void) => Promise<void>,
+) {
   const port = await testPort();
   const endpoint = 'http://127.0.0.1:' + port;
   const child = spawn(
-    resolve(process.env.CARGO_TARGET_DIR ?? 'target', 'release/openworldforge.exe'),
-    [],
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-WindowStyle',
+      'Hidden',
+      '-File',
+      resolve('tools/desktop-tests/isolated-window.ps1'),
+    ],
     {
       env: {
         ...process.env,
@@ -34,11 +44,15 @@ async function withDesktop(profile: string, check: (page: Page, pid: number) => 
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
           '--remote-debugging-port=' +
           port +
-          (process.env.CI ? ' --enable-unsafe-swiftshader' : ''),
+          ' --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling' +
+          ' --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader',
       },
       windowsHide: true,
     },
   );
+  const requestClose = () => {
+    child.stdin.write('close\n');
+  };
   let startupError: Error | undefined;
   child.stderr.on('data', (chunk) => process.stderr.write(chunk));
   child.stdout.resume();
@@ -66,29 +80,30 @@ async function withDesktop(profile: string, check: (page: Page, pid: number) => 
     try {
       const context = browser.contexts()[0]!;
       const page = context.pages()[0] ?? (await context.waitForEvent('page'));
+      page.on('console', (entry) => {
+        if (entry.type() === 'error') console.error('WebView2:', entry.text().slice(0, 300));
+      });
       await expect(page.locator('[data-source=desktop]')).toHaveText('Rust 引擎已连接');
       await expect(page.getByText('浏览器模拟数据')).toHaveCount(0);
       await expect(page.locator('canvas')).toBeVisible();
-      await check(page, child.pid!);
+      await check(page, requestClose);
+      // Keep the renderer attached until the native close handler has answered.
+      // Close only this test window normally so WebView2 can flush its profile.
+      if (child.pid && child.exitCode === null) {
+        requestClose();
+        await expect.poll(() => child.exitCode, { timeout: 8000 }).not.toBeNull();
+        expect(child.exitCode).toBe(0);
+      }
     } finally {
-      await browser.close();
-    }
-    // Close only this test window normally so WebView2 can flush its profile.
-    if (child.pid && child.exitCode === null) {
-      execFileSync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          `(Get-Process -Id ${child.pid}).CloseMainWindow()`,
-        ],
-        { windowsHide: true },
-      );
-      await expect.poll(() => child.exitCode, { timeout: 8000 }).not.toBeNull();
+      if (browser.isConnected()) await browser.close();
     }
   } finally {
-    if (child.exitCode === null) child.kill();
+    // EOF also cleans up the exact child owned by the launcher if an assertion threw.
+    if (child.pid && child.exitCode === null) {
+      const closed = once(child, 'close');
+      child.stdin.end();
+      await closed;
+    }
   }
 }
 
@@ -297,7 +312,7 @@ test('draw a box, preview, cancel, commit, undo, redo and reopen an independent 
 test('edit imported Bedrock and negative Y Java cells, enforce protection and known bounds', async ({}, info) => {
   test.skip(process.platform !== 'win32', 'Windows desktop only');
   test.setTimeout(100000);
-  await withDesktop(info.outputPath('native-edits'), async (page, pid) => {
+  await withDesktop(info.outputPath('native-edits'), async (page, requestClose) => {
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     const input = page.locator('input[aria-label="选择世界文件"]');
     const open = (name: string, buffer: Buffer) =>
@@ -331,11 +346,7 @@ test('edit imported Bedrock and negative Y Java cells, enforce protection and kn
     await page.getByLabel('切换视角').selectOption('perspective');
     await page.screenshot({ path: info.outputPath('glass.png') });
     const closing = page.waitForEvent('dialog');
-    execFileSync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).CloseMainWindow()`],
-      { windowsHide: true },
-    );
+    requestClose();
     const prompt = await closing;
     expect(prompt.message()).toContain('放弃修改并关闭');
     await prompt.dismiss();
@@ -1354,6 +1365,8 @@ test.describe('P1-16 terrain acceptance', () => {
       await openTerrain(page);
       await drag(page);
       await page.keyboard.press('Escape');
+      // The revision stays r0 during a preview. Wait for its actual cancellation.
+      await expect(panel(page).getByRole('region', { name: '地形候选预览' })).toHaveCount(0);
       await expect(panel(page)).toContainText('r0');
       await drag(page);
       await op(page, '应用').click();
@@ -1815,5 +1828,182 @@ test('P1-21 stone gate additive selection, subtraction, drag cancel and sparse h
     await b('返回小屋').click();
     await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
     expect(errors).toEqual([]);
+  });
+});
+
+test('P1-22 offline catalog and typed slots survive project reload and resampling', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('catalog'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const search = f('搜索方块（中英文或 ID）');
+    const cards = page.locator('.bc-card');
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await b('场景').click();
+    await page.getByRole('menuitem', { name: '体素示例 · 石门遗址' }).click();
+    await expect(b('方块库')).toBeEnabled();
+    await b('方块库').click();
+    await expect(page.getByText('目录 1003 ID', { exact: true })).toBeVisible();
+    for (const query of [
+      '云杉木板',
+      'spruce planks',
+      'minecraft:spruce_planks',
+      '深板岩砖',
+      '蓝色羊毛',
+    ]) {
+      await search.fill(query);
+      await expect(cards.first()).toBeVisible();
+    }
+    await search.fill('minecraft:oak_stairs');
+    await expect(cards).toHaveCount(1);
+    await cards.click();
+    await f('facing').selectOption('east');
+    await b('收藏此方块').click();
+    await f('目标快捷槽').selectOption('8');
+    await b('放入槽 9').click();
+    await expect(page.getByRole('button', { name: /调用槽 9 .*橡木楼梯/ })).toBeVisible();
+    await page.screenshot({ path: info.outputPath('catalog.png') });
+    await b('使用此方块').click();
+    await b('另存工程').click();
+    const path = await page.locator('.saved-path').innerText();
+    const bytes = await readFile(path);
+    await b('关闭').click();
+    await b('返回小屋').click();
+    await f('选择世界文件').setInputFiles(path);
+    await expect(page.getByText('工作副本 · r1')).toBeVisible();
+    await b('方块库').click();
+    await page.getByRole('button', { name: /调用槽 9 .*橡木楼梯/ }).click();
+    await expect(f('facing')).toHaveValue('east');
+    await expect(b('取消收藏')).toBeVisible();
+    await b('使用此方块').click();
+    await f('切换视角').selectOption('top');
+    await page.locator('canvas').click();
+    await b('预览').click();
+    await b('应用修改').click();
+    await expect(page.getByText('未保存 · r2')).toBeVisible();
+    await page.locator('canvas').click();
+    await expect(page.locator('.state-title')).toContainText('oak_stairs');
+    await b('吸取方块').click();
+    await expect(page.getByText(/已吸取 minecraft:oak_stairs/)).toBeVisible();
+    await b('方块库').click();
+    await expect(f('facing')).toHaveValue('east');
+    await search.fill('minecraft:chest');
+    await f('显示全部').check();
+    await cards.filter({ hasText: '箱' }).first().click();
+    await expect(b('使用此方块')).toBeDisabled();
+    await expect(page.locator('.bc-verdict')).toContainText('仅可查看');
+    await b('关闭').click();
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await b('返回小屋').click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    if ((await readFile(path)).equals(bytes)) await unlink(path);
+    expect(errors).toEqual([]);
+  });
+});
+
+test('P1-22 Bedrock material writes its native palette row and reads it back', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('native-catalog'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const search = f('搜索方块（中英文或 ID）');
+    const input = f('选择世界文件');
+    await input.setInputFiles({
+      name: 'native.mcstructure',
+      mimeType: 'application/octet-stream',
+      buffer: structureFixture(18087969, 'glass'),
+    });
+    await expect(b('方块库')).toBeEnabled();
+    await b('方块库').click();
+    await expect(page.getByText('目录 696 ID', { exact: true })).toBeVisible();
+    await search.fill('云杉木板');
+    const row = page.locator('.bc-card').filter({ hasText: '云杉木板' });
+    await row.first().click();
+    await expect(f('wood_type')).toHaveValue('spruce');
+    await expect(page.locator('.bc-verdict')).toContainText('可导出');
+    await b('使用此方块').click();
+    await f('切换视角').selectOption('top');
+    await page.locator('canvas').click();
+    await b('预览').click();
+    await b('应用修改').click();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    await b('导出结构').click();
+    await expect(page.getByText(/已回读验证 · 1 格净修改/)).toBeVisible();
+    const file = await page.locator('.saved-path').innerText(),
+      output = await readFile(file);
+    expect(output.includes(Buffer.from('minecraft:planks'))).toBe(true);
+    expect(output.includes(Buffer.from('spruce'))).toBe(true);
+    await b('关闭').click();
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await b('返回小屋').click();
+    await input.setInputFiles(file);
+    await expect(page.getByText('工作副本 · r0')).toBeVisible();
+    await f('切换视角').selectOption('top');
+    await page.locator('canvas').click();
+    await expect(page.locator('.state-title')).toContainText('minecraft:planks');
+    await b('吸取方块').click();
+    await expect(page.getByText(/已吸取 minecraft:planks/)).toBeVisible();
+    await b('方块库').click();
+    await expect(f('wood_type')).toHaveValue('spruce');
+    await b('关闭').click();
+    await b('返回小屋').click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    if ((await readFile(file)).equals(output)) await unlink(file);
+  });
+});
+
+test('P1-22 pack changes refresh thumbnails without changing the active material', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('catalog-packs'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await b('场景').click();
+    await page.getByRole('menuitem', { name: '体素示例 · 石门遗址' }).click();
+    await expect(b('方块库')).toBeEnabled();
+    await b('资源包').click();
+    await expect(b('导入资源包')).toBeEnabled();
+    const enabled = page.locator('.pack-check[aria-pressed=true]');
+    while (await enabled.count()) await enabled.first().click();
+    await b('完成').click();
+    await b('方块库').click();
+    const search = f('搜索方块（中英文或 ID）');
+    await search.fill('蓝色羊毛');
+    const card = page.locator('.bc-card').filter({ hasText: 'blue_wool' }).first();
+    await expect(card.locator('svg title').first()).toContainText('缺少贴图');
+    await card.click();
+    await b('使用此方块').click();
+    await b('资源包').click();
+    await f('选择资源包文件').setInputFiles({
+      name: 'blue-test.zip',
+      mimeType: 'application/zip',
+      buffer: textureArchive('assets/minecraft/textures/block/blue_wool.png', 2),
+    });
+    await expect(b('停用 blue-test.zip')).toBeVisible();
+    await b('完成').click();
+    await page.setViewportSize({ width: 780, height: 520 });
+    await b('方块库').click();
+    await expect(page.locator('.bc-inspector svg title').first()).toContainText('blue-test.zip/');
+    await expect(page.locator('.bc-inspector')).toContainText('minecraft:blue_wool');
+    await expect(b('使用此方块')).toBeInViewport();
+    await page.screenshot({ path: info.outputPath('small-pack.png') });
+    await b('关闭').click();
+    await b('资源包').click();
+    await b('停用 blue-test.zip').click();
+    await b('完成').click();
+    await b('方块库').click();
+    await expect(page.locator('.bc-inspector svg title').first()).toContainText('缺少贴图');
+    await expect(page.locator('.bc-inspector')).toContainText('minecraft:blue_wool');
+    await expect(b('使用此方块')).toBeEnabled();
+    await b('关闭').click();
+    await expect(b('撤销')).toBeDisabled();
   });
 });

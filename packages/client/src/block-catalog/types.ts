@@ -23,8 +23,8 @@ export type PropertyValueType = 'string' | 'number' | 'boolean';
 
 export interface BlockPropertyDef {
   readonly name: string;
-  readonly defaultValue: string;
-  readonly allowedValues: readonly string[];
+  readonly defaultValue: PropertyValue;
+  readonly allowedValues: readonly PropertyValue[];
   readonly valueTypes?: readonly PropertyValueType[];
 }
 
@@ -32,11 +32,20 @@ export interface CatalogBlockEntry {
   readonly platform: Platform;
   readonly id: string; // e.g., "minecraft:oak_stairs"
   readonly bareId: string; // e.g., "oak_stairs"
+  readonly keywords?: readonly string[];
   readonly zhName: string;
   readonly enName: string;
   readonly category: 'building' | 'wood' | 'stone' | 'decor' | 'wool' | 'nature' | 'redstone';
   readonly stateCount: number;
   readonly properties: readonly BlockPropertyDef[];
+  /** Actual palette rows, never the Cartesian product of the Bedrock domains. */
+  readonly nativeRows?: readonly PropertyMap[];
+  readonly variants?: readonly {
+    terms: readonly string[];
+    label: string;
+    row: PropertyMap;
+    key: string;
+  }[];
   readonly writable: boolean;
   readonly hasCrossPlatformMapping?: boolean;
   readonly restrictedReasons: readonly RestrictedReason[];
