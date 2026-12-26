@@ -132,7 +132,8 @@
 
 1. 先复用 [009 的选址](prd/009-world-planning.md)和 [012 的套件](prd/012-building-kits.md)，离线完成地基、入口与屋顶都可检查的坡地小屋。
 2. 用 [011 的高语义 MCP](prd/011-design-assistant.md)重放同一组条件，比较方案、定位问题、返工并撤销。再扩展到三栋聚落和 [013 的水岸基地](prd/013-riverfront.md)。
-3. [旧蓝图转换](prd/001-asset-library.md)、资产提取与 [ForgeDetail 实验](research/FORGEDETAIL.md)可以独立验证。模型质量达标后再接入，保留无模型方案。
+3. [生产工具与程序化分栋](prd/014-building-extraction.md)先从已加载区域完成多点、切割、隔离与导出。整图任务跟随读图能力分平台验证。[旧蓝图转换](prd/001-asset-library.md)可独立验证。
+4. [模型实验](../ml/EXPERIMENTS.md)与生产工具并行。ForgeDetail 先用已有单体和地图窗口做局部恢复、白模精雕，再测空地生成。积累真实纠错和合成归属后才评估 ForgeSegment，保留纯程序路径。
 
 ## 保留的 A01 独立评审样本
 

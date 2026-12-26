@@ -2,7 +2,7 @@
 
 本目录定义 OpenWorldForge 建筑数据的统一格式 **`owf-part-v1`**、清洗分流规则与质量标准。完整采集与授权策略见 **[`../DATA_COLLECTION_POLICY.md`](../DATA_COLLECTION_POLICY.md)**，模型实验边界见 **[`../EXPERIMENTS.md`](../EXPERIMENTS.md)**。
 
-> 收集整栋建筑与完整小型设施，不强制拆件。采集目标见[数据策略](../DATA_COLLECTION_POLICY.md)。
+> 当前流程见 [PRD 014](../../docs/prd/014-building-extraction.md)。先用整栋和已授权地图，不强制拆件或逐栋标注后才能训练。小设施单独统计。
 
 ---
 
@@ -20,6 +20,13 @@
 3. **保留最小元数据**：`style_tags`、`quality_score`（1–5）、`front_axis`、`part_role` / `expert`、`text`（`en_short` / `en_detailed` / `zh`）与 `issues`。
 
 ---
+
+### 地图窗口和分栋旁文件
+
+- **整栋**仍按 v1 与 [Schema](templates/owf-part.schema.json)核验，尺寸、状态、非空气和必填元数据缺失时标记待复核。v1 的 `source_format` 没有地图目录或 `mcworld` 枚举。只在确实产生受支持的中间资产时记录对应格式，并在旁文件保留最初地图来源，不能伪造格式或标签。
+- **地图窗口**走本地派生索引，保存来源组、快照、维度、XYZ 原点、尺寸、已知范围、状态与任务掩码。窗口可用于局部恢复，不能冒充完整建筑，也无须捏造风格、用途或自然语言描述。
+- **实例与纠错**另存[区域、共享关系、操作和确认记录](../SEGMENTATION.md)，按稳定样本 ID 与版本关联。真实金标、程序银标和合成归属可按确认区域并存。旁文件留在仓库外或本地已忽略的 `ml/data/raw/` 下，输出清单只引用获准版本。本文不增加 v1 字段。
+- **入批检查**先按来源和近重复划分，再生成四视图、变换和窗口。检查未知、显式空气与不覆盖的差别，方向状态与掩码同变换，重复运行不能多计同一件。批次按任务记录排除原因与回读失败数。
 
 ## 二、尺寸和任务分流
 
@@ -42,10 +49,10 @@
 ## 三、清洗与标注标准
 
 1. **输入前先筛子包**：分别选择建筑和完整小设施目录，避免误把纯汽车包、纯树木包、家具包整包扫进来。
-2. **自动清洗**：Tight Crop（剔除四周 `air` / `structure_void`）、过滤 `command_block` / `barrier` / `structure_block`、SHA-256 去重；记录并清理底层纯草皮/泥土底座与孤立 1 格浮空噪点。
-3. **视觉 + 统计双驱动标注**：导出 `stats/<id>.json` 与 `1024×1024` 四视图 `renders/<id>.png`，由 GPT 按 [`templates/annotation.schema.json`](./templates/annotation.schema.json) 输出标注并合并成 `owf-part-v1` / `dataset.jsonl`。
-4. **质量分级**：`4–5` 分用于正式训练与外挂件筛选；`3` 分仅作备选；`< 3` 分移入 `rejected/`。
-5. **授权核对（`trainable=true`）**：进入正式训练或公开分发前，在本地使用 [`templates/manifest.template.csv`](./templates/manifest.template.csv) 核对每条样本的来源与授权状态。
+2. **非破坏性清洗。** 在副本上裁去外围空气并保留覆盖信息。标记特殊方块、底座与孤立格，先看差异再剥离，改动另存掩码。按内容哈希和近重复关系分组。
+3. **视觉与统计。** 完整资产可导出 `stats/<id>.json` 和四视图辅助人工复核，沿用[结构化标注格式](./templates/annotation.schema.json)。训练不依赖外部服务。历史外部标注单独追溯，未确认该用途时不作为训练、评分或筛选信号。
+4. **质量分级。** 完整建造素材 4–5 分优先，3 分备选，更低分隔离。分栋困难样本按边界标注可靠性另评，不能因为建筑破旧就丢弃有价值的纠错。
+5. **用途核对。** 参照[本地台账模板](./templates/manifest.template.csv)和[数据策略](../DATA_COLLECTION_POLICY.md)记录训练范围与公开分发范围。样例行禁止入训。
 
 ---
 
@@ -53,14 +60,14 @@
 
 - 已完成格式校验与视觉标注：**554 条**（`owf-batch-v1-geometry.zip` + `prompt-b-returns.zip` + `renders.zip`，0 漏标、0 语法错误），其中约 **234 栋整栋现代风建筑/高塔** 可用，其余素材按新规则复核分流；
 - **待办**：
-  1. 在正式开训前完成该批次本地来源与 `trainable=true` 授权核对；
+  1. 关联已有授权和来源分组，分别统计可用原件、可用标注与缺失项；
   2. 后续优先补齐现代风以外的整栋建筑风格（**中世纪 / 生存木屋、维多利亚 / 哥特、东亚 / 中式古建**）。
 
 ---
 
 ## 五、模板与手册入口
 
-- 数据准备执行手册与 GPT 提示词：[`prompts/classmate-data-pipeline.md`](./prompts/classmate-data-pipeline.md)
+- 旧批次处理与可选标注参考：[历史手册](./prompts/classmate-data-pipeline.md)
 - 本地版权与来源台账模板：[`templates/manifest.template.csv`](./templates/manifest.template.csv)
 - GPT 视觉标注 JSON Schema：[`templates/annotation.schema.json`](./templates/annotation.schema.json)
 - 统一训练格式 Schema 与示例：[`templates/owf-part.schema.json`](./templates/owf-part.schema.json) / [`templates/owf-part.example.json`](./templates/owf-part.example.json)
