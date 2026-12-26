@@ -1,0 +1,137 @@
+//! Explicit, local-only export of the confirmed branch. Unobserved cells never
+//! appear in the input and a non-member is not automatically a negative label.
+use super::*;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaskTrace {
+    schema: &'static str,
+    revision: u32,
+    candidate_id: String,
+    kind: String,
+    min: [i32; 3],
+    size: [i32; 3],
+    indexing: &'static str,
+    palette: Vec<String>,
+    cells: Vec<(usize, usize)>,
+    steps: Vec<Interaction>,
+    confirmed_slots: Vec<usize>,
+    unlabelled: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Interaction {
+    step: usize,
+    action: String,
+    source: &'static str,
+    positive: Vec<[i32; 3]>,
+    negative: Vec<[i32; 3]>,
+    shared: Vec<[i32; 3]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    edited_points: Vec<[i32; 3]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    other_owners: Vec<String>,
+    added: Vec<usize>,
+    removed: Vec<usize>,
+}
+
+impl Review {
+    pub fn mask_trace(
+        &self,
+        id: &str,
+        revision: u32,
+        mut cancel: impl FnMut() -> bool,
+    ) -> Result<MaskTrace> {
+        if self.view.revision != revision {
+            return Err("标注已更新，请重新选择".into());
+        }
+        let current = self
+            .view
+            .candidates
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or("未找到该蒙版")?;
+        if current.guidance.is_none()
+            || !current.manual
+            || current.incomplete
+            || !current.reasons.is_empty()
+        {
+            return Err("仅可导出已人工确认且范围完整的三维蒙版".into());
+        }
+        let [width, _, depth] = self.scene.size.map(|v| v as usize);
+        let at = |i: &usize| {
+            let offset = [*i % width, *i / width / depth, *i / width % depth];
+            std::array::from_fn(|k| self.scene.min[k] + offset[k] as i32)
+        };
+        let mut items = Vec::new();
+        let mut steps = Vec::new();
+        let mut previous = BTreeSet::new();
+        let mut changes = 0;
+        for (step, a) in self.view.history.iter().enumerate() {
+            if cancel() {
+                return Err("已取消导出".into());
+            }
+            self.reduce(&mut items, a, step, &mut cancel)?;
+            let Some(candidate) = items.iter().find(|c| c.id == id) else {
+                continue;
+            };
+            let Some(g) = &candidate.guidance else {
+                return Err("指导来源已改变，请新建蒙版".into());
+            };
+            if !(a.ids.iter().any(|i| i == id) || steps.is_empty() && a.op == "guide") {
+                continue;
+            }
+            let cells = candidate.cells.iter().copied().collect::<BTreeSet<_>>();
+            let added: Vec<_> = cells.difference(&previous).copied().collect();
+            let removed: Vec<_> = previous.difference(&cells).copied().collect();
+            changes += added.len() + removed.len();
+            if changes > 1_048_576 {
+                return Err("本次蒙版变化记录过长，请分批导出".into());
+            }
+            steps.push(Interaction {
+                step,
+                action: a.op.clone(),
+                source: if a.automatic { "automatic" } else { "human" },
+                positive: g.positive.iter().map(at).collect(),
+                negative: g.negative.iter().map(at).collect(),
+                shared: g.shared.iter().map(at).collect(),
+                edited_points: if matches!(a.op.as_str(), "add" | "subtract" | "share") {
+                    a.slots.iter().map(at).collect()
+                } else {
+                    vec![]
+                },
+                other_owners: if a.op == "share" {
+                    a.ids.iter().filter(|s| s.as_str() != id).cloned().collect()
+                } else {
+                    vec![]
+                },
+                added,
+                removed,
+            });
+            previous = cells;
+        }
+        if steps
+            .last()
+            .is_none_or(|s| s.action != "confirm" || s.source != "human")
+            || previous.into_iter().ne(current.cells.iter().copied())
+            || cancel()
+        {
+            return Err("标注回放与当前确认结果不一致".into());
+        }
+        Ok(MaskTrace {
+            schema: "owf-guided-mask-v1",
+            revision,
+            candidate_id: id.into(),
+            kind: current.kind.clone(),
+            min: self.scene.min,
+            size: self.scene.size,
+            indexing: "x + sizeX * (z + sizeZ * y)",
+            palette: self.scene.palette.clone(),
+            cells: self.scene.cells.clone(),
+            steps,
+            confirmed_slots: current.cells.clone(),
+            unlabelled: "unobserved-or-unreviewed",
+        })
+    }
+}

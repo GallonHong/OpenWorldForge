@@ -102,7 +102,8 @@ test('classic tool calls and guided dispatch use identical bounded extraction ar
     };
     await withMcp34(port, secret, async (c) => {
       const names = await c.list();
-      assert.equal(names.length, 15);
+      assert.equal(names.length, 16);
+      assert.ok(names.includes('guide_mask'));
       assert.ok(names.includes('owf_help') && names.includes('store_candidates'));
       assert.deepEqual(await c.call('list_candidates'), snapshot);
       for (const invalid of [
@@ -149,7 +150,7 @@ test('protocol versions, bounded frames, closed tool list and image results', as
         const discovery = await rpc('server/discover', { _meta });
         assert.deepEqual(discovery.result.supportedVersions, ['2026-07-28']);
         assert.equal(discovery.result.resultType, 'complete');
-        assert.equal((await rpc('tools/list', { _meta })).result.tools.length, 15);
+        assert.equal((await rpc('tools/list', { _meta })).result.tools.length, 16);
         assert.equal((await rpc('tools/list')).error.code, -32002);
         assert.equal((await rpc('initialize', init)).result.protocolVersion, init.protocolVersion);
         send({ method: 'notifications/initialized' });
@@ -235,6 +236,52 @@ test('unset mode exposes guided tools only and a write must reference its batch'
         );
       },
       null,
+    );
+  });
+});
+
+test('guided mask validation checks signed XYZ pins across roles before dispatch', async () => {
+  await fixture(async (port, received) => {
+    await withMcp34(
+      port,
+      secret,
+      async (client) => {
+        const input = {
+          opId: 'mask',
+          batchId: 'test-batch',
+          revision: 7,
+          positive: [
+            [-1, 0, 5],
+            [-1, 7, 5],
+          ],
+          negative: [[1, 0, -5]],
+          shared: [],
+        };
+        for (const extra of [
+          { positive: [] },
+          { shared: [[-1, 0, 5]] },
+          {
+            negative: [
+              [1, 0, -5],
+              [1, 0, -5],
+            ],
+          },
+          { shared: [[0.5, 1, 2]] },
+          { shared: Array.from({ length: 62 }, (_, i) => [i, 1, 3]) },
+          { automatic: false },
+          { positive: [[1, 2]] },
+        ]) {
+          const answer = await client.call('owf_run', {
+            action: 'guide_mask',
+            input: { ...input, ...extra },
+          });
+          assert.ok(answer.error);
+        }
+        assert.deepEqual(received, []);
+        await client.call('owf_run', { action: 'guide_mask', input });
+        assert.deepEqual(received, [{ name: 'guide_mask', args: input }]);
+      },
+      'guided',
     );
   });
 });

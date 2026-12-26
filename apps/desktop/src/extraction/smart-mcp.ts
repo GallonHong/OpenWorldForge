@@ -11,7 +11,7 @@ import {
   type CaptureView,
   type CaptureFrame,
 } from '@owf/viewport';
-import { bounds, slot } from '../../../../packages/client/src/extraction';
+import { bounds, pos, slot } from '../../../../packages/client/src/extraction';
 import type { SmartAction, SmartCandidate, SmartJob } from './SmartJob';
 
 // Only the local desktop owns the snapshot, user grant and IndexedDB connection.
@@ -23,6 +23,9 @@ type Args = {
   candidateId?: string;
   candidateIds?: string[];
   seeds?: XYZ[];
+  positive?: XYZ[];
+  negative?: XYZ[];
+  shared?: XYZ[];
   points?: XYZ[];
   view?: CaptureView;
   axis?: 'X' | 'Y' | 'Z';
@@ -63,6 +66,16 @@ function catalogue(items: SmartCandidate[], stored: string[]) {
     count: item.cells.length,
     leaf: !parents.has(item.id),
     ready: !item.incomplete && !item.reasons.length,
+    ...(item.guidance
+      ? {
+          mask: {
+            positive: item.guidance.positive.length,
+            negative: item.guidance.negative.length,
+            shared: item.guidance.shared.length,
+            editable: !item.manual && !item.guidance.edited && item.reasons.length > 0,
+          },
+        }
+      : {}),
     reasons: item.reasons,
     manual: item.manual,
     saved: saved.has(item.id),
@@ -136,6 +149,7 @@ export function dispatcher(job: SmartJob) {
       };
     if (name === 'inspect_candidate') {
       const c = job.candidate(args.candidateId!);
+      const coords = (i: number) => pos(i, job.src.size, job.src.min);
       return {
         revision,
         batchId,
@@ -143,6 +157,15 @@ export function dispatcher(job: SmartJob) {
         ...intersections(c, v.candidates),
         bounds: bounds(job.group(c)),
         evidence: c.evidence,
+        ...(c.guidance
+          ? {
+              guidance: {
+                positive: c.guidance.positive.map(coords),
+                negative: c.guidance.negative.map(coords),
+                shared: c.guidance.shared.map(coords),
+              },
+            }
+          : {}),
       };
     }
     if (name === 'capture_slice') {
@@ -199,6 +222,15 @@ export function dispatcher(job: SmartJob) {
       }
       let action: SmartAction;
       switch (name) {
+        case 'guide_mask':
+          action = {
+            op: 'guide',
+            ids: args.candidateId ? [args.candidateId] : [],
+            slots: slots(args.positive!),
+            negative: slots(args.negative ?? []),
+            shared: slots(args.shared ?? []),
+          };
+          break;
         case 'scan_region':
           action = { op: 'scan' };
           break;
@@ -226,7 +258,23 @@ export function dispatcher(job: SmartJob) {
       const next = await job.edit({ ...action, automatic: true }, signal);
       last = undefined;
       const changed = catalogue(next.candidates, job.getSnapshot().saved);
+      const mask =
+        name === 'guide_mask'
+          ? next.candidates.find(
+              (c) =>
+                c.guidance &&
+                (args.candidateId
+                  ? c.id === args.candidateId
+                  : !v.candidates.some((old) => old.id === c.id)),
+            )
+          : undefined;
       return {
+        ...(mask
+          ? {
+              mask: changed.summary(mask),
+              next: '使用 inspect_candidate 复核三维点与边界。仅用户可确认和导出标注。',
+            }
+          : {}),
         batchId,
         revision: next.revision,
         total: next.candidates.length,

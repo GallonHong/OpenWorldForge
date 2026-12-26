@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 export { Channel } from '@tauri-apps/api/core';
 type Command =
   | 'start_recognition'
+  | 'save_mask_trace'
   | 'review_candidates'
   | 'end_recognition'
   | 'extraction_mcp_open'

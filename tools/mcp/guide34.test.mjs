@@ -120,3 +120,39 @@ test('P0 does not include shared spaces or intermediate partitions in shop batch
     assert.ok((await help(q)).actions[0].needs.some((n) => n.field === 'candidateIds'));
   }
 });
+
+test('mask help keeps review read-only and only targets editable, explicit IDs', async () => {
+  const rows = [
+    ...candidates,
+    { id: 'p1_0', kind: 'unit', ready: false, mask: { editable: true } },
+    { id: 'p2_0', kind: 'unit', ready: true, mask: { editable: false } },
+  ];
+  const query = async (query) =>
+    (
+      await guidedCall('owf_help', { query }, tools, async (name) => {
+        assert.equal(name, 'list_candidates');
+        return { batchId: 'demo', revision: 3, candidates: rows };
+      })
+    ).actions;
+  const create = (await query('新建三维蒙版，正负点和共享点'))[0];
+  assert.equal(create.arguments.action, 'guide_mask');
+  assert.deepEqual(
+    create.needs.map((n) => n.field),
+    ['positive'],
+  );
+  assert.equal(create.arguments.input.candidateId, undefined);
+  assert.equal((await query('细化蒙版 p1_0'))[0].arguments.input.candidateId, 'p1_0');
+  for (const q of ['细化蒙版', '细化蒙版 p2_0', '细化蒙版 p0_1']) {
+    assert.ok((await query(q))[0].needs.some((n) => n.field === 'candidateId'));
+  }
+  const inspect = await query('查看蒙版 p1_0 的共享点');
+  assert.deepEqual(inspect[0].arguments, {
+    action: 'inspect_candidate',
+    input: { candidateId: 'p1_0' },
+  });
+  assert.ok(
+    inspect.every((s) => ['inspect_candidate', 'list_candidates'].includes(s.arguments.action)),
+  );
+  assert.deepEqual((await query('商铺入库'))[0].arguments.input.candidateIds, ['p0_1', 'p0_10']);
+  assert.deepEqual((await query('保存 p2_0'))[0].arguments.input.candidateIds, ['p2_0']);
+});

@@ -71,9 +71,14 @@ fn valid_arg(kind: &str, v: &Value) -> bool {
                     .len()
                     == a.len()
         }),
-        "seeds" | "points" => v.as_array().is_some_and(|a| {
-            let high = if kind == "seeds" { 32 } else { 4096 };
-            (1..=high).contains(&a.len())
+        "seeds" | "points" | "anchors" | "extraAnchors" => v.as_array().is_some_and(|a| {
+            let (low, high) = match kind {
+                "seeds" => (1, 32),
+                "anchors" => (1, 64),
+                "extraAnchors" => (0, 63),
+                _ => (1, 4096),
+            };
+            (low..=high).contains(&a.len())
                 && a.iter().all(|p| {
                     p.as_array()
                         .is_some_and(|point| point.len() == 3 && point.iter().all(coordinate))
@@ -100,6 +105,16 @@ fn allowed(name: &str, args: &Value) -> bool {
             }
         })
         && (input.contains_key("level") == input.contains_key("axis"))
+        && (name != "guide_mask" || {
+            let mut seen = std::collections::BTreeSet::new();
+            ["positive", "negative", "shared"]
+                .into_iter()
+                .filter_map(|k| args[k].as_array())
+                .flatten()
+                .all(|p| {
+                    seen.insert([p[0].as_i64(), p[1].as_i64(), p[2].as_i64()]) && seen.len() <= 64
+                })
+        })
         && (name != "select_by_seeds"
             || args["seeds"].as_array().is_some_and(|a| a.len() == 1)
             || input.contains_key("candidateId"))
@@ -422,12 +437,31 @@ mod tests {
         ));
     }
     #[test]
+    fn mask_coordinates_are_signed_unique_and_bounded_across_roles() {
+        let mut args = json!({"batchId":"trial","revision":2,"opId":"try","positive":[[-1,10,0],[-1,14,0]],"negative":[[-2,9,0]],"shared":[]});
+        assert!(allowed("guide_mask", &args));
+        for invalid in [
+            json!([[-1, 14, 0]]),
+            json!([[0, 1, 2], [0, 1, 2]]),
+            json!([[-2, 9, 0]]),
+            json!([[0, 0.5, 0]]),
+            json!((0..62).map(|x| [x, 0, 1]).collect::<Vec<_>>()),
+        ] {
+            args["shared"] = invalid;
+            assert!(!allowed("guide_mask", &args));
+        }
+    }
+    #[test]
     fn every_mutation_requires_the_exact_granted_batch() {
         let bridge = Bridge::default();
         let (port, rx) = start(&bridge, SCOPE);
         for (name, extra) in [
             ("scan_region", json!({})),
             ("select_by_seeds", json!({"seeds":[[1,2,3]]})),
+            (
+                "guide_mask",
+                json!({"positive":[[1,2,3]],"negative":[[1,9,3]]}),
+            ),
             ("merge_selection", json!({"candidateIds":["a","b"]})),
             (
                 "mark_shared",

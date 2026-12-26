@@ -43,6 +43,8 @@ export type TerrainStrokeEvent = {
 };
 
 type Options = BuildEvents & {
+  /** Annotating a detached structure also needs access to the underside. */
+  freeOrbit?: boolean;
   onLodChange?: (stats: LodStats) => void;
   onSelection: (selection: Selection | null, gesture?: SelectionGesture, hit?: BlockHit) => void;
   onSelectionDrag?: (selection: Selection | null, gesture?: SelectionGesture) => void;
@@ -562,7 +564,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     currentView = view;
     camera = view === 'perspective' ? perspective : ortho;
     controls.object = camera;
-    controls.maxPolarAngle = camera === perspective ? Math.PI : Math.PI / 2;
+    controls.maxPolarAngle = camera === perspective || options.freeOrbit ? Math.PI : Math.PI / 2;
     syncMiddleButton();
   }
   function setView(view: View) {
@@ -616,6 +618,16 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
     lodStats: (): LodStats => ({ ...lodStats }),
+    projectPoint(at: XYZ) {
+      if (!voxels) return;
+      const p = new T.Vector3(...at).sub(voxels.anchor).project(camera);
+      if (Math.abs(p.z) > 1 || Math.abs(p.x) > 1 || Math.abs(p.y) > 1) return;
+      return [(p.x + 1) / 2, (1 - p.y) / 2] as const;
+    },
+    tintUnitFaces(colorAt: (x: number, y: number, z: number) => number | undefined) {
+      voxels?.tintUnitFaces(colorAt);
+      render();
+    },
     pickBlockAt(clientX: number, clientY: number) {
       if (!voxels || previewing) return null;
       if (!cast({ clientX, clientY })) return null;

@@ -15,6 +15,7 @@ import {
 import { openGuide, type Connection } from './smart-mcp';
 
 export type SmartCandidate = {
+  guidance?: { positive: number[]; negative: number[]; shared: number[]; edited?: boolean };
   id: string;
   name: string;
   kind: 'building' | 'unit' | 'space' | 'object' | 'set';
@@ -28,6 +29,7 @@ export type SmartCandidate = {
 export type SmartAction = {
   op:
     | 'focus'
+    | 'guide'
     | 'split'
     | 'merge'
     | 'add'
@@ -39,6 +41,8 @@ export type SmartAction = {
     | 'scan';
   ids?: string[];
   slots?: number[];
+  negative?: number[];
+  shared?: number[];
   automatic?: boolean;
 };
 type ReviewView = {
@@ -46,6 +50,7 @@ type ReviewView = {
   candidates: SmartCandidate[];
   history: SmartAction[];
   canRedo: boolean;
+  redoHistory: SmartAction[];
 };
 export type SmartState = ReviewView & {
   batchId: string;
@@ -60,6 +65,7 @@ export type SmartState = ReviewView & {
 type Checkpoint = {
   version: 1;
   history: SmartAction[];
+  redoHistory?: SmartAction[];
   batchId: string;
   logs: string[];
   stopped: boolean;
@@ -81,6 +87,7 @@ const empty: SmartState = {
   candidates: [],
   history: [],
   canRedo: false,
+  redoHistory: [],
   batchId: '',
   busy: false,
   notice: '',
@@ -138,6 +145,7 @@ export class SmartJob {
       revision: this.state.revision,
       batchId,
       history,
+      redoHistory: this.state.redoHistory,
       logs,
       stopped,
       initial: this.initial,
@@ -172,16 +180,19 @@ export class SmartJob {
     return receipts.size
       ? (
           await Promise.all(
-            view.candidates.map(async (c) => (receipts.has(await this.opKey(c)) ? c.id : '')),
+            view.candidates
+              .filter((c) => !c.incomplete && !c.reasons.length)
+              .map(async (c) => (receipts.has(await this.opKey(c)) ? c.id : '')),
           )
         ).filter(Boolean)
       : [];
   }
-  private begin(history: SmartAction[], restoreRevision?: number) {
+  private begin(history: SmartAction[], restoreRevision?: number, redoHistory: SmartAction[] = []) {
     const { min, size, cells } = this.src;
     return invoke<ReviewView>('start_recognition', {
       scope: this.scope,
       restoreRevision,
+      redoHistory,
       input: { min, size, cells, palette: this.palette, history },
     });
   }
@@ -218,7 +229,11 @@ export class SmartJob {
         logs: last?.logs ?? [],
         stopped: last?.stopped ?? false,
       });
-      const view = await this.begin(last?.history ?? this.initial, last?.revision);
+      const view = await this.begin(
+        last?.history ?? this.initial,
+        last?.revision,
+        last?.redoHistory,
+      );
       if (scope !== this.scope) return;
       if (!this.initial.length) this.initial = view.history.slice(0, 1);
       const saved = await this.savedIds(view);
@@ -289,7 +304,7 @@ export class SmartJob {
       });
       const saved = await this.savedIds(view).catch(() => [] as string[]);
       if (cancel.aborted && this.scope === scope) {
-        const restored = await this.begin(old.history, old.revision);
+        const restored = await this.begin(old.history, old.revision, old.redoHistory);
         if (this.scope === scope) this.patch(restored);
       }
       cancel.throwIfAborted();
@@ -301,6 +316,7 @@ export class SmartJob {
             scan: '重新识别',
             confirm: '确认复核',
             focus: '识别内饰',
+            guide: '三维蒙版',
             split: '拆分',
             merge: '合并',
             share: '共享',
@@ -323,6 +339,40 @@ export class SmartJob {
     if (part.cells.length > 65536 || part.holes.length + part.cells.length > 1_000_000)
       throw Error('对象超出单件预算');
     return encodePart(this.src, part);
+  }
+  async exportGuidance(id: string) {
+    return this.scoped(async (cancel) => {
+      const item = this.candidate(id);
+      if (
+        this.state.stopped ||
+        !item.guidance ||
+        !item.manual ||
+        item.reasons.length ||
+        item.incomplete
+      )
+        throw Error('请先人工确认完整的三维蒙版');
+      const sourceGroup = await snapshotHash([
+        this.src.source.platform,
+        this.src.source.dimension,
+        this.src.source.sourceId,
+      ]);
+      cancel.throwIfAborted();
+      const path = await invoke<string>('save_mask_trace', {
+        scope: this.scope,
+        revision: this.state.revision,
+        candidateId: id,
+        source: {
+          sourceGroup,
+          platform: this.src.source.platform,
+          dimension: this.src.source.dimension,
+        },
+      });
+      if (!cancel.aborted) {
+        this.note('标注记录已导出');
+        this.patch({ notice: '标注记录已导出 · ' + path });
+      }
+      return path;
+    });
   }
   async saveCopy(id: string) {
     return this.scoped(async (cancel) => {
@@ -385,6 +435,12 @@ export class SmartJob {
       }
       cancel.throwIfAborted();
       this.pending = skipped.map((s) => s.id);
+      // Keep the same geometry deduplication on initial store, edit and restart.
+      if (stored.length) {
+        const saved = await this.savedIds(this.state).catch(() => this.state.saved);
+        if (scope !== this.scope) throw Error('批次已切换');
+        this.patch({ saved });
+      }
       this.note(
         '已入库 ' +
           stored.length +

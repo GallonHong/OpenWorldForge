@@ -2741,6 +2741,31 @@ test('P1-33A/G four region files to detached warehouse and source revalidation',
 });
 
 import { verifyDeepseek34, withMcp34 } from './mcp34-driver';
+async function grantTestMcp(page: Page) {
+  const studio = page.locator('.smart-studio');
+  const btn = (name: string) => studio.getByRole('button', { name, exact: true });
+  // Capture our own test grant in this isolated WebView, never touch the OS clipboard.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async (s: string) => {
+          (window as Window & { testGrant?: string }).testGrant = s;
+        },
+      },
+    });
+  });
+  await btn('启用 MCP').click();
+  const port = Number(await studio.locator('.smart-port').getAttribute('data-port'));
+  await btn('复制临时密钥').click();
+  const secret = await page.evaluate(() => {
+    const w = window as Window & { testGrant?: string };
+    const key = w.testGrant;
+    delete w.testGrant;
+    return key;
+  });
+  if (!secret) throw Error('Missing isolated MCP test grant');
+  return { port, secret };
+}
 
 test('P1-34 six-shop desktop MCP discovery, execution, replay, restart and batch undo', async ({}, info) => {
   test.skip(process.platform !== 'win32', 'Windows desktop only');
@@ -2760,26 +2785,7 @@ test('P1-34 six-shop desktop MCP discovery, execution, replay, restart and batch
     const studio = await open(page);
     const btn = (name: string) => studio.getByRole('button', { name, exact: true });
     await page.screenshot({ path: info.outputPath('shops.png') });
-    // Capture our own test grant in this isolated WebView, never touch the OS clipboard.
-    await page.evaluate(() => {
-      Object.defineProperty(navigator, 'clipboard', {
-        value: {
-          writeText: async (s: string) => {
-            (window as Window & { testGrant?: string }).testGrant = s;
-          },
-        },
-      });
-    });
-    await btn('启用 MCP').click();
-    const port = Number(await studio.locator('.smart-port').getAttribute('data-port'));
-    await btn('复制临时密钥').click();
-    const secret = await page.evaluate(() => {
-      const w = window as Window & { testGrant?: string };
-      const key = w.testGrant;
-      delete w.testGrant;
-      return key;
-    });
-    if (!secret) throw Error('Missing isolated MCP test grant');
+    const { port, secret } = await grantTestMcp(page);
     if (process.env.OWF_TEST_DSH === '1') {
       const result = await verifyDeepseek34(port, secret);
       expect(result.total).toBe(7);
@@ -3125,25 +3131,7 @@ if (process.env.OWF_P0_LOCAL_PART && process.env.OWF_P0_BEDROCK_FILE)
       await button('智能识别').click();
       const studio = page.locator('.smart-studio');
       await expect(studio).toHaveAttribute('data-busy', 'false');
-      await page.evaluate(() => {
-        Object.defineProperty(navigator, 'clipboard', {
-          value: {
-            writeText: async (s: string) => {
-              (window as Window & { testGrant?: string }).testGrant = s;
-            },
-          },
-        });
-      });
-      await button('启用 MCP').click();
-      const port = Number(await studio.locator('.smart-port').getAttribute('data-port'));
-      await button('复制临时密钥').click();
-      const secret = await page.evaluate(() => {
-        const w = window as Window & { testGrant?: string };
-        const key = w.testGrant;
-        delete w.testGrant;
-        return key;
-      });
-      if (!secret) throw Error('Missing isolated MCP test grant');
+      const { port, secret } = await grantTestMcp(page);
       await withMcp34(
         port,
         secret,
@@ -3289,3 +3277,298 @@ if (trialRoofs)
         });
       });
   }
+
+async function openGuidedShops(page: Page) {
+  await page.getByRole('button', { name: '场景', exact: true }).click();
+  await page.getByRole('menuitem', { name: '智能识别 · 连排商街' }).click();
+  const studio = page.locator('.smart-studio');
+  await expect(studio.locator('.smart-item[data-kind=unit][data-guided=false]')).toHaveCount(6);
+  await expect(studio).toHaveAttribute('data-busy', 'false');
+  return studio;
+}
+
+test('P0 three-dimensional picking keeps the same column on different levels', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(90000);
+  await withDesktop(info.outputPath('mask-picking'), async (page) => {
+    const studio = await openGuidedShops(page);
+    const button = (name: string) => studio.getByRole('button', { name, exact: true });
+    await button('三维蒙版').click();
+    const view = studio.getByLabel('三维蒙版视口');
+    await expect(view).toHaveAttribute('data-ready', 'true');
+    await expect(button('负点')).toBeDisabled();
+    const area = (await view.boundingBox())!;
+    const point = async (fraction: number, y: number) => {
+      const position = { x: area.width * fraction, y: area.height * 0.5 };
+      await view.hover({ position });
+      await expect(view).toHaveAttribute('data-hit-at', new RegExp(',' + y + ','));
+      const at = (await view.getAttribute('data-hit-at'))!.split(',').map(Number);
+      await view.click({ position });
+      await expect(studio).toHaveAttribute('data-busy', 'false');
+      return at;
+    };
+    await button('俯视').click();
+    const high = await point(0.35, 70);
+    await expect(view).toHaveAttribute('data-positive', '1');
+    await studio.getByLabel('揭顶高度 Y').press('Home');
+    await expect(view).toHaveAttribute('data-cut-y', '65');
+    const low = await point(0.35, 65);
+    expect(low).toEqual([high[0], 65, high[2]]);
+    await expect(view).toHaveAttribute('data-positive', '2');
+    await button('负点').click();
+    await point(0.72, 65);
+    await expect(view).toHaveAttribute('data-negative', '1');
+    await button('共享点').click();
+    await point(0.5, 65);
+    await expect(view).toHaveAttribute('data-shared', '1');
+    await button('删点').click();
+    await point(0.5, 65);
+    await expect(view).toHaveAttribute('data-shared', '0');
+    await button('撤销').click();
+    await expect(view).toHaveAttribute('data-shared', '1');
+    await button('重做').click();
+    await expect(view).toHaveAttribute('data-shared', '0');
+    await expect(studio.locator('.smart-item[data-guided=true]')).toHaveCount(1);
+    await button('恢复全部高度').click();
+    await button('复位视角').click();
+    await page.mouse.move(area.x + area.width * 0.5, area.y + area.height * 0.5);
+    await expect(view).toHaveAttribute('data-hit-face', /[0-5]/);
+    const face = await view.getAttribute('data-hit-face');
+    await page.mouse.down();
+    await page.mouse.move(
+      area.x + area.width * 0.5 + area.height * 0.49,
+      area.y + area.height * 0.5,
+      { steps: 10 },
+    );
+    await page.mouse.up();
+    await page.mouse.move(area.x + area.width * 0.5, area.y + area.height * 0.5);
+    await expect(view).toHaveAttribute('data-hit-face', /[0-5]/);
+    await expect(view).not.toHaveAttribute('data-hit-face', face!);
+    await expect(view).toHaveAttribute('data-positive', '2');
+    await expect(view).toHaveAttribute('data-negative', '1');
+  });
+});
+
+test('P0 guided MCP to human confirmation and local trace across restart', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(100000);
+  const profile = info.outputPath('mask-bridge');
+  const positive = [
+      [-14, 65, 0],
+      [-15, 70, 2],
+    ],
+    negative = [[-9, 65, 0]],
+    shared = [[-11, 67, 1]];
+  let id = '';
+  await withDesktop(profile, async (page) => {
+    const studio = await openGuidedShops(page);
+    const button = (name: string) => studio.getByRole('button', { name, exact: true });
+    const { port, secret } = await grantTestMcp(page);
+    await withMcp34(
+      port,
+      secret,
+      async (client) => {
+        const help = await client.call('owf_help', { query: '三维蒙版正负点' });
+        const draft = help.actions[0].arguments;
+        expect(draft.action).toBe('guide_mask');
+        const first = { ...draft, input: { ...draft.input, positive: [positive[0]], negative } };
+        const created = await client.call('owf_run', first);
+        expect(created.mask).toMatchObject({
+          ready: false,
+          mask: { positive: 1, negative: 1, shared: 0, editable: true },
+        });
+        id = created.mask.id;
+        expect((await client.call('owf_run', first)).replayed).toBe(true);
+        const refine = (await client.call('owf_help', { query: '细化蒙版 ' + id })).actions[0]
+          .arguments;
+        expect(refine.input.candidateId).toBe(id);
+        const second = await client.call('owf_run', {
+          ...refine,
+          input: { ...refine.input, positive, negative, shared },
+        });
+        expect(second.mask).toMatchObject({
+          id,
+          count: 210,
+          ready: false,
+          mask: { positive: 2, negative: 1, shared: 1 },
+        });
+        const check = await client.call('owf_run', {
+          action: 'inspect_candidate',
+          input: { candidateId: id },
+        });
+        expect(check.guidance).toEqual({ positive, negative, shared });
+        const blocked = await client.call('owf_run', {
+          action: 'store_candidates',
+          input: {
+            opId: 'pending',
+            revision: second.revision,
+            batchId: second.batchId,
+            candidateIds: [id],
+          },
+        });
+        expect(blocked.stored).toEqual([]);
+        await button('三维蒙版').click();
+        const view = studio.getByLabel('三维蒙版视口');
+        await expect(view).toHaveAttribute('data-mask', id);
+        await expect(button('导出标注记录')).toBeDisabled();
+        await button('确认当前').click();
+        await expect(button('正点')).toBeDisabled();
+        await expect(button('导出标注记录')).toBeEnabled();
+        const started = Date.now();
+        await button('导出标注记录').click();
+        const status = studio.locator('.smart-status');
+        await expect(status).toHaveText(/标注记录已导出 · .*mask-\d+\.json/);
+        const file = (await status.innerText()).split(' · ').at(-1)!;
+        expect(basename(dirname(file))).toBe('Annotations');
+        expect(basename(file)).toMatch(/^mask-\d+\.json$/);
+        expect(Number(basename(file).slice(5, -5))).toBeGreaterThanOrEqual(started);
+        const data = await readFile(file);
+        const log = JSON.parse(data.toString());
+        expect(log).toMatchObject({
+          schema: 'owf-guided-mask-v1',
+          candidateId: id,
+          min: [-17, 64, -4],
+          size: [33, 9, 11],
+          source: { platform: 'java', dimension: 'overworld' },
+        });
+        expect(log.source.sourceGroup).toMatch(/^[0-9a-f]{64}$/);
+        expect(log.steps.map((s: { source: string }) => s.source)).toEqual([
+          'automatic',
+          'automatic',
+          'human',
+        ]);
+        expect(log.steps.at(-1)).toMatchObject({ action: 'confirm', positive, negative, shared });
+        expect(log.confirmedSlots).toHaveLength(210);
+        const info = await client.call('owf_run', { action: 'get_batch', input: {} });
+        expect(JSON.stringify(info)).not.toContain('Annotations');
+        if ((await readFile(file)).equals(data)) await unlink(file);
+        const store = await client.call('owf_run', {
+          action: 'store_candidates',
+          input: {
+            opId: 'accepted',
+            revision: info.revision,
+            batchId: info.batchId,
+            candidateIds: [id],
+          },
+        });
+        expect(store.stored).toEqual([id]);
+        const guided = studio.locator('.smart-item[data-guided=true]');
+        await expect(guided).toHaveAttribute('data-saved', 'true');
+        await button('撤销').click();
+        await expect(guided).toHaveAttribute('data-saved', 'false');
+        await expect(button('重做')).toBeEnabled();
+        await expect(button('导出标注记录')).toBeDisabled();
+      },
+      'guided',
+    );
+  });
+  await withDesktop(profile, async (page) => {
+    const studio = await openGuidedShops(page);
+    await studio.getByRole('button', { name: '三维蒙版', exact: true }).click();
+    const view = studio.getByLabel('三维蒙版视口');
+    await expect(view).toHaveAttribute('data-mask', id);
+    await expect(view).toHaveAttribute('data-mask-size', '210');
+    await expect(studio.locator('.smart-item[data-guided=true]')).toHaveAttribute(
+      'data-saved',
+      'false',
+    );
+    await studio.getByRole('button', { name: '重做', exact: true }).click();
+    await expect(studio.locator('.smart-item[data-guided=true]')).toHaveAttribute(
+      'data-saved',
+      'true',
+    );
+    await expect(studio.getByRole('button', { name: '导出标注记录' })).toBeEnabled();
+  });
+});
+
+if (process.env.OWF_P0_LOCAL_GUIDES) {
+  type LocalGuide = {
+    platform: 'Java' | 'Bedrock';
+    bounds: number[][];
+    positive: number[][];
+    negative: number[][];
+    shared: number[][];
+    count: number;
+  };
+  const cases = JSON.parse(process.env.OWF_P0_LOCAL_GUIDES) as LocalGuide[];
+  for (const [i, c] of cases.entries()) {
+    test('P0 local guided ' + c.platform + ' ' + i, async ({}, info) => {
+      test.setTimeout(120000);
+      const path =
+        c.platform === 'Java' ? process.env.OWF_P0_JAVA_ROOT : process.env.OWF_P0_BEDROCK_FILE;
+      if (!path) throw Error('Missing private test snapshot');
+      await withDesktop(info.outputPath('private-guide'), async (page) => {
+        const button = (name: string) => page.getByRole('button', { name, exact: true });
+        const field = (name: string) => page.getByLabel(name, { exact: true });
+        await button('浏览完整世界').click();
+        await page
+          .locator(c.platform === 'Java' ? '[data-world-folder]' : '[data-mcworld]')
+          .setInputFiles(path);
+        await expect(field('主世界地图')).toBeVisible({ timeout: 45000 });
+        await field('世界 X').fill(String(c.positive[0]![0]));
+        await field('世界 Z').fill(String(c.positive[0]![2]));
+        await button('定位').click();
+        await button('提取建筑').click();
+        for (const [corner, label] of ['范围起点', '范围终点'].entries())
+          for (const [axis, key] of ['X', 'Y', 'Z'].entries())
+            await field(label + key).fill(String(c.bounds[corner]![axis]));
+        await button('核对选区').click();
+        await button('送入单栋工作台').click();
+        await button('智能识别').click();
+        const studio = page.locator('.smart-studio');
+        await expect(studio).toHaveAttribute('data-busy', 'false');
+        const { port, secret } = await grantTestMcp(page);
+        await withMcp34(
+          port,
+          secret,
+          async (client) => {
+            const help = await client.call('owf_help', { query: '三维蒙版正负点' });
+            const draft = help.actions[0].arguments;
+            expect(draft.action).toBe('guide_mask');
+            const create = await client.call('owf_run', {
+              ...draft,
+              input: { ...draft.input, positive: [c.positive[1]] },
+            });
+            expect(create.mask).toMatchObject({ ready: false, mask: { positive: 1 } });
+            const id = create.mask.id;
+            const refine = (await client.call('owf_help', { query: '细化蒙版 ' + id })).actions[0]
+              .arguments;
+            const { positive, negative, shared } = c;
+            const final = await client.call('owf_run', {
+              ...refine,
+              input: { ...refine.input, candidateId: id, positive, negative, shared },
+            });
+            expect(final.mask).toMatchObject({
+              id,
+              count: c.count,
+              ready: false,
+              mask: { positive: 2, negative: 1, shared: 1 },
+            });
+            const check = await client.call('owf_run', {
+              action: 'inspect_candidate',
+              input: { candidateId: id },
+            });
+            expect(check.guidance).toMatchObject({
+              positive: expect.arrayContaining(positive),
+              negative,
+              shared,
+            });
+            await button('三维蒙版').click();
+            const view = studio.getByLabel('三维蒙版视口');
+            await expect(view).toHaveAttribute('data-ready', 'true');
+            await expect(view).toHaveAttribute('data-mask-size', String(c.count));
+            await expect(button('导出标注记录')).toBeDisabled();
+            await expect(button('确认当前')).toBeEnabled();
+            await button('撤销').click();
+            await expect(view).toHaveAttribute('data-positive', '1');
+            await expect(view).toHaveAttribute('data-mask-size', String(create.mask.count));
+            await button('重做').click();
+            await expect(view).toHaveAttribute('data-mask-size', String(c.count));
+            console.log('native mask', c.platform, create.mask.count, final.mask.count);
+          },
+          'guided',
+        );
+      });
+    });
+  }
+}

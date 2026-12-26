@@ -3,6 +3,11 @@
 use owf_session::recognition::{Action, Input, Item, Review, View};
 use std::collections::BTreeSet;
 
+#[path = "p134_review/guide.rs"]
+mod guide;
+#[path = "p134_review/redo.rs"]
+mod redo;
+
 const WIDTH: usize = 33;
 const DEPTH: usize = 11;
 const fn slot(x: usize, y: usize, z: usize) -> usize {
@@ -41,6 +46,7 @@ fn edit(op: &str, ids: &[&str], slots: &[usize]) -> Action {
         ids: ids.iter().map(|s| s.to_string()).collect(),
         slots: slots.to_vec(),
         automatic: false,
+        ..Default::default()
     }
 }
 fn automatic(mut a: Action) -> Action {

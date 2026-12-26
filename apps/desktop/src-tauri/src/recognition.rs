@@ -71,6 +71,7 @@ pub async fn start_recognition(
     scope: String,
     input: Input,
     restore_revision: Option<u32>,
+    redo_history: Option<Vec<Action>>,
 ) -> Result<View, String> {
     if scope.is_empty() || scope.len() > 100 {
         return Err("识别会话无效".into());
@@ -81,6 +82,9 @@ pub async fn start_recognition(
         let mut review = Review::open(input, || state.stale(&scope))?;
         if let Some(revision) = restore_revision {
             review.restore_revision(revision)?;
+        }
+        if let Some(redo) = redo_history {
+            review.restore_redo(redo, || state.stale(&scope))?;
         }
         let mut lock = state.session.lock().map_err(|_| "识别服务不可用")?;
         if state.stale(&scope) {
@@ -112,6 +116,58 @@ pub async fn review_candidates(
     .await
     .map_err(|_| "复核任务中断")?
 }
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TraceSource {
+    platform: String,
+    dimension: String,
+    source_group: String,
+}
+
+#[tauri::command]
+pub async fn save_mask_trace(
+    app: tauri::AppHandle,
+    studio: tauri::State<'_, Studio>,
+    scope: String,
+    revision: u32,
+    candidate_id: String,
+    source: TraceSource,
+) -> Result<String, String> {
+    if !matches!(source.platform.as_str(), "java" | "bedrock_dir" | "mcworld")
+        || !matches!(source.dimension.as_str(), "overworld" | "nether" | "end")
+        || source.source_group.len() != 64
+        || !source.source_group.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("无效的标注来源".into());
+    }
+    let dir = super::output_dir(&app, "Annotations")?;
+    let state = studio.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let lock = state.session.lock().map_err(|_| "识别服务不可用")?;
+        let (_, review) = lock
+            .as_ref()
+            .filter(|(key, _)| key == &scope)
+            .ok_or("识别会话已切换")?;
+        let trace = review.mask_trace(&candidate_id, revision, || state.stale(&scope))?;
+        #[derive(serde::Serialize)]
+        struct Export {
+            source: TraceSource,
+            #[serde(flatten)]
+            trace: owf_session::recognition::MaskTrace,
+        }
+        let data = serde_json::to_vec(&Export { source, trace }).map_err(|_| "标注记录无法编码")?;
+        if data.len() > 32 * 1024 * 1024 {
+            return Err("标注记录超过 32 MiB，请缩小选区".into());
+        }
+        if state.stale(&scope) {
+            return Err("会话已切换，取消导出".into());
+        }
+        super::write_new(&dir, "mask", "json", &data)
+    })
+    .await
+    .map_err(|_| "标注写出中断".to_owned())?
+}
+
 #[tauri::command]
 pub fn end_recognition(studio: tauri::State<'_, Studio>, scope: String) {
     if let Ok(mut active) = studio.active.lock()

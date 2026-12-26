@@ -20,6 +20,18 @@
       "revision": "revision"
     }
   },
+  "guide_mask": {
+    "description": "用世界 XYZ 实心格给一个目标创建或细化三维蒙版。positive 为同一目标，negative 排除邻物，shared 保留共墙点。每次提交完整点集，合计最多 64 点。细化须给蒙版 candidateId。结果待人工确认。",
+    "args": {
+      "batchId": "id",
+      "opId": "id",
+      "revision": "revision",
+      "candidateId": "id?",
+      "positive": "anchors",
+      "negative": "extraAnchors?",
+      "shared": "extraAnchors?"
+    }
+  },
   "select_by_seeds": {
     "description": "输入世界格坐标。单点查找家具，多点拆分指定 candidateId。使用当前修订。",
     "args": {

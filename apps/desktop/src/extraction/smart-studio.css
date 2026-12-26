@@ -392,3 +392,130 @@
     flex: none;
   }
 }
+.smart-ortho:not([hidden]) {
+  display: contents;
+}
+.guide-stage {
+  overflow: hidden;
+  background-color: #171e27;
+}
+.guide-stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+.guide-stage canvas:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: -2px;
+}
+.guide-bar {
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--ui-edge);
+}
+.guide-positive {
+  --marker: #51ecaa;
+}
+.guide-negative {
+  --marker: #ff797e;
+}
+.guide-shared {
+  --marker: #ffc454;
+}
+.guide-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius);
+  padding: 0 6px;
+  height: var(--ui-row);
+}
+.guide-tool b {
+  color: var(--marker);
+  font-size: 15px;
+}
+.guide-tool:hover:enabled {
+  background: var(--ui-hover);
+}
+.guide-tool[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--marker) 11%, var(--ui-bar));
+  border-color: var(--marker);
+}
+.guide-tool:disabled {
+  opacity: 0.5;
+}
+.guide-viewbar label {
+  flex: 1;
+  min-width: 114px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  color: var(--ui-muted);
+}
+.guide-viewbar output {
+  color: var(--ui-text);
+  min-width: 3ch;
+}
+.guide-viewbar input {
+  min-width: 40px;
+  flex: 1;
+  width: 48px;
+  accent-color: var(--ui-focus);
+}
+.guide-badge,
+.guide-help,
+.guide-dots {
+  position: absolute;
+  pointer-events: none;
+}
+.guide-badge,
+.guide-help {
+  left: 9px;
+  padding: 4px 7px;
+  border-radius: var(--ui-radius);
+  background: #141b24da;
+  color: #dbe9f5;
+}
+.guide-badge {
+  top: 9px;
+  border-left: 3px solid var(--ui-focus);
+}
+.guide-help {
+  bottom: 9px;
+}
+.guide-dots {
+  inset: 0;
+}
+.guide-dots b:not([hidden]) {
+  position: absolute;
+  display: grid;
+  place-content: center;
+  width: 19px;
+  height: 19px;
+  border: 2px solid #15242d;
+  border-radius: 50%;
+  font: 700 15px/1 var(--ui-mono);
+  background: var(--marker);
+  color: #151c24;
+  box-shadow:
+    0 0 0 1px #fff9,
+    0 2px 4px #0008;
+  transform: translate(-50%, -50%);
+}
+@media (max-width: 950px), (max-height: 600px) {
+  .guide-tool {
+    gap: 3px;
+    padding-inline: 4px;
+  }
+  .smart-head strong {
+    max-width: 100px;
+  }
+  .smart-guide .smart-count {
+    font-size: 11px;
+  }
+}

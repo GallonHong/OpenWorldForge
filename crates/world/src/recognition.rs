@@ -64,7 +64,52 @@ pub fn split_cancellable(
     partition::divide(&grid, members, seeds, &mut budget)
 }
 
+/// One target with hard inclusion, exclusion and explicit shared-membership
+/// constraints. All indices are original X-fast slots; the caller retains the
+/// other owner's reference for each shared slot. No source is modified.
+pub fn guided_cut_cancellable(
+    scene: &Scene,
+    positive: &[usize],
+    negative: &[usize],
+    shared: &[usize],
+    mut cancel: impl FnMut() -> bool,
+) -> Result<Candidate, String> {
+    if positive.is_empty()
+        || positive
+            .len()
+            .saturating_add(negative.len())
+            .saturating_add(shared.len())
+            > 64
+    {
+        return Err("至少指定一个正点，正点、排除点和共享点合计最多 64 个".into());
+    }
+    let mut work = Work::new(&mut cancel)?;
+    let g = Grid::new(scene, &mut work)?;
+    let result = guided::cut(&g, positive, negative, shared, &mut work)?;
+    if cancel() {
+        return Err("已取消识别".into());
+    }
+    Ok(result)
+}
+
+/// Recheck observation after a manual change to a guided mask. This is a
+/// hard completeness check only and never substitutes for ownership review.
+pub fn guided_incomplete_cancellable(
+    scene: &Scene,
+    members: &[usize],
+    mut cancel: impl FnMut() -> bool,
+) -> Result<bool, String> {
+    let mut work = Work::new(&mut cancel)?;
+    let g = Grid::new(scene, &mut work)?;
+    let incomplete = guided::incomplete(&g, members, &mut work)?;
+    if cancel() {
+        return Err("已取消识别".into());
+    }
+    Ok(incomplete)
+}
+
 mod buildings;
+mod guided;
 mod interiors;
 mod partition;
 
@@ -177,6 +222,12 @@ impl<'a> Grid<'a> {
     }
     fn name(&self, i: usize) -> &str {
         self.names[self.slots[i]]
+    }
+    /// A change of material is a weak cue. Vertical movement has an
+    /// additional cost in both corrective partitions and guided distances.
+    fn travel_cost(&self, i: usize, j: usize) -> u32 {
+        10 + u32::from(self.name(i) != self.name(j)) * 2
+            + u32::from(i.abs_diff(j) == self.plane) * 3
     }
     fn neighbors(&self, i: usize, mut visit: impl FnMut(usize)) {
         // Local coordinates are in 0..512, so a +/-1 offset cannot overflow.

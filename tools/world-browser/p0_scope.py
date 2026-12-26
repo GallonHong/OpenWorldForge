@@ -86,7 +86,7 @@ def invoke(exe, opened, view, bounds=(), **options):
         raise RuntimeError("Native QA failed; verify the local inputs and test executable")
     for line in result.stdout.decode("utf8").splitlines():
         kind, _, data = line.partition(" ")
-        if kind in ("columns","index","surface","review","observation","audit","relation"):
+        if kind in ("columns","index","surface","review","observation","audit","relation","guide"):
             yield kind, json.loads(data)
 
 
@@ -334,9 +334,55 @@ def compare(source, exe, local):
         raise ValueError("Missing native review")
 
 
+def guide(source, exe, local):
+    """Exercise signed 3D pins on one strict IPC window, changing only the prompts or scope."""
+    trial = json.loads(local.read_text(encoding="utf-8-sig"))
+    bounds = trial["bounds"]
+    center = trial["center"]
+    lo, hi = bounds
+    if any(abs(p[a] // 16 - c) > 1 for p in bounds for a, c in zip((0, 2), center)):
+        raise ValueError("The box must fit the supplied 3x3 chunk window")
+    pins = {k: trial[k] for k in ("positive", "negative", "shared")}
+    if [len(v) for v in pins.values()] != [2, 1, 1]:
+        raise ValueError("This control needs two positives, one negative and one shared pin")
+    points = pins["positive"] + pins["negative"] + pins["shared"]
+    if any(len(p) != 3 or any(type(x) is not int or not lo[i] <= x <= hi[i]
+                             for i, x in enumerate(p)) for p in points):
+        raise ValueError("All pins must be integer XYZ positions inside the box")
+    a, *rest = points
+    u, v, w = [[p[i] - a[i] for i in range(3)] for p in rest]
+    determinant = sum(u[i] * (v[(i+1) % 3] * w[(i+2) % 3] - v[(i+2) % 3] * w[(i+1) % 3])
+                      for i in range(3))
+    if not determinant:
+        raise ValueError("The four pins must be noncoplanar")
+    if "focus" in trial:
+        pins["focus"] = trial["focus"]
+    top = max(p[1] for p in pins["positive"])
+    if top >= hi[1] or any(p[1] > top for p in points):
+        raise ValueError("Cannot clip at the upper positive pin and retain all four pins")
+    clipped = [lo, [hi[0], top, hi[2]]]
+    opened, view = open_world(source), window(source, center)
+    report = {}
+    for mode, box in (("full", bounds), ("reversed", bounds),
+                      ("clipped", clipped), ("omit_shared", bounds)):
+        request = dict(pins, clipped=mode == "clipped", omit_shared=mode == "omit_shared")
+        if mode == "reversed":
+            request["positive"] = pins["positive"][::-1]
+        responses = dict(invoke(exe, opened, view, [box], guide=json.dumps(request)))
+        if "guide" not in responses:
+            raise RuntimeError(f"No guided result for {mode}; verify strict extraction and build")
+        report[mode] = responses["guide"]
+    print(json.dumps(report))
+    for mode in ("full", "reversed"):
+        if "expected" in trial and report[mode]["members"] != trial["expected"]:
+            raise ValueError("Unexpected member count")
+        if any(report[mode]["diff"][key] for key in ("added", "missing")):
+            raise ValueError("Guided membership differs from the source comparison")
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=["freeze","measure","compare"])
+    parser.add_argument("action",choices=["freeze","measure","compare","guide"])
     parser.add_argument("source",type=Path)
     parser.add_argument("exe",type=Path)
     parser.add_argument("manifest",type=Path)
@@ -349,6 +395,8 @@ def main():
             rows+=list(expand(args.exe,args.source,rows))
         holdout=json.loads(args.holdout.read_text(encoding="utf8")) if args.holdout else []
         freeze(args.source,rows,args.manifest,holdout)
+    elif args.action=="guide":
+        guide(args.source,args.exe,args.manifest)
     elif args.action=="compare":
         compare(args.source,args.exe,args.manifest)
     else:

@@ -47,8 +47,23 @@
 - 跨窗时，`world_window` 在已发布窗口记录后追加 `district` 需要的区块。沿用来源令牌、窗口字节复核和取消代次，Java 本次记录总量最多 16 MiB，基岩读取当前索引。水平各轴最多 128 格，外框体积最多 65,536。未知区不补空气。
 - [识别会话](../crates/session/src/recognition.rs)的 `start_recognition` 输入范围、状态调色板和含空气的已知格，孔洞不进入成员集合。`review_candidates` 绑定 scope、revision 和操作。对象使用独立 id、可选 parent、kind、源格集合、证据和 reasons。父级保留自己的方块，共享通过多个引用表示。incomplete 为真必须扩大范围重新取样。
 - 操作使用原快照索引。只在观察窗口内把世界坐标换为索引。缩放、截面、投影编号和 LOD 不改变真实坐标。手工修正优先，MCP 不能确认待核项。撤销重做、纠错、批量入库和本地文件输出各自保持边界。
-- 批次断点在本机 IndexedDB 记录操作日志、内容标识、待办和成功回执，不保存原世界、原始地图字节或 MCP 密钥。恢复重放当前分支，不恢复重做栈。每个新入库操作的索引、版本、结构字节与回执在同一事务提交。重试沿用原操作号。重新建批具有独立身份。
+- 批次断点在本机 IndexedDB 记录操作日志、内容标识、待办和成功回执，不保存原世界、原始地图字节或 MCP 密钥。还原时先重放当前分支，再逐条校验可选的 `redoHistory`，栈末是下一条重做。旧断点缺省为空。自动编辑不得丢弃未重做的人工操作。每个新入库操作的索引、版本、结构字节与回执在同一事务提交。重试沿用原操作号。重新建批具有独立身份。
 - [MCP 参数目录](../tools/mcp/extraction34-tools.json)由本机桥和 Node 适配器共用。写请求须包括 batchId、revision 和 opId。旧连接和跨批请求拒绝，重复请求不会产生第二份素材。校验使用[引导测试](../tools/mcp/guide34.test.mjs)及[桌面测试](../tests/desktop.spec.ts)，示例输入见[街区与家具](../packages/client/src/extraction/recognition-samples.ts)。
+
+### 三维蒙版与本地纠错记录
+
+- `review_candidates` 新增 `op="guide"`。空 `ids` 创建独立候选，单个蒙版 ID 在原位细化。每次提交全部约束，`slots` 为正点，`negative` 为排除点，`shared` 为共享点。后两者缺省为空。至少一个正点，合计不超过 64 个已观测实心格，三组独立且不重复。三维视口和 [MCP](qa/P1-34-MCP.md#三维蒙版) 在同一个会话中求解。
+- `guidance` 返回三组局部索引 `positive`、`negative` 和 `shared`。共享点约束当前目标包含该格，其他候选保持原样。跨对象归属仍用原 `share` 操作。补扣和跨对象共享后 `edited=true`，避免下次求解覆盖手工调整。自动请求不能改写人工蒙版。新建和细化均需要人工确认，范围不完整时禁止确认。
+- `save_mask_trace` 校验当前 scope、revision 和 candidateId，重放当前有效分支，核对最终成员后才写新文件。只接受已人工确认、完整且带有三维引导的候选。桌面显式导出到文档目录的 `OpenWorldForge/Annotations/mask-<时间戳>.json`。导出、结构另存和素材库入库相互独立。
+- 记录主体见[可回放的最小样例](../contracts/guided-mask.example.json)，由[会话测试](../crates/session/tests/p134_review/guide.rs)逐字段核对。桌面文件在同一层附加 `source`，含 `platform`、`dimension`、`sourceGroup`。后者是平台、维度与当前来源标识组成的 JSON 数组的 SHA-256 摘要，不含明文文件路径或地图名。记录含世界坐标和完整局部方块布局，分享前应检查选区范围。
+
+| `owf-guided-mask-v1` 字段 | 含义 |
+| --- | --- |
+| `candidateId`、`kind`、`revision` | 当前候选在该会话中的编号、类别和导出修订 |
+| `min`、`size`、`palette`、`cells` | 世界原点、三轴格数、状态字符串及已知格的 [局部编号, 调色板编号]。局部编号按 `x + sizeX * (z + sizeZ * y)` 排列。空气使用调色板 0，缺席格为未观测 |
+| `steps[]` | 只保留该目标在有效分支上的动作。含从零开始的全局步骤 `step`、`action`、`source`（`human` 或 `automatic`）、三组完整世界 XYZ 点，以及可选的 `editedPoints` 和 `otherOwners` |
+| `removed`、`added`、`confirmedSlots` | 从空集合开始，逐步删除、加入局部编号，最终结果须等于确认集合。变化总计最多 1,048,576 格次，整个文件最多 32 MiB |
+| `unlabelled` | 未观测及未审核的格子不默认计为负例。仅对本目标作出确认，不推断邻居的完整归属 |
 
 ## 体素预览与桌面编辑 v1
 

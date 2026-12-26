@@ -38,6 +38,8 @@ const types = {
   group: { ...array(idSchema, 2, 256), uniqueItems: true },
   points: array(point, 1, 4096),
   seeds: array(point, 1, 32),
+  anchors: array(point, 1, 64),
+  extraAnchors: array(point, 0, 63),
 };
 const catalog = JSON.parse(
   readFileSync(new URL('./extraction34-tools.json', import.meta.url), 'utf8'),
@@ -88,6 +90,14 @@ function callDesktop(name, args, signal) {
     (name === 'select_by_seeds' && args.seeds.length > 1 && !args.candidateId)
   )
     return failure('INVALID_REQUEST', '请核对参数、当前修订和候选编号。可用 owf_help 查询。');
+  if (name === 'guide_mask') {
+    const all = [...args.positive, ...(args.negative ?? []), ...(args.shared ?? [])];
+    if (all.length > 64 || new Set(all.map((p) => p.join(','))).size !== all.length)
+      return failure(
+        'INVALID_REQUEST',
+        '蒙版最多 64 个不同的世界坐标。正点、负点和共享点不能重叠。',
+      );
+  }
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !/^[a-fA-F0-9]{64}$/.test(token))
     return failure('NOT_CONFIGURED', '请在提取窗口启用 MCP，并配置本机端口与授权凭据。');
   const body = JSON.stringify({ token, name, args }) + '\n';

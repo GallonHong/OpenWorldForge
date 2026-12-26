@@ -2,6 +2,7 @@
 //! prefixed by a u32 LE byte count): open, then an ordinary published window.
 //! Set OWF_LOCAL_REVIEW to [] for surface diagnostics or an array of inclusive
 //! [[x,y,z],[x,y,z]] bounds to review. Never persist source data or a snapshot.
+//! The optional OWF_LOCAL_GUIDE input is supplied by p0_scope.py guide.
 use owf_formats::structure::{BedrockStructure, CellValue, NbtValue};
 use owf_session::editing::extraction::bedrock_copy;
 use owf_session::recognition::{Action, Input, Item, Review};
@@ -141,9 +142,18 @@ fn review_loaded_window() {
         );
     }
     let mut reference = None;
+    let guide: Option<Trial> = std::env::var("OWF_LOCAL_GUIDE")
+        .ok()
+        .map(|s| serde_json::from_str(&s).unwrap());
     for (i, b) in bounds.into_iter().enumerate() {
         query["generation"] = json!(window.generation + 1 + 2 * i as u64);
         query["extract"] = json!({"generation":window.generation,"bounds":b,"subtract":[]});
+        if let Some(trial) = &guide
+            && trial.omit_shared
+        {
+            let point = trial.shared[0];
+            query["extract"]["subtract"] = json!([[point, point]]);
+        }
         let bytes = serde_json::to_vec(&query).unwrap();
         let mut data = (bytes.len() as u32).to_le_bytes().to_vec();
         data.extend(bytes);
@@ -183,6 +193,10 @@ fn review_loaded_window() {
         payload.as_object_mut().unwrap().remove("entities");
         payload.as_object_mut().unwrap().remove("holes");
         let input: Input = serde_json::from_value(payload).unwrap();
+        if let Some(trial) = &guide {
+            guided_trial(&input, trial);
+            continue;
+        }
         let plane = (input.size[0] * input.size[2]) as usize;
         let mut density = vec![0; input.size[1] as usize];
         for &(i, id) in &input.cells {
@@ -239,6 +253,240 @@ fn review_loaded_window() {
         }
     }
     browser.close(opened.token).unwrap();
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Trial {
+    positive: Vec<[i32; 3]>,
+    negative: Vec<[i32; 3]>,
+    shared: Vec<[i32; 3]>,
+    focus: Option<[i32; 3]>,
+    #[serde(default)]
+    clipped: bool,
+    #[serde(default)]
+    omit_shared: bool,
+}
+
+// These are actual strict window slots. Unknown cells must never acquire an
+// invented material, even when a caller points at the edge of the window.
+fn guided_trial(src: &Input, trial: &Trial) {
+    let slot = |p: [i32; 3]| {
+        let [x, y, z] = [0, 1, 2].map(|a| {
+            let c = p[a] - src.min[a];
+            assert!(
+                (0..src.size[a]).contains(&c),
+                "Point outside the test bounds"
+            );
+            c
+        });
+        (x + src.size[0] * (z + src.size[2] * y)) as usize
+    };
+    let input = |history| Input {
+        min: src.min,
+        size: src.size,
+        cells: src.cells.clone(),
+        palette: src.palette.clone(),
+        history,
+    };
+    let mut review = Review::open(input(vec![]), || false).unwrap();
+    let start = review.view();
+    let cmd = Action {
+        op: "guide".into(),
+        automatic: true,
+        slots: trial.positive.iter().copied().map(slot).collect(),
+        negative: trial.negative.iter().copied().map(slot).collect(),
+        shared: trial.shared.iter().copied().map(slot).collect(),
+        ..Default::default()
+    };
+    assert!(cmd.slots.len() >= 2 && !cmd.shared.is_empty() && !cmd.negative.is_empty());
+    if trial.omit_shared {
+        let hole = cmd.shared[0];
+        assert!(!src.cells.iter().any(|c| c.0 == hole));
+        for role in 0..3 {
+            let mut invalid = cmd.clone();
+            invalid.shared.clear();
+            match role {
+                0 => invalid.slots.push(hole),
+                1 => invalid.negative.push(hole),
+                _ => invalid.shared.push(hole),
+            }
+            assert!(review.apply(start.revision, invalid, || false).is_err());
+            assert!(
+                serde_json::to_value(review.view()).unwrap()
+                    == serde_json::to_value(&start).unwrap()
+            );
+        }
+        println!("guide {}", json!({"rejectedMissingRoles":3}));
+        return;
+    }
+    let direct = review.apply(start.revision, cmd.clone(), || false).unwrap();
+    assert!(direct.candidates.len() == start.candidates.len() + 1);
+    assert!(direct.candidates[..start.candidates.len()] == start.candidates);
+    let mask = direct.candidates.last().unwrap();
+    let has = |s: &usize| mask.cells.binary_search(s).is_ok();
+    assert!(cmd.slots.iter().chain(&cmd.shared).all(has) && !cmd.negative.iter().any(has));
+    assert!(mask.incomplete == trial.clipped && !mask.manual && !mask.reasons.is_empty());
+    assert!(
+        review
+            .mask_trace(&mask.id, direct.revision, || false)
+            .is_err()
+    );
+    let action = |op: &str, slots: Vec<usize>| Action {
+        op: op.into(),
+        ids: vec![mask.id.clone()],
+        slots,
+        ..Default::default()
+    };
+    let reject = |review: &mut Review, a: Action| {
+        let before = review.view();
+        assert!(review.apply(before.revision, a, || false).is_err());
+        assert!(
+            serde_json::to_value(review.view()).unwrap() == serde_json::to_value(before).unwrap()
+        );
+    };
+    reject(
+        &mut review,
+        Action {
+            automatic: true,
+            ..action("confirm", vec![])
+        },
+    );
+    reject(&mut review, action("subtract", vec![cmd.slots[0]]));
+    reject(&mut review, action("subtract", vec![cmd.shared[0]]));
+    reject(&mut review, action("add", vec![cmd.negative[0]]));
+    reject(
+        &mut review,
+        Action {
+            negative: vec![cmd.slots[0]],
+            ..cmd.clone()
+        },
+    );
+    let air = src.cells.iter().find(|c| c.1 == 0).unwrap().0;
+    reject(
+        &mut review,
+        Action {
+            shared: vec![air],
+            ..cmd.clone()
+        },
+    );
+    if trial.clipped {
+        reject(&mut review, action("confirm", vec![]));
+        println!(
+            "guide {}",
+            json!({"members":mask.cells.len(),"incomplete":true,"pending":true,"manualRejected":true})
+        );
+        return;
+    }
+
+    // Reuse the ordinary prior on this snapshot. No desired geometry is
+    // passed into the solver. The baseline is a comparison, not ground truth.
+    let reference = if let Some(p) = trial.focus {
+        let f = Review::open(
+            input(vec![Action {
+                op: "focus".into(),
+                slots: vec![slot(p)],
+                ..Default::default()
+            }]),
+            || false,
+        )
+        .unwrap()
+        .view();
+        f.candidates.into_iter().next()
+    } else {
+        start
+            .candidates
+            .iter()
+            .find(|c| {
+                c.parent.is_none()
+                    && !c.incomplete
+                    && c.reasons.is_empty()
+                    && c.cells.contains(&cmd.slots[0])
+            })
+            .cloned()
+    }
+    .expect("Expected a complete source candidate");
+    assert!(!reference.incomplete && reference.reasons.is_empty());
+    let a: BTreeSet<_> = reference.cells.iter().collect();
+    let b: BTreeSet<_> = mask.cells.iter().collect();
+    let diff = json!({"reference":a.len(),"added":b.difference(&a).count(),"missing":a.difference(&b).count()});
+
+    // Start again from a single pin. Refinement replaces the previous
+    // prompt, using the same id. Reverse the positive pins as a control.
+    let mut r = Review::open(input(vec![]), || false).unwrap();
+    let first = r
+        .apply(
+            start.revision,
+            Action {
+                op: "guide".into(),
+                automatic: true,
+                slots: vec![cmd.slots[0]],
+                ..Default::default()
+            },
+            || false,
+        )
+        .unwrap();
+    let single = first.candidates.last().unwrap();
+    let mut refine = cmd;
+    refine.ids = vec![single.id.clone()];
+    refine.slots.reverse();
+    let second = r.apply(first.revision, refine.clone(), || false).unwrap();
+    let guided = second.candidates.last().unwrap();
+    assert!(
+        second.candidates.len() == direct.candidates.len()
+            && second.candidates[..start.candidates.len()] == start.candidates
+    );
+    assert!(
+        guided.id == single.id
+            && guided.cells == mask.cells
+            && !guided.incomplete
+            && !guided.manual
+            && !guided.reasons.is_empty()
+    );
+    let step = |op: &str| Action {
+        op: op.into(),
+        ..Default::default()
+    };
+    let undo = r.apply(second.revision, step("undo"), || false).unwrap();
+    assert!(undo.candidates == first.candidates);
+    let redo = r.apply(undo.revision, step("redo"), || false).unwrap();
+    assert!(redo.candidates == second.candidates);
+    assert!(
+        Review::open(input(redo.history.clone()), || false)
+            .unwrap()
+            .view()
+            .candidates
+            == second.candidates
+    );
+    assert!(r.mask_trace(&single.id, redo.revision, || false).is_err());
+
+    // A simulated manual action, never persisted to an asset library.
+    let confirmed = r
+        .apply(
+            redo.revision,
+            Action {
+                ids: vec![single.id.clone()],
+                ..step("confirm")
+            },
+            || false,
+        )
+        .unwrap();
+    let trace = serde_json::to_value(
+        r.mask_trace(&single.id, confirmed.revision, || false)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(trace["confirmedSlots"] == json!(mask.cells));
+    let pins = &trace["steps"][1];
+    assert!(pins["source"] == "automatic" && trace["steps"][2]["source"] == "human");
+    assert!(pins["positive"] == json!(trial.positive.iter().rev().collect::<Vec<_>>()));
+    assert!(pins["negative"] == json!(trial.negative) && pins["shared"] == json!(trial.shared));
+    reject(&mut r, refine);
+    println!(
+        "guide {}",
+        json!({"single":single.cells.len(),"singleMatches":single.cells==mask.cells,"members":mask.cells.len(),"diff":diff,
+        "incomplete":false,"pending":true,"refined":true,"replayed":true,"traceVerified":true})
+    );
 }
 
 // Compare the actual member sets across nested windows. Dimensions and

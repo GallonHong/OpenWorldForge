@@ -51,6 +51,7 @@ export function locateCell(page: XYZ, q: DrawQuad, point: T.Vector3): BlockHit {
   return { at, page, local, face: q[3], state: q[6] };
 }
 
+const faceShade = [0.81, 0.86, 0.6, 1, 0.77, 0.91];
 export function pageGeometry(quads: DrawQuad[], colors: T.Color[]) {
   const geo = new T.BufferGeometry();
   const pos = new Float32Array(quads.length * 12),
@@ -64,7 +65,7 @@ export function pageGeometry(quads: DrawQuad[], colors: T.Color[]) {
       v = (axis + 2) % 3,
       positive = q[3] % 2;
     const offset = i * 4;
-    const shade = [0.81, 0.86, 0.6, 1, 0.77, 0.91][q[3]]!;
+    const shade = faceShade[q[3]]!;
     const color = colors[q[6]]!;
     for (let k = 0; k < 4; k++) {
       const j = (offset + k) * 3;
@@ -270,6 +271,26 @@ export function buildVoxels(
     rangeBox,
     box,
     cellBox,
+    // Detached annotation previews have one cell per face and no LOD proxies.
+    // Recolour in place so a new mask doesn't rebuild geometry or ray targets.
+    tintUnitFaces(colorAt: (x: number, y: number, z: number) => number | undefined) {
+      const tint = new T.Color();
+      for (const [i, mesh] of targets.entries()) {
+        const { at, quads } = batches[i]!;
+        const attr = mesh.geometry.getAttribute('color');
+        for (let j = 0; j < quads.length; j++) {
+          const q = quads[j]!;
+          if (q[4] > 1 || q[5] > 1) continue;
+          const hex = colorAt(at[0] * 16 + q[0], at[1] * 16 + q[1], at[2] * 16 + q[2]);
+          const base = colors[q[6]]!;
+          if (hex === undefined) tint.copy(base);
+          else tint.setHex(hex).lerp(base, 0.13);
+          tint.multiplyScalar(faceShade[q[3]]!);
+          for (let v = j * 4; v < j * 4 + 4; v++) attr.setXYZ(v, tint.r, tint.g, tint.b);
+        }
+        attr.needsUpdate = true;
+      }
+    },
     async applyPacks(packs: readonly PackSource[], limit: number, signal: AbortSignal) {
       const next = packs.length
         ? await buildTextures({ ...world, pages: batches }, packs, limit, signal)

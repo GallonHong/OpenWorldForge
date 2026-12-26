@@ -537,6 +537,7 @@ fn main() {
             extraction_mcp::extraction_mcp_close,
             extraction_mcp::extraction_mcp_reply,
             recognition::start_recognition,
+            recognition::save_mask_trace,
             recognition::inspect_observation,
             recognition::cancel_observation,
             recognition::review_candidates,

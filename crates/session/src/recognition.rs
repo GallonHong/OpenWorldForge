@@ -1,8 +1,13 @@
 //! A bounded review of an immutable copy. References are X-fastest source slots,
 //! never positions in a filtered display list. The UI and MCP share this reducer.
-use owf_world::recognition::{Candidate, Scene, recognize_cancellable, split_cancellable};
+mod trace;
+use owf_world::recognition::{
+    Candidate, Scene, guided_cut_cancellable, guided_incomplete_cancellable, recognize_cancellable,
+    split_cancellable,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+pub use trace::MaskTrace;
 
 type Result<T> = std::result::Result<T, String>;
 const MAX_ACTIONS: usize = 128;
@@ -23,7 +28,46 @@ pub struct Action {
     pub op: String,
     pub ids: Vec<String>,
     pub slots: Vec<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub negative: Vec<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<usize>,
     pub automatic: bool,
+}
+impl Action {
+    fn validate_shape(&self) -> Result<()> {
+        if self.op != "guide" && (!self.negative.is_empty() || !self.shared.is_empty()) {
+            return Err("排除点和共享点仅用于多点分割".into());
+        }
+        if matches!(self.op.as_str(), "undo" | "redo")
+            && (!self.ids.is_empty() || !self.slots.is_empty())
+            || matches!(self.op.as_str(), "confirm" | "merge") && !self.slots.is_empty()
+        {
+            return Err("此动作不接受额外的点位或对象".into());
+        }
+        Ok(())
+    }
+}
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Guidance {
+    pub positive: Vec<usize>,
+    pub negative: Vec<usize>,
+    pub shared: Vec<usize>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+}
+
+impl Guidance {
+    fn consistent(&self, cells: &[usize]) -> bool {
+        self.positive
+            .iter()
+            .chain(&self.shared)
+            .all(|s| cells.binary_search(s).is_ok())
+            && self
+                .negative
+                .iter()
+                .all(|s| cells.binary_search(s).is_err())
+    }
 }
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +81,8 @@ pub struct Item {
     pub reasons: Vec<String>,
     pub manual: bool,
     pub incomplete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guidance: Option<Guidance>,
 }
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -44,13 +90,15 @@ pub struct View {
     pub revision: u32,
     pub candidates: Vec<Item>,
     pub history: Vec<Action>,
+    /// Stack order: the final entry is the next action to redo.
+    #[serde(default)]
+    pub redo_history: Vec<Action>,
     pub can_redo: bool,
 }
 pub struct Review {
     scene: Scene,
     solid: BTreeSet<usize>,
     view: View,
-    future: Vec<Action>,
 }
 fn normalize(cells: &mut Vec<usize>) {
     cells.sort_unstable();
@@ -81,9 +129,9 @@ impl Review {
                 revision: 0,
                 candidates: vec![],
                 history: vec![],
+                redo_history: vec![],
                 can_redo: false,
             },
-            future: vec![],
         };
         let mut log = input.history;
         if log.is_empty() {
@@ -92,10 +140,13 @@ impl Review {
                 ..Default::default()
             });
         }
-        if !matches!(log[0].op.as_str(), "scan" | "focus") {
+        if !matches!(log[0].op.as_str(), "scan" | "focus" | "guide") {
             return Err("恢复记录缺少起始快照".into());
         }
         for a in log {
+            if matches!(a.op.as_str(), "undo" | "redo") {
+                return Err("恢复记录只接受当前分支的操作".into());
+            }
             out.apply(out.view.revision, a, &mut cancel)?;
         }
         Ok(out)
@@ -107,6 +158,34 @@ impl Review {
             return Err("断点修订无效".into());
         }
         self.view.revision = revision;
+        Ok(())
+    }
+    /// Verify every pending action against the preceding tentative result.
+    /// Never restore candidate payloads from a checkpoint or publish this replay.
+    pub fn restore_redo(
+        &mut self,
+        redo_history: Vec<Action>,
+        mut cancel: impl FnMut() -> bool,
+    ) -> Result<()> {
+        let step = self.view.history.len();
+        if redo_history.len() > MAX_ACTIONS - step {
+            return Err("恢复的历史和重做记录合计超过上限".into());
+        }
+        if !redo_history.is_empty() {
+            let mut staged = self.view.candidates.clone();
+            for (i, action) in redo_history.iter().rev().enumerate() {
+                action.validate_shape()?;
+                if matches!(action.op.as_str(), "undo" | "redo") {
+                    return Err("重做记录不能嵌套撤销或重做".into());
+                }
+                self.reduce(&mut staged, action, step + i, &mut cancel)?;
+            }
+        }
+        if cancel() {
+            return Err("已停止，未恢复重做记录".into());
+        }
+        self.view.can_redo = !redo_history.is_empty();
+        self.view.redo_history = redo_history;
         Ok(())
     }
     pub fn view(&self) -> View {
@@ -123,11 +202,13 @@ impl Review {
         }
         let undo = action.op == "undo";
         let redo = action.op == "redo";
-        if action.automatic && (undo || redo) {
+        action.validate_shape()?;
+        if action.automatic && (undo || redo || self.view.redo_history.iter().any(|a| !a.automatic))
+        {
             return Err("自动任务不能改写人工历史".into());
         }
         let mut log = self.view.history.clone();
-        let mut future = self.future.clone();
+        let mut future = self.view.redo_history.clone();
         let mut next = self.view.candidates.clone();
         if undo {
             if log.len() <= 1 {
@@ -159,8 +240,8 @@ impl Review {
             candidates: next,
             history: log,
             can_redo: !future.is_empty(),
+            redo_history: future,
         };
-        self.future = future;
         Ok(self.view())
     }
     fn reduce(
@@ -206,11 +287,35 @@ impl Review {
                     incomplete: c.incomplete,
                     evidence: c.evidence,
                     manual: under.is_some() && !a.automatic,
+                    guidance: None,
                 })
                 .collect::<Vec<_>>()
         };
         if a.automatic && indices.iter().any(|&i| items[i].manual) {
             return Err("已人工修正，自动任务不能更改".into());
+        }
+        if indices.iter().any(|&i| items[i].guidance.is_some()) {
+            if indices
+                .iter()
+                .any(|&i| items[i].guidance.is_some() && items[i].reasons.is_empty())
+            {
+                return Err("多点分割已确认，请先撤销确认再修改".into());
+            }
+            if !matches!(
+                a.op.as_str(),
+                "guide" | "confirm" | "add" | "subtract" | "share"
+            ) {
+                return Err("多点分割不能与其他对象合并或拆分，请调整引导点".into());
+            }
+            if a.automatic && a.op != "guide" {
+                return Err("自动任务只能细化未人工修改的多点分割".into());
+            }
+            if indices
+                .iter()
+                .any(|&i| items[i].guidance.is_none() && items[i].manual)
+            {
+                return Err("共享会更改已人工修正的对象，请另选共享点".into());
+            }
         }
         let first = || {
             indices
@@ -232,12 +337,59 @@ impl Review {
             "scan" => {
                 if !slots.is_empty()
                     || !chosen.is_empty()
-                    || items.iter().any(|x| x.manual)
+                    || items.iter().any(|x| x.manual || x.guidance.is_some())
                     || a.automatic && step > 1
                 {
                     return Err("重扫会丢弃纠错，请使用现有清单".into());
                 }
                 *items = convert(recognize_cancellable(&self.scene, None, &mut cancel)?, None);
+            }
+            "guide" => {
+                if indices.len() > 1 {
+                    return Err("一次只能细化一个多点分割对象".into());
+                }
+                let target = indices.first().copied();
+                if let Some(i) = target {
+                    let guidance = items[i]
+                        .guidance
+                        .as_ref()
+                        .ok_or("只能细化已有的多点分割对象")?;
+                    if guidance.edited || !leaf(i) || items[i].parent.is_some() {
+                        return Err("已有手工补扣或共享，请先撤销这些修改再细化".into());
+                    }
+                }
+                // The solver validates all three groups together, including
+                // duplicates, known solid membership and the 64-point cap.
+                let mut c = guided_cut_cancellable(
+                    &self.scene,
+                    &a.slots,
+                    &a.negative,
+                    &a.shared,
+                    &mut cancel,
+                )?;
+                c.reasons.push("多点分割结果需人工确认".into());
+                let item = Item {
+                    id: target.map_or_else(|| id(0), |i| items[i].id.clone()),
+                    name: c.name,
+                    kind: c.kind,
+                    parent: None,
+                    cells: c.cells,
+                    reasons: c.reasons,
+                    evidence: c.evidence,
+                    incomplete: c.incomplete,
+                    manual: !a.automatic,
+                    guidance: Some(Guidance {
+                        positive: a.slots.clone(),
+                        negative: a.negative.clone(),
+                        shared: a.shared.clone(),
+                        edited: false,
+                    }),
+                };
+                if let Some(i) = target {
+                    items[i] = item;
+                } else {
+                    items.push(item);
+                }
             }
             "focus" => {
                 if slots.len() != 1 || !chosen.is_empty() {
@@ -346,6 +498,18 @@ impl Review {
                             t.reasons.push(reason.into());
                         }
                     }
+                    if let Some(guidance) = &mut t.guidance {
+                        guidance.edited = true;
+                        normalize(&mut t.cells);
+                        if changed
+                            && !t.incomplete
+                            && guided_incomplete_cancellable(&self.scene, &t.cells, &mut cancel)?
+                        {
+                            t.incomplete = true;
+                            t.reasons
+                                .push("手工调整触及未观测范围，请补充源数据或撤销修改".into());
+                        }
+                    }
                     freeze(t);
                 }
             }
@@ -358,6 +522,13 @@ impl Review {
             normalize(&mut item.cells);
             if item.cells.is_empty() || !item.cells.iter().all(|s| self.solid.contains(s)) {
                 return Err("对象为空或超出已知方块范围".into());
+            }
+            if item
+                .guidance
+                .as_ref()
+                .is_some_and(|g| !g.consistent(&item.cells))
+            {
+                return Err("不能移除正点或共享点，也不能补回排除点，请调整引导点".into());
             }
         }
         let by_id: BTreeMap<_, _> = items.iter().map(|t| (&t.id, t)).collect();

@@ -3,6 +3,10 @@
 import { randomUUID } from 'node:crypto';
 
 const hints = {
+  guide_mask: [
+    '三维蒙版 蒙版 蒙板 正点 负点 正负点 共享点 多点圈选 mask foreground background',
+    '同一个目标的多个正点都放入 positive。negative 排除邻物，shared 标记共墙。传完整的世界 XYZ 点集，合计最多 64 格。细化时先查详情并保留旧点，不替用户确认。',
+  ],
   list_candidates: ['查找 查看 对象 建筑 店铺 家具 选区 list show', '先看有哪些对象和编号。'],
   inspect_candidate: [
     '详情 边界 尺寸 坐标 归属 交集 共墙格数 inspect detail intersection',
@@ -71,6 +75,7 @@ export function guidedTools(tools) {
   return guided ? [help, run] : [...tools, help, run];
 }
 const mutating = new Set([
+  'guide_mask',
   'store_candidates',
   'undo_batch',
   'stop_batch',
@@ -82,11 +87,16 @@ const mutating = new Set([
 ]);
 function intentOf(query) {
   const q = query.normalize('NFKC').trim().toLowerCase();
+  const asksMask = /蒙版|蒙板|正负点|正点|负点|共享点|\bmask\b/.test(q);
+  const inspectMask = asksMask && /查看|详情|检查|inspect|status|是否|只看|查询/.test(q);
   const onlyRead =
+    inspectMask ||
     /只(?:看|读|查|查询|预览|显示)|别改|不执行|仅(?:查|查看|预览)|哪些(?:可以|能)|是否|only (show|list|inspect)|read.only/.test(
       q,
     );
   const denied = new Set();
+  if (asksMask && /细化|创建|引导|打点|正点|负点|正负点|新建|共享点|refine|create/.test(q))
+    denied.add('store_candidates');
   const positive = [];
   for (const clause of q.split(/[,。;！!\n]+/)) {
     const match =
@@ -116,12 +126,13 @@ function intentOf(query) {
     )
   )
     denied.add('store_candidates');
-  return { q: positive.join(' ').trim(), onlyRead, denied };
+  return { q: positive.join(' ').trim(), onlyRead, denied, inspectMask };
 }
-function rank({ q, onlyRead, denied }, tools) {
+function rank({ q, onlyRead, denied, inspectMask }, tools) {
   const scored = tools
     .filter(({ name }) => !denied.has(name) && (!onlyRead || !mutating.has(name)))
     .map(({ name }) => {
+      if (inspectMask && name === 'inspect_candidate') return { name, score: 100 };
       const score =
         name === q
           ? 1000
@@ -136,6 +147,12 @@ function rank({ q, onlyRead, denied }, tools) {
           : name === 'list_candidates'
             ? 0
             : 3;
+      if (
+        name === 'guide_mask' &&
+        score &&
+        !/查看|详情|检查|inspect|status|是否|入库|保存|存储|store|save/.test(q)
+      )
+        return { name, score: score + 18 };
       return { name, score: score ? score + intent : 0 };
     })
     .sort((a, b) => b.score - a.score);
@@ -221,6 +238,7 @@ export async function guidedCall(name, args, tools, call) {
     (r) =>
       r.ready === true &&
       !r.saved &&
+      (!r.mask || specified.length > 0) &&
       (!kind || r.kind === kind) &&
       (r.kind !== 'unit' || r.leaf !== false || specified.length > 0),
   );
@@ -250,6 +268,12 @@ export async function guidedCall(name, args, tools, call) {
         input.candidateIds = matches.map((m) => m.id);
     }
     const needs = (schema.required ?? []).filter((k) => input[k] === undefined);
+    if (action === 'guide_mask') {
+      const target = specified.length === 1 ? specified[0] : undefined;
+      if (target?.mask?.editable) input.candidateId = target.id;
+      else if (specified.length || /细化|继续|调整|补点|refine|adjust/i.test(query))
+        needs.push('candidateId');
+    }
     if (action === 'select_by_seeds' && /拆|重分|重新分割|分开|split/i.test(query)) {
       if (pool.length === 1) input.candidateId = pool[0].id;
       else needs.push('candidateId');
@@ -264,6 +288,16 @@ export async function guidedCall(name, args, tools, call) {
     }
     return {
       purpose: hints[action]?.[1],
+      ...(action === 'guide_mask'
+        ? {
+            options: {
+              candidateId: '仅细化未锁定的自动蒙版时提供',
+              positive: '至少一个实心方块 [X,Y,Z]，多点指同一对象',
+              negative: '排除点数组，可省略',
+              shared: '共墙点数组，可省略',
+            },
+          }
+        : {}),
       ...(action === 'capture_slice'
         ? {
             options: {
@@ -283,17 +317,20 @@ export async function guidedCall(name, args, tools, call) {
     scope: '当前选区。先核对对象，再执行。只用返回的编号。',
     batchId: snapshot.batchId,
     revision: snapshot.revision,
-    candidates: rows.map(({ id, kind, name, ready, parent, saved, reasons, leaf, count }) => ({
-      id,
-      leaf,
-      count,
-      kind,
-      name,
-      ready,
-      parent,
-      saved,
-      ...(ready ? {} : { reason: reasons?.[0] }),
-    })),
+    candidates: rows.map(
+      ({ id, kind, name, ready, parent, saved, reasons, leaf, count, mask }) => ({
+        id,
+        ...(mask ? { mask } : {}),
+        leaf,
+        count,
+        kind,
+        name,
+        ready,
+        parent,
+        saved,
+        ...(ready ? {} : { reason: reasons?.[0] }),
+      }),
+    ),
     total: snapshot.total,
     leafTotal: snapshot.leafTotal,
     nextOffset: snapshot.nextOffset,

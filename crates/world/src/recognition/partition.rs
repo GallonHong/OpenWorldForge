@@ -57,12 +57,7 @@ pub(super) fn divide(g: &Grid, members: &[usize], seeds: &[usize], work: &mut Wo
                 if !member[j] {
                     return;
                 }
-                // Crossing a change of material is a weak cue. A vertical
-                // detour costs more than a horizontal step on the same floor.
-                let step = 10
-                    + u32::from(g.name(i) != g.name(j)) * 2
-                    + u32::from(i.abs_diff(j) == g.plane) * 3;
-                let next = d + step;
+                let next = d + g.travel_cost(i, j);
                 if next < dist[j] && next <= best[j] {
                     dist[j] = next;
                     heap.push(Reverse((next, j)));

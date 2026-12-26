@@ -10,6 +10,7 @@ import {
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Box,
   Check,
   ChevronRight,
   CirclePause,
@@ -39,6 +40,7 @@ import type { AssetLibraryStore } from '@owf/client';
 import type { Snapshot } from '../../../../packages/client/src/extraction';
 import { SmartJob, explain, type SmartAction, type SmartCandidate } from './SmartJob';
 import { SmartSurface, chip } from './SmartSurface';
+import { SmartGuide } from './SmartGuide';
 import './smart-studio.css';
 
 const grantText = '授权整个提取窗口，可自动入库和撤回本批。关闭工作台或停用 MCP 即撤权。';
@@ -51,6 +53,8 @@ export function SmartStudio({ src, library, onClose }: Props) {
   const state = useSyncExternalStore(job.subscribe, job.getSnapshot);
   const { candidates, busy, revision, connection, stopped, undone, saved } = state;
   const [choice, choose] = useState<string>();
+  const [guide, setGuide] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [checked, check] = useState<string[]>([]);
   const [points, setPoints] = useState<number[]>([]);
   const [hover, mark] = useState<string>();
@@ -68,7 +72,8 @@ export function SmartStudio({ src, library, onClose }: Props) {
   const remembered = useRef(new Map<string, string>());
   const pending = candidates.filter(needsReview);
   const visible = filter ? pending : candidates;
-  const active = visible.find((item) => item.id === choice) ?? visible[0];
+  const picked = visible.find((item) => item.id === choice);
+  const active = guide ? (creating ? undefined : picked) : (picked ?? visible[0]);
   const selected = checked.filter((id) => candidates.some((c) => c.id === id));
   const parent = candidates.find((c) => c.id === active?.parent);
   const children = active ? candidates.filter((c) => c.parent === active.id) : [];
@@ -113,6 +118,7 @@ export function SmartStudio({ src, library, onClose }: Props) {
     if (item?.parent) remembered.current.set(item.parent, id);
     if (!item) return;
     if (!visible.includes(item)) setFilter(false);
+    setCreating(false);
     choose(id);
   }
   function edit(action: SmartAction) {
@@ -121,7 +127,19 @@ export function SmartStudio({ src, library, onClose }: Props) {
     void run(async () => {
       const next = await job.edit(action);
       const added = next.candidates.find((n) => !candidates.some((c) => c.id === n.id));
-      if (action.op === 'focus' || action.op === 'split' || action.op === 'scan') {
+      if (action.op === 'guide' || (guide && (action.op === 'undo' || action.op === 'redo'))) {
+        const applied = action.op === 'undo' ? state.history.at(-1) : next.history.at(-1);
+        const id = applied?.ids?.[0] ?? added?.id ?? active?.id;
+        const target = next.candidates.find((c) => c.id === id && c.guidance);
+        if (target || applied?.op === 'guide') {
+          setFilter(false);
+          setCreating(!target);
+          choose(target?.id);
+        }
+      } else if (action.op === 'confirm' && active?.guidance) {
+        setFilter(false);
+        choose(active.id);
+      } else if (action.op === 'focus' || action.op === 'split' || action.op === 'scan') {
         setFilter(false);
         choose(added?.id);
       } else if (action.op === 'merge') {
@@ -150,7 +168,8 @@ export function SmartStudio({ src, library, onClose }: Props) {
       if (e.code !== 'KeyZ' && e.code !== 'KeyY') return;
       const redo = e.code === 'KeyY' || e.shiftKey;
       if (redo ? state.canRedo : state.history.length > 1) edit({ op: redo ? 'redo' : 'undo' });
-    } else if (e.key === 'Escape' && points.length) setPoints([]);
+    } else if (guide) return;
+    else if (e.key === 'Escape' && points.length) setPoints([]);
     else if (e.code === 'BracketLeft') level(child?.id);
     else if (e.code === 'BracketRight') level(parent?.id);
     else return;
@@ -166,6 +185,7 @@ export function SmartStudio({ src, library, onClose }: Props) {
       check([]);
       setPoints([]);
       remembered.current.clear();
+      setCreating(true);
       setFilter(false);
       void run(() => job.open(undefined, true));
     }
@@ -220,9 +240,25 @@ export function SmartStudio({ src, library, onClose }: Props) {
             </span>
             <span className="smart-space" />
             <ToolButton
+              label="三维蒙版"
+              icon={Box}
+              active={guide}
+              title={guide ? '返回正交视图' : '旋转查看实心格，使用正点、负点和共享点分割'}
+              disabled={busy}
+              onClick={() => {
+                if (!guide) {
+                  const target = active?.guidance ? active : candidates.find((c) => c.guidance);
+                  setCreating(!target);
+                  if (target) choose(target.id);
+                  setFilter(false);
+                }
+                setGuide(!guide);
+              }}
+            />
+            <ToolButton
               icon={RefreshCcw}
               label="重新识别"
-              disabled={locked || candidates.some((c) => c.manual)}
+              disabled={locked || candidates.some((c) => c.manual || c.guidance)}
               onClick={() => edit({ op: 'scan' })}
             />
             <ToolButton
@@ -276,93 +312,108 @@ export function SmartStudio({ src, library, onClose }: Props) {
           )}
           <div className="smart-body">
             <div className="smart-left">
-              <SmartSurface
-                job={job}
-                candidates={candidates}
-                active={active}
-                selected={points}
-                setPoints={setPoints}
-                mark={mark}
-                highlighted={highlight}
-                onSelect={select}
-                disabled={locked}
-              />
-              <div className="smart-row smart-points">
-                <span className="smart-count">选点 {points.length}</span>
-                <ToolButton
-                  label="清空点位"
-                  compact
-                  icon={X}
-                  shortcut="Esc"
-                  disabled={!points.length}
-                  onClick={() => setPoints([])}
+              {guide && (
+                <SmartGuide
+                  job={job}
+                  active={active}
+                  onCreate={() => {
+                    setCreating(true);
+                    setFilter(false);
+                  }}
+                  disabled={locked}
+                  onEdit={edit}
+                  onExport={() => active && void run(() => job.exportGuidance(active.id))}
                 />
-                <Separator />
-                <ToolButton
-                  label="识别单件"
-                  icon={ScanSearch}
-                  title="点选一个实心格，识别内饰与组合"
-                  disabled={locked || points.length !== 1}
-                  onClick={() => edit({ op: 'focus', slots: points })}
+              )}
+              <div className="smart-ortho" hidden={guide}>
+                <SmartSurface
+                  job={job}
+                  candidates={candidates}
+                  active={active}
+                  selected={points}
+                  setPoints={setPoints}
+                  mark={mark}
+                  highlighted={highlight}
+                  onSelect={select}
+                  disabled={locked}
                 />
-                <ToolButton
-                  label="拆分"
-                  icon={Scissors}
-                  title="选中末级对象，再点 2 至 32 个主体点"
-                  disabled={
-                    locked ||
-                    !active ||
-                    children.length > 0 ||
-                    points.length < 2 ||
-                    points.length > 32
-                  }
-                  onClick={() => edit({ op: 'split', ids: current, slots: points })}
-                />
-                <ToolButton
-                  label="补选"
-                  icon={Plus}
-                  title="将点位加入当前对象"
-                  disabled={locked || !active || !points.length}
-                  onClick={() => edit({ op: 'add', ids: current, slots: points })}
-                />
-                <ToolButton
-                  label="扣除"
-                  icon={Minus}
-                  title="从当前对象扣除点位"
-                  disabled={locked || !active || !points.length}
-                  onClick={() => edit({ op: 'subtract', ids: current, slots: points })}
-                />
-                <ToolButton
-                  label="共享"
-                  icon={Share2}
-                  title="勾选至少两个同级对象，共享所选点位"
-                  disabled={locked || selected.length < 2 || !points.length || !sameParent}
-                  onClick={() => edit({ op: 'share', ids: selected, slots: points })}
-                />
-              </div>
-              <div className="smart-row smart-path">
-                <ToolButton
-                  label="缩小一级"
-                  icon={ArrowDownLeft}
-                  shortcut="["
-                  disabled={!child}
-                  onClick={() => level(child?.id)}
-                />
-                <ToolButton
-                  label="扩大一级"
-                  icon={ArrowUpRight}
-                  shortcut="]"
-                  disabled={!parent}
-                  onClick={() => level(parent?.id)}
-                />
-                <Separator />
-                <div>
-                  {lineage.map((item, i) => (
-                    <span key={item.id}>
-                      {i > 0 && <ChevronRight />}
-                      <button onClick={() => select(item.id)}>{item.name}</button>
-                    </span>
-                  ))}
+                <div className="smart-row smart-points">
+                  <span className="smart-count">选点 {points.length}</span>
+                  <ToolButton
+                    label="清空点位"
+                    compact
+                    icon={X}
+                    shortcut="Esc"
+                    disabled={!points.length}
+                    onClick={() => setPoints([])}
+                  />
+                  <Separator />
+                  <ToolButton
+                    label="识别单件"
+                    icon={ScanSearch}
+                    title="点选一个实心格，识别内饰与组合"
+                    disabled={locked || points.length !== 1}
+                    onClick={() => edit({ op: 'focus', slots: points })}
+                  />
+                  <ToolButton
+                    label="拆分"
+                    icon={Scissors}
+                    title="选中末级对象，再点 2 至 32 个主体点"
+                    disabled={
+                      locked ||
+                      !active ||
+                      children.length > 0 ||
+                      points.length < 2 ||
+                      points.length > 32
+                    }
+                    onClick={() => edit({ op: 'split', ids: current, slots: points })}
+                  />
+                  <ToolButton
+                    label="补选"
+                    icon={Plus}
+                    title="将点位加入当前对象"
+                    disabled={locked || !active || !points.length}
+                    onClick={() => edit({ op: 'add', ids: current, slots: points })}
+                  />
+                  <ToolButton
+                    label="扣除"
+                    icon={Minus}
+                    title="从当前对象扣除点位"
+                    disabled={locked || !active || !points.length}
+                    onClick={() => edit({ op: 'subtract', ids: current, slots: points })}
+                  />
+                  <ToolButton
+                    label="共享"
+                    icon={Share2}
+                    title="勾选至少两个同级对象，共享所选点位"
+                    disabled={locked || selected.length < 2 || !points.length || !sameParent}
+                    onClick={() => edit({ op: 'share', ids: selected, slots: points })}
+                  />
+                </div>
+                <div className="smart-row smart-path">
+                  <ToolButton
+                    label="缩小一级"
+                    icon={ArrowDownLeft}
+                    shortcut="["
+                    disabled={!child}
+                    onClick={() => level(child?.id)}
+                  />
+                  <ToolButton
+                    label="扩大一级"
+                    icon={ArrowUpRight}
+                    shortcut="]"
+                    disabled={!parent}
+                    onClick={() => level(parent?.id)}
+                  />
+                  <Separator />
+                  <div>
+                    {lineage.map((item, i) => (
+                      <span key={item.id}>
+                        {i > 0 && <ChevronRight />}
+                        <button onClick={() => select(item.id)}>{item.name}</button>
+                      </span>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
@@ -424,6 +475,7 @@ export function SmartStudio({ src, library, onClose }: Props) {
                       data-active={item === active}
                       data-pending={needsReview(item)}
                       data-incomplete={!!item.incomplete}
+                      data-guided={!!item.guidance}
                       data-saved={stored}
                       data-hover={item.id === hover}
                       onMouseEnter={() => setHighlight(item.id)}
@@ -453,7 +505,10 @@ export function SmartStudio({ src, library, onClose }: Props) {
                       >
                         {item.parent && <span className="smart-child">└</span>}
                         <i style={{ background: chip(candidates.indexOf(item)) }} />
-                        <span>{item.name}</span>
+                        <span>
+                          {item.guidance && '蒙版 · '}
+                          {item.name}
+                        </span>
                         <small>{item.cells.length} 格</small>
                         {stored ? (
                           <small className="smart-ok">已入库</small>
