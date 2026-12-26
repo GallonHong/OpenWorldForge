@@ -1,11 +1,16 @@
 //! Shared constants for the world grid. Coordinates refer to blocks, not pixels.
 pub mod block;
+pub mod boundaries;
 pub mod bridges;
 pub mod district;
 pub mod district_evaluation;
 pub mod grid;
 pub mod instances;
+pub mod landscape;
+pub mod materials;
 pub mod palette;
+pub mod recognition;
+pub mod regions;
 pub mod roads;
 pub mod selection_set;
 pub mod site_analysis;

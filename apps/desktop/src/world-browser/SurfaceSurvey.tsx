@@ -1,0 +1,153 @@
+import { useEffect, useRef, useState } from 'react';
+import { Crosshair, Pause, Play, ScanSearch } from 'lucide-react';
+import { ToolButton } from '@owf/ui';
+import { blockColor } from '@owf/viewport';
+import type { DesktopWorld } from '../../../../packages/client/src/world-browser/desktop';
+import {
+  SurfaceSurvey,
+  type SurveyState,
+  type Pace,
+} from '../../../../packages/client/src/world-browser/survey';
+import type { Pair } from './overview';
+
+export type SurveyControls = SurveyState & { configure: (paused: boolean, pace: Pace) => void };
+const color = (id: string) => (/^minecraft:(flowing_)?water$/.test(id) ? 0x3f76e4 : blockColor(id));
+
+export function useSurfaceSurvey(
+  session: DesktopWorld | undefined,
+  center: Pair | undefined,
+  busy: boolean,
+) {
+  const ref = useRef<SurfaceSurvey | null>(null);
+  const [survey, setSurvey] = useState<SurveyControls>();
+  useEffect(() => {
+    if (!session) return;
+    const task = new SurfaceSurvey(session, color, (s) =>
+      setSurvey({ ...s, configure: (paused, pace) => task.configure(paused, pace) }),
+    );
+    ref.current = task;
+    void task.run();
+    return () => {
+      task.close();
+      ref.current = null;
+    };
+  }, [session]);
+  useEffect(() => {
+    if (center) ref.current?.setFocus(center, busy);
+  }, [busy, center, session]);
+  return survey;
+}
+export function SurveyBar({
+  survey,
+  jump,
+  fit,
+  showHeat,
+  toggleHeat,
+}: {
+  survey: SurveyControls;
+  jump: (x: number, z: number) => void;
+  fit: () => void;
+  showHeat: boolean;
+  toggleHeat: () => void;
+}) {
+  const {
+    atlas,
+    done,
+    total,
+    failed,
+    restored,
+    paused,
+    pace,
+    finished,
+    diagnostic,
+    volatile,
+    indexing,
+    configure,
+  } = survey;
+  const peaks = atlas.hotspots();
+  const phase = finished
+    ? failed
+      ? '扫描结束'
+      : '底图完成'
+    : paused
+      ? '已暂停'
+      : indexing
+        ? '索引中'
+        : '补图中';
+  return (
+    <div
+      className="wb-survey wb-row"
+      aria-label="地表底图"
+      data-surface-done={done}
+      data-surface-restored={restored}
+    >
+      <ToolButton compact label="全图适配" icon={Crosshair} onClick={fit} />
+      <ToolButton
+        compact
+        label="显示建筑热区"
+        active={showHeat}
+        icon={ScanSearch}
+        onClick={toggleHeat}
+      />
+      <select
+        aria-label="建筑热区"
+        value=""
+        disabled={!peaks.length}
+        onChange={(e) => {
+          const p = peaks[Number(e.target.value)];
+          if (p) jump(p.x, p.z);
+        }}
+      >
+        <option value="" disabled>
+          建筑热区 {peaks.length}
+        </option>
+        {peaks.map(({ x, z, chunks }, i) => (
+          <option key={x + ',' + z} value={i}>
+            #{i + 1} · X {x} Z {z} · {chunks} 个线索区块
+          </option>
+        ))}
+      </select>
+      <div className="wb-coverage" title="只扫描地表。热区是建筑线索，选定后再精确识别。">
+        <progress max={Math.max(1, total)} value={done} aria-label="已读取地表区块" />
+        <span>
+          {phase} {done} / {total}
+        </span>
+      </div>
+      {restored > 0 && <span>续读 {restored}</span>}
+      {atlas.restricted > 0 && (
+        <span className="wb-warning" title="方块实体有冲突的区块可浏览，禁止提取。">
+          仅浏览 {atlas.restricted} 块
+        </span>
+      )}
+      {!finished && (
+        <>
+          <select
+            aria-label="后台补图速度"
+            value={pace}
+            onChange={(e) => configure(paused, e.target.value as Pace)}
+          >
+            <option value="slow">低速</option>
+            <option value="normal">标准</option>
+            <option value="fast">快速</option>
+          </select>
+          <ToolButton
+            compact
+            label={paused ? '继续补图' : '暂停补图'}
+            icon={paused ? Play : Pause}
+            onClick={() => configure(!paused, pace)}
+          />
+        </>
+      )}
+      {failed > 0 && (
+        <span className="wb-warning" title={diagnostic}>
+          未读 {failed} 项
+        </span>
+      )}
+      {volatile && (
+        <span className="wb-warning" title="本地缓存不可用或已满，重新打开后会重新扫描">
+          仅本次缓存
+        </span>
+      )}
+    </div>
+  );
+}

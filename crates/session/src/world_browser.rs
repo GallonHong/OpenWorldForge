@@ -1,5 +1,9 @@
 //! Read-only file snapshots, wholly independent of the editable desktop workspace.
 //! Binary request: u32 LE JSON length, UTF-8 metadata, then ordered raw members.
+mod background;
+mod district;
+mod exposure;
+mod extraction;
 use crate::voxels::{Preview, render_cached};
 use owf_formats::{
     Volume,
@@ -33,7 +37,15 @@ struct Query {
     token: u64,
     center: Coord,
     mesh: bool,
+    #[serde(rename = "meshY")]
+    mesh_y: Option<i32>,
+    #[serde(rename = "keepOnEmpty", default)]
+    keep_on_empty: bool,
     records: Vec<(Coord, usize)>,
+    /// Extra Java records after the exact published-window byte prefix.
+    /// An empty list requests a wider pull from a pinned Bedrock index.
+    district: Option<Vec<(Coord, usize)>>,
+    extract: Option<extraction::Request>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +63,8 @@ pub struct Surface {
     pub status: &'static str,
     pub diagnostic: Option<&'static str>,
     pub top: Vec<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_y: Option<Vec<i32>>,
     pub ids: Vec<u16>,
 }
 #[derive(Serialize)]
@@ -61,13 +75,29 @@ pub struct Snapshot {
     pub tiles: Vec<Surface>,
     pub palette: Vec<String>,
     pub preview: Option<Preview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extraction: Option<std::result::Result<extraction::Extracted, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation: Option<std::result::Result<extraction::Observation, String>>,
     pub mesh_error: Option<&'static str>,
+}
+
+// At most one bounded Java window is retained for an exact byte comparison.
+// Bedrock is already pinned to an immutable index by the active source token.
+struct Published {
+    generation: u64,
+    center: Coord,
+    records: Vec<(Coord, usize)>,
+    payload: Vec<u8>,
 }
 
 #[derive(Default)]
 struct State {
     generation: u64,
     cancelled: u64,
+    district_generation: u64,
+    district_cancelled: bool,
+    published: Option<Published>,
     active: Option<(u64, Option<Arc<BedrockIndex>>)>,
 }
 
@@ -127,12 +157,17 @@ impl Browser {
     }
     pub fn cancel(&self, generation: u64) -> Result<()> {
         let mut s = self.lock()?;
+        if generation == s.district_generation {
+            s.district_cancelled = true;
+            return Ok(());
+        }
         s.cancelled = s.cancelled.max(generation);
         // A cancelled open may already have finished before its reply reached the webview.
         if s.active
             .as_ref()
             .is_some_and(|(token, _)| *token == generation)
         {
+            s.published = None;
             s.active = None;
         }
         Ok(())
@@ -140,6 +175,7 @@ impl Browser {
     pub fn close(&self, token: u64) -> Result<()> {
         let mut s = self.lock()?;
         if s.active.as_ref().is_some_and(|(k, _)| *k == token) {
+            s.published = None;
             s.active = None;
             s.cancelled = s.cancelled.max(s.generation);
         }
@@ -203,34 +239,59 @@ impl Browser {
         if current.generation != generation || generation <= current.cancelled {
             return Err(CANCELLED);
         }
+        current.published = None;
         current.active = Some((generation, db));
         Ok(result)
     }
 
     pub fn window(&self, data: &[u8]) -> Result<Snapshot> {
-        let (
-            Query {
-                generation,
-                token,
-                center,
-                mesh,
-                records,
-            },
-            mut body,
-        ) = frame(data, MAX_WINDOW)?;
+        let (query, mut body) = frame::<Query>(data, MAX_WINDOW)?;
+        if (query.mesh_y.is_some() || query.keep_on_empty) && !query.mesh {
+            return Err("高度层仅用于只读三维预览");
+        }
+        if query.district.is_some() {
+            return self.district(query, body);
+        }
+        let Query {
+            generation,
+            token,
+            center,
+            mesh,
+            mesh_y,
+            keep_on_empty,
+            records,
+            extract,
+            ..
+        } = query;
         if records.len() > 9 || center.iter().any(|n| n.unsigned_abs() > 1_875_000) {
             return Err("只读窗口坐标或区块数量越界");
         }
         let db = self.begin(generation, Some(token))?;
         let cancelled = || self.stale(generation);
+        if let Some(req) = &extract
+            && (mesh
+                || !self.lock()?.published.as_ref().is_some_and(|v| {
+                    v.generation == req.generation
+                        && v.center == center
+                        && v.records == records
+                        && v.payload == body
+                }))
+        {
+            return Err("窗口或原始来源已变化，请刷新后重新提取");
+        }
+        let payload = body;
         let result = if let Some(index) = db {
             if !records.is_empty() || !body.is_empty() {
                 return Err("基岩窗口不接受 Java 记录");
             }
-            index.window(center, cancelled)?
+            if extract.is_some() {
+                index.window(center, cancelled)?
+            } else {
+                index.browse_window(center, cancelled)?
+            }
         } else {
             let mut inputs = Vec::new();
-            for (at, size) in records {
+            for &(at, size) in &records {
                 if cancelled() {
                     return Err(CANCELLED);
                 }
@@ -242,6 +303,24 @@ impl Browser {
             java_window(center, inputs, cancelled)?
         };
         let volume = result.volume;
+        let extraction::Reply {
+            extraction,
+            observation,
+        } = extract
+            .map(|req| {
+                let [lo, hi] = req.bounds;
+                let conflict = result.tiles.iter().any(|t| {
+                    t.diagnostic == Some(BedrockIndex::DUPLICATE_ENTITY)
+                        && (lo[0].div_euclid(16)..=hi[0].div_euclid(16)).contains(&t.at[0])
+                        && (lo[2].div_euclid(16)..=hi[2].div_euclid(16)).contains(&t.at[1])
+                });
+                req.evaluate(
+                    &volume,
+                    conflict.then_some(BedrockIndex::DUPLICATE_ENTITY),
+                    cancelled,
+                )
+            })
+            .unwrap_or_default();
         let mut tiles = Vec::with_capacity(9);
         for tile in result.tiles {
             if cancelled() {
@@ -253,6 +332,7 @@ impl Browser {
                 status: tile.status,
                 diagnostic: tile.diagnostic,
                 top: vec![],
+                open_y: None,
                 ids: vec![],
             };
             if tile.status == "loaded" {
@@ -262,17 +342,51 @@ impl Browser {
         }
         let palette = volume.states.iter().map(|s| s.id().to_owned()).collect();
         let (preview, mesh_error) = if mesh && !volume.pages.is_empty() {
-            match render_cached(volume, i32::MIN, i32::MAX, &[], &BTreeSet::new(), false) {
+            let visibility = exposure::Exposure::build(&volume, center, &mut tiles, cancelled)?;
+            let rendered = match mesh_y {
+                Some(y) => render_cached(
+                    volume,
+                    y.saturating_sub(23),
+                    y,
+                    &[],
+                    &BTreeSet::new(),
+                    false,
+                ),
+                None => crate::voxels::render_filtered(
+                    volume,
+                    i32::MIN,
+                    i32::MAX,
+                    &[],
+                    &BTreeSet::new(),
+                    false,
+                    |at, face, kind| visibility.visible(at, face, kind),
+                ),
+            };
+            match rendered {
                 Ok(v) => (Some(v), None),
                 Err(reason) => (None, Some(reason)),
             }
         } else {
             (None, None)
         };
-        if cancelled() {
+        let mut current = self.lock()?;
+        if current.generation != generation || generation <= current.cancelled {
             return Err(CANCELLED);
         }
+        if extraction.is_none()
+            && observation.is_none()
+            && ((mesh_y.is_none() && !keep_on_empty) || preview.is_some())
+        {
+            current.published = Some(Published {
+                generation,
+                center,
+                records,
+                payload: payload.to_vec(),
+            });
+        }
         Ok(Snapshot {
+            extraction,
+            observation,
             token,
             generation,
             tiles,

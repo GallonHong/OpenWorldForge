@@ -1,4 +1,4 @@
-//! Every fixture is generated here. No player worlds, downloads or filesystem input.
+//! Every fixture is generated here. No player worlds or downloads.
 use flate2::{
     Compression,
     write::{DeflateEncoder, GzEncoder, ZlibEncoder},
@@ -8,10 +8,11 @@ use owf_formats::world_index::{
     BedrockIndex, Window, block_to_chunk, chunk_to_region, java_window,
 };
 use owf_world::block::PropertyValue;
-use std::{cell::Cell, collections::BTreeMap, io::Write};
+use std::{cell::Cell, io::Write};
 
-type Files = BTreeMap<String, Vec<u8>>;
-type Record = (Vec<u8>, Option<Vec<u8>>);
+#[path = "fixtures/leveldb.rs"]
+mod db;
+use db::{Files, Record, batch, crc, files, physical, var};
 fn status(w: &Window, at: [i32; 2]) -> &'static str {
     w.tiles.iter().find(|tile| tile.at == at).unwrap().status
 }
@@ -178,66 +179,6 @@ fn marker(i: usize) -> Vec<u8> {
     out.extend(palette("oak_stairs"));
     out
 }
-fn var(mut n: usize) -> Vec<u8> {
-    let mut out = vec![];
-    while n >= 128 {
-        out.push(n as u8 | 128);
-        n >>= 7
-    }
-    out.push(n as u8);
-    out
-}
-fn prefixed(value: &[u8]) -> Vec<u8> {
-    let mut out = var(value.len());
-    out.extend(value);
-    out
-}
-// Bitwise fixture generator independent of the reader's lookup table.
-fn crc(bytes: &[u8]) -> [u8; 4] {
-    let mut c = !0u32;
-    for b in bytes {
-        c ^= u32::from(*b);
-        for _ in 0..8 {
-            c = if c & 1 != 0 {
-                (c >> 1) ^ 0x82f63b78
-            } else {
-                c >> 1
-            }
-        }
-    }
-    (!c).rotate_right(15).wrapping_add(0xa282ead8).to_le_bytes()
-}
-fn physical(kind: u8, data: &[u8]) -> Vec<u8> {
-    let mut payload = vec![kind];
-    payload.extend(data);
-    let mut out = crc(&payload).to_vec();
-    out.extend((data.len() as u16).to_le_bytes());
-    out.extend(payload);
-    out
-}
-fn batch(seq: u64, records: &[Record]) -> Vec<u8> {
-    let mut out = seq.to_le_bytes().to_vec();
-    out.extend((records.len() as u32).to_le_bytes());
-    for (k, value) in records {
-        out.push(u8::from(value.is_some()));
-        out.extend(prefixed(k));
-        if let Some(v) = value {
-            out.extend(prefixed(v))
-        }
-    }
-    out
-}
-fn files(records: &[Record]) -> Files {
-    BTreeMap::from([
-        ("CURRENT".into(), b"MANIFEST-000001\n".to_vec()),
-        (
-            "MANIFEST-000001".into(),
-            physical(1, &[2, 4, 9, 0, 3, 6, 4, 12]),
-        ),
-        ("000004.log".into(), physical(1, &batch(10, records))),
-    ])
-}
-
 #[test]
 fn wal_v8_v9_negative_height_typed_palette_latest_wins_and_no_dimension_bleed() {
     let mut layers = solid(0, "stone");
@@ -400,6 +341,52 @@ fn with_table(codec: u8, records: &[Record]) -> Files {
 }
 
 #[test]
+fn staged_snapshot_over_64_mib_reads_active_table_and_log_without_retaining_them() {
+    use std::{collections::BTreeMap, fs::OpenOptions};
+    let mut opts = OpenOptions::new();
+    opts.create_new(true).read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(0).custom_flags(0x04000000);
+    }
+    let path = std::env::temp_dir().join(format!("owf-index-test-{}.tmp", std::process::id()));
+    let mut file = opts.open(&path).unwrap();
+    #[cfg(not(windows))]
+    std::fs::remove_file(&path).unwrap();
+    let mut offsets = BTreeMap::new();
+    let mut offset = 0u64;
+    let padding = batch(70, &[(b"unused".to_vec(), Some(vec![1; 32000]))]);
+    let mut record = physical(1, &padding);
+    record.resize(32768, 0);
+    for number in [6, 7] {
+        offsets.insert(format!("{number:06}.log"), (offset, 32 * 1024 * 1024));
+        for _ in 0..1024 {
+            file.write_all(&record).unwrap();
+            offset += record.len() as u64;
+        }
+    }
+    for (name, data) in with_table(4, &[(key(0, 0, 0, 0), Some(solid(0, "glass")))]) {
+        offsets.insert(name, (offset, data.len()));
+        file.write_all(&data).unwrap();
+        offset += data.len() as u64;
+    }
+    assert!(offset > 64 * 1024 * 1024);
+    let mut invalid = offsets.clone();
+    invalid.get_mut("CURRENT").unwrap().0 = 0;
+    assert!(BedrockIndex::open_staged(file.try_clone().unwrap(), invalid, || false).is_err());
+    assert!(
+        BedrockIndex::open_staged(file.try_clone().unwrap(), offsets.clone(), || true).is_err()
+    );
+    let index = BedrockIndex::open_staged(file, offsets, || false).unwrap();
+    assert!(index.approximate_bytes() < 1024);
+    assert_eq!(index.coordinates(), [[-1, -1], [0, 0]]);
+    let w = index.window([0, 0], || false).unwrap();
+    assert_eq!(id(&w, [-1, 1, -1]), "minecraft:stone");
+    assert_eq!(id(&w, [0, 1, 0]), "minecraft:glass");
+}
+
+#[test]
 fn raw_deflate_zlib_and_uncompressed_tables_obey_wal_tombstones() {
     for codec in [0, 2, 4] {
         let index = BedrockIndex::open(with_table(codec, &[]), || false).unwrap();
@@ -489,4 +476,101 @@ fn duplicate_table_numbers_and_ambiguous_sequences_are_rejected() {
             .coordinates()
             .is_empty()
     );
+}
+
+#[test]
+fn duplicate_entities_do_not_hide_invalid_records_or_bypass_the_entity_budget() {
+    let entity = |x, y| {
+        write_le_root(&NbtRoot {
+            name: String::new(),
+            entries: vec![
+                ("id".into(), N::String("Sign".into())),
+                ("x".into(), N::Int(x)),
+                ("y".into(), N::Int(y)),
+                ("z".into(), N::Int(0)),
+            ],
+        })
+        .unwrap()
+    };
+    let root = entity(0, 1);
+    let mut ek = vec![0; 8];
+    ek.push(49);
+    for extra in [
+        entity(16, 1),
+        entity(0, 2048),
+        vec![10, 0],
+        root.repeat(8191),
+    ] {
+        let mut values = root.repeat(2);
+        values.extend(extra);
+        let payload = batch(
+            10,
+            &[
+                (key(0, 0, 0, 0), Some(solid(0, "stone"))),
+                (ek.clone(), Some(values)),
+            ],
+        );
+        let mut log = Vec::new();
+        let parts = payload.chunks(32761);
+        let last = parts.len() - 1;
+        for (i, part) in parts.enumerate() {
+            let kind = match (i == 0, i == last) {
+                (true, true) => 1,
+                (true, false) => 2,
+                (false, false) => 3,
+                (false, true) => 4,
+            };
+            log.extend(physical(kind, part));
+        }
+        let mut rows = files(&[]);
+        rows.insert("000004.log".into(), log);
+        let index = BedrockIndex::open(rows, || false).unwrap();
+        let view = index.browse_window([0, 0], || false).unwrap();
+        assert_eq!(view.tiles[4].status, "corrupted");
+        assert_ne!(
+            view.tiles[4].diagnostic,
+            Some(BedrockIndex::DUPLICATE_ENTITY)
+        );
+        assert!(view.volume.known_pages.is_empty());
+    }
+}
+
+#[test]
+fn w05_bedrock_four_chunks_protect_only_affected_entity_and_second_layer_cells() {
+    let mut entity_key = key(0, 32, 4, 0);
+    entity_key.truncate(8);
+    entity_key.push(49);
+    let raw = write_le_root(&NbtRoot {
+        name: String::new(),
+        entries: vec![
+            ("id".into(), N::String("Sign".into())),
+            ("x".into(), N::Int(1)),
+            ("y".into(), N::Int(65)),
+            ("z".into(), N::Int(513)),
+        ],
+    })
+    .unwrap();
+    let mut layered = solid(4, "stone");
+    layered[1] = 2;
+    // A single non-air layer entry at local [15,1,0].
+    let second = marker(15 * 256 + 1);
+    layered.extend_from_slice(&second[2..]);
+    let db = BedrockIndex::open(
+        files(&[
+            (key(-1, 31, 4, 0), Some(solid(4, "stone"))),
+            (key(0, 31, 4, 0), Some(solid(4, "air"))),
+            (key(-1, 32, 4, 0), Some(layered)),
+            (key(0, 32, 4, 0), Some(solid(4, "stone"))),
+            (entity_key, Some(raw)),
+        ]),
+        || false,
+    )
+    .unwrap();
+    let w = db.window([0, 32], || false).unwrap();
+    assert_eq!(w.volume.known_pages.len(), 4);
+    assert_eq!(w.volume.secondary, 1);
+    assert!(w.volume.entity_cells.contains(&[1, 65, 513]));
+    assert!(!w.volume.entity_cells.contains(&[0, 65, 513]));
+    assert!(w.volume.extraction_losses.get([-1, 65, 512]).is_some());
+    assert!(w.volume.extraction_losses.get([-2, 65, 512]).is_none());
 }

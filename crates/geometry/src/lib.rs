@@ -58,6 +58,19 @@ pub fn mesh_visible(
     kinds: &[Kind],
     parts: &mut Vec<[u16; 4]>,
 ) -> Result<Vec<Quad>, &'static str> {
+    mesh_visible_if(grid, page, budget, kinds, parts, |_, _, _| true)
+}
+
+/// Optional view mask, applied before merging. The original grid still occludes
+/// neighbours, so hiding a cave cannot manufacture a selectable horizontal cut.
+pub fn mesh_visible_if(
+    grid: &SparseGrid<u16>,
+    page: [i32; 3],
+    budget: usize,
+    kinds: &[Kind],
+    parts: &mut Vec<[u16; 4]>,
+    visible: impl Fn([i32; 3], usize, Kind) -> bool,
+) -> Result<Vec<Quad>, &'static str> {
     let base = join(page, 0).ok_or("页坐标越界")?;
     // Include a one-cell halo so page boundaries don't emit hidden faces.
     let mut cells = [0u16; 18 * 18 * 18];
@@ -96,8 +109,15 @@ pub fn mesh_visible(
                     continue;
                 }
                 let kind = kinds.get(id as usize).copied().unwrap_or(Kind::Solid);
+                let at = || {
+                    let mut p = base;
+                    p[axis] += slice as i32;
+                    p[u] += (i % 16) as i32;
+                    p[v] += (i / 16) as i32;
+                    p
+                };
                 if kind == Kind::Partial {
-                    if face == 0 {
+                    if face == 0 && visible(at(), face, kind) {
                         if quads.len() + parts.len() >= budget {
                             return Err("异形方块过多，请缩小范围");
                         }
@@ -107,7 +127,9 @@ pub fn mesh_visible(
                 }
                 let adjacent = cells[neighbor];
                 let other = kinds.get(adjacent as usize).copied().unwrap_or(Kind::Solid);
-                if adjacent == 0 || (other != Kind::Solid && adjacent != id) {
+                if (adjacent == 0 || (other != Kind::Solid && adjacent != id))
+                    && visible(at(), face, kind)
+                {
                     *entry = id;
                 }
             }

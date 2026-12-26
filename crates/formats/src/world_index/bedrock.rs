@@ -6,25 +6,39 @@ use crate::nbt::{Tag, root_prefix};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct BedrockIndex {
-    entries: BTreeMap<Key, Location>,
+    entries: Vec<(Key, Location)>,
     bytes: usize,
 }
 
 impl BedrockIndex {
+    pub const DUPLICATE_ENTITY: &'static str = "基岩方块实体坐标重复，仅可浏览，禁止提取此区块";
     /// Input keys are basenames under db/. Only active files named by the
     /// manifest and current/previous WAL generations can contribute records.
     pub fn open(files: BTreeMap<String, Vec<u8>>, cancelled: impl Fn() -> bool) -> Result<Self> {
-        let entries = leveldb::open(files, &cancelled)?;
+        Self::from_entries(leveldb::open(files, &cancelled)?, &cancelled)
+    }
+
+    /// Accept only a host-owned, disposable read/write spool, never a source file.
+    pub fn open_staged(
+        file: std::fs::File,
+        files: BTreeMap<String, (u64, usize)>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self> {
+        Self::from_entries(leveldb::open_staged(file, files, &cancelled)?, &cancelled)
+    }
+
+    fn from_entries(entries: Vec<(Key, Location)>, cancelled: &impl Fn() -> bool) -> Result<Self> {
         let mut unique = BTreeSet::new();
         let mut bytes = std::mem::size_of::<Self>();
         for (key, loc) in &entries {
-            check(&cancelled)?;
+            check(cancelled)?;
             if key.at.iter().any(|n| n.checked_mul(16).is_none()) {
                 return Err("基岩区块坐标超出 i32 方块范围");
             }
-            bytes += std::mem::size_of::<(Key, Location)>() + 32;
-            if unique.insert(loc.bytes.as_ptr()) {
-                bytes += loc.bytes.len() + 16
+            bytes += std::mem::size_of::<(Key, Location)>();
+            let (address, resident) = loc.resident();
+            if unique.insert(address) {
+                bytes += resident + 16
             }
         }
         Ok(Self { entries, bytes })
@@ -36,34 +50,58 @@ impl BedrockIndex {
         self.bytes
     }
     pub fn coordinates(&self) -> Vec<Coord> {
-        self.entries
-            .keys()
-            .filter(|k| k.dimension == 0)
-            .map(|k| k.at)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
+        let mut result = Vec::new();
+        for (key, _) in &self.entries {
+            if key.dimension == 0 && key.y != 130 && result.last() != Some(&key.at) {
+                result.push(key.at);
+            }
+        }
+        result
     }
     pub fn dimensions(&self) -> Vec<i32> {
         self.entries
-            .keys()
-            .map(|k| k.dimension)
+            .iter()
+            .map(|(k, _)| k.dimension)
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect()
     }
     pub fn window(&self, center: Coord, cancelled: impl Fn() -> bool) -> Result<Window> {
+        self.read_window(center, cancelled, false)
+    }
+
+    /// Only for presentation. Never use this result as an extraction source.
+    pub fn browse_window(&self, center: Coord, cancelled: impl Fn() -> bool) -> Result<Window> {
+        self.read_window(center, cancelled, true)
+    }
+
+    fn read_window(
+        &self,
+        center: Coord,
+        cancelled: impl Fn() -> bool,
+        browse: bool,
+    ) -> Result<Window> {
         let mut cache = Cache::default();
         let mut budget = 32 * 1024 * 1024;
-        window(center, "bedrock", &cancelled, |at, world| {
+        let mut conflicts = BTreeSet::new();
+        let mut retained_entities = 0;
+        let mut retained_bytes = 0;
+        let mut result = window(center, "bedrock", &cancelled, |at, world| {
+            let mut versions = (!browse).then(BTreeMap::new);
             let key = |y| Key {
                 at,
                 dimension: 0,
                 y,
             };
             let mut found = false;
-            for (index, (key, loc)) in self.entries.range(key(-128)..=key(129)).enumerate() {
+            let first = self.entries.partition_point(|(k, _)| *k < key(-128));
+            let rest = &self.entries[first..];
+            let column = &rest[..rest.partition_point(|(k, _)| *k <= key(130))];
+            for (index, (key, loc)) in column.iter().enumerate() {
                 check(&cancelled)?;
+                if key.y == 130 {
+                    break;
+                }
                 if key.y > 127 {
                     if !found {
                         return Err(super::NO_SECTIONS);
@@ -78,12 +116,92 @@ impl BedrockIndex {
                     return Err("基岩窗口子区块总量超过 32 MiB");
                 }
                 budget -= data.len();
-                section(world, key, data, &cancelled)?;
+                section(world, key, data, versions.as_mut(), &cancelled)?;
                 found = true;
+            }
+            if let Some((_, loc)) = column.last().filter(|(k, _)| k.y == 130) {
+                let mut count = retained_entities;
+                let mut bytes = retained_bytes;
+                let mut duplicate = false;
+                let mut data = cache.value(loc)?;
+                budget = budget
+                    .checked_sub(data.len())
+                    .ok_or("基岩窗口实体超出读取预算")?;
+                while !data.is_empty() {
+                    check(&cancelled)?;
+                    let before = data;
+                    let root = root_prefix(&mut data, true)?;
+                    let pos = [
+                        root.field("x")?.number()?,
+                        root.field("y")?.number()?,
+                        root.field("z")?.number()?,
+                    ];
+                    count += 1;
+                    if super::block_to_chunk([pos[0], pos[2]]) != at
+                        || i8::try_from(pos[1].div_euclid(16)).is_err()
+                        || count > 8192
+                    {
+                        return Err("基岩方块实体坐标越界或数量超限");
+                    }
+                    duplicate |= !world.entity_cells.insert(pos);
+                    if let Some(versions) = &versions {
+                        let raw = &before[..before.len() - data.len()];
+                        if raw.len() > 64 * 1024 || bytes + raw.len() > 8 * 1024 * 1024 {
+                            world
+                                .extraction_losses
+                                .insert(pos, "基岩实体数据超过保留预算");
+                            continue;
+                        }
+                        bytes += raw.len();
+                        let kind = root
+                            .field("id")
+                            .and_then(Tag::text)
+                            .ok()
+                            .filter(|s| {
+                                s.len() <= 96
+                                    && s.bytes()
+                                        .all(|b| b.is_ascii_alphanumeric() || b"_:.-".contains(&b))
+                            })
+                            .unwrap_or_default();
+                        let y = pos[1].div_euclid(16) as i16;
+                        let version = world
+                            .grid
+                            .get(pos)
+                            .and_then(|id| versions.get(&(y, *id)))
+                            .copied()
+                            .filter(|v| *v > 0);
+                        world.bedrock_entities.insert(
+                            pos,
+                            crate::BedrockEntity {
+                                kind: kind.into(),
+                                raw: raw.into(),
+                                version,
+                            },
+                        );
+                    }
+                }
+                // Do not downgrade a truncated record, invalid coordinate or a
+                // budget error following a duplicate. Count all roots, not cells.
+                if duplicate {
+                    if !browse {
+                        return Err(Self::DUPLICATE_ENTITY);
+                    }
+                    conflicts.insert(at);
+                }
+                if found {
+                    retained_entities = count;
+                    retained_bytes = bytes;
+                }
             }
             world.chunks += usize::from(found);
             Ok(found)
-        })
+        })?;
+        for tile in &mut result.tiles {
+            if tile.status == "loaded" && conflicts.contains(&tile.at) {
+                tile.diagnostic = Some(Self::DUPLICATE_ENTITY);
+            }
+        }
+        Ok(result)
     }
 }
 
@@ -91,6 +209,7 @@ fn section(
     world: &mut Volume,
     key: &Key,
     mut data: &[u8],
+    mut versions: Option<&mut BTreeMap<(i16, u16), i32>>,
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
     let version = byte(&mut data)?;
@@ -138,8 +257,48 @@ fn section(
             }
             entries.push(entry);
         }
-        let ids = world.palette(&Tag::List(entries), false)?;
-        if bits == 0 && ids == [0] {
+        let reserved = entries
+            .iter()
+            .map(|entry| Ok(entry.field("name")?.text()? == "minecraft:structure_void"))
+            .collect::<Result<Vec<_>>>()?;
+        let entries = Tag::List(entries);
+        let ids = world.palette(&entries, false)?;
+        if layer == 0
+            && let Some(map) = versions.as_mut()
+        {
+            for (&id, entry) in ids.iter().zip(entries.list()?) {
+                let fields = entry.map()?;
+                let version = match fields.get("version") {
+                    Some(Tag::Int(v))
+                        if *v > 0
+                            && fields.len() == 3
+                            && entry.field("states")?.map()?.values().all(|v| {
+                                matches!(v, Tag::Int(_) | Tag::Byte(0 | 1) | Tag::Text(_))
+                            }) =>
+                    {
+                        *v
+                    }
+                    _ => 0,
+                };
+                world
+                    .bedrock_versions
+                    .entry(id)
+                    .and_modify(|old| {
+                        if *old != version {
+                            *old = 0
+                        }
+                    })
+                    .or_insert(version);
+                map.entry((key.y, id))
+                    .and_modify(|v| {
+                        if *v != version {
+                            *v = 0
+                        }
+                    })
+                    .or_insert(version);
+            }
+        }
+        if bits == 0 && ids == [0] && !reserved[0] {
             continue;
         }
         for i in 0..4096 {
@@ -151,7 +310,7 @@ fn section(
                 ((word >> ((i % per_word) * bits)) & ((1 << bits) - 1)) as usize
             };
             let id = *ids.get(index).ok_or("基岩调色板编号越界")?;
-            if id == 0 {
+            if id == 0 && !reserved[index] {
                 continue;
             }
             // Bedrock XZY: Y is fastest. This differs from OWF's page order.
@@ -160,6 +319,17 @@ fn section(
                 y * 16 + (i & 15) as i32,
                 z * 16 + ((i >> 4) & 15) as i32,
             ];
+            if reserved[index] {
+                world
+                    .extraction_losses
+                    .insert(at, "结构空位不能转换成显式空气");
+                continue;
+            }
+            if layer > 0 {
+                world
+                    .extraction_losses
+                    .insert(at, "基岩附加层尚不能无损提取");
+            }
             if layer > 0 && world.grid.get(at).is_some() {
                 world.secondary += 1
             } else {

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "seed": 1898,
+  "regions": [
+    {
+      "id": 1,
+      "name": "北部山脉",
+      "kind": "mountain",
+      "outer": [
+        [-65, 0],
+        [0, 0],
+        [0, 20]
+      ],
+      "holes": [],
+      "enabled": true,
+      "boundary": "natural",
+      "deviation": 4,
+      "feather": 14,
+      "seed": 1899,
+      "height": 32,
+      "level": 65,
+      "depth": 7,
+      "density": 36
+    }
+  ]
+}

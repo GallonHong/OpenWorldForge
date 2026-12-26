@@ -6,6 +6,7 @@ export const sourceLimits = {
   expanded: 256 * MiB,
   level: 4 * MiB,
   db: 64 * MiB,
+  stagedDb: 256 * MiB,
   dbFile: 32 * MiB,
   dbCount: 4096,
   headers: 64,

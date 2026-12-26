@@ -1,0 +1,309 @@
+import type { DesktopWorld, SurfaceRegion } from './desktop';
+import { chunkKey } from './coords';
+import { SurfaceAtlas, summarize, type Point2, type Stamp } from './surface-atlas';
+import { openSurfaceStore, type SurfaceStore } from './surface-store';
+
+type Reader = Pick<DesktopWorld, 'surfaceIndex' | 'scanWindow'>;
+type RegionJobs = { x: number; z: number; key: string; jobs: Map<number, number[]> };
+export type Pace = 'slow' | 'normal' | 'fast';
+export interface SurveyState {
+  atlas: SurfaceAtlas;
+  total: number;
+  done: number;
+  restored: number;
+  failed: number;
+  diagnostic?: string;
+  indexing: boolean;
+  paused: boolean;
+  pace: Pace;
+  volatile: boolean;
+  finished: boolean;
+}
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const validStamp = (s: Stamp) =>
+  s &&
+  Number.isInteger(s.index) &&
+  s.index >= 0 &&
+  s.index < 1024 &&
+  Number.isInteger(s.height) &&
+  s.height >= -2147483648 &&
+  s.height <= 2147483647 &&
+  Number.isInteger(s.evidence) &&
+  s.evidence >= 0 &&
+  s.evidence <= 255 &&
+  (s.restricted === undefined || typeof s.restricted === 'boolean') &&
+  s.rgb instanceof Uint32Array &&
+  s.rgb.length === 16;
+export function planRegion(
+  r: SurfaceRegion,
+  restored: readonly Stamp[],
+  atlas: SurfaceAtlas,
+  cacheKey = '',
+) {
+  const [x, z] = r.region;
+  const remaining = new Set(r.chunks.map(([cx, cz]) => (cx & 31) + (cz & 31) * 32));
+  atlas.index(x, z, remaining, !!r.diagnostic, cacheKey);
+  for (const s of restored) {
+    if (validStamp(s) && remaining.delete(s.index)) atlas.add(x, z, s);
+  }
+  const jobs = new Map<number, number[]>();
+  for (const i of remaining) {
+    const id = Math.floor((i % 32) / 3) + Math.floor(i / 96) * 11;
+    let list = jobs.get(id);
+    if (!list) jobs.set(id, (list = []));
+    list.push(i);
+  }
+  return jobs;
+}
+// Deterministic dispersed samples, then fill gaps. Near the camera, jump straight
+// to the nearest missing job instead of walking there one window at a time.
+export class SurfaceSurvey {
+  readonly atlas = new SurfaceAtlas();
+  private readonly lifetime = new AbortController();
+  private readonly queue = new Map<string, RegionJobs>();
+  private pending?: AbortController;
+  private state: SurveyState = {
+    atlas: this.atlas,
+    total: 0,
+    done: 0,
+    restored: 0,
+    failed: 0,
+    indexing: true,
+    paused: false,
+    pace: 'normal',
+    volatile: false,
+    finished: false,
+  };
+  private busy = false;
+  private focus: Point2 = [0, 0];
+  private ahead: Point2 = [0, 0];
+  private pass = 0;
+  private last = -Infinity;
+  private cache?: SurfaceStore;
+  private requested?: string;
+  private reading?: string;
+  private wake?: () => void;
+  constructor(
+    private reader: Reader,
+    private color: (id: string) => number,
+    private update: (s: SurveyState) => void,
+    private open: () => Promise<SurfaceStore> = openSurfaceStore,
+  ) {}
+  private emit(force = false) {
+    if (this.lifetime.signal.aborted) return;
+    const now = performance.now();
+    if (!force && now - this.last < 150) return;
+    this.last = now;
+    this.update({ ...this.state, done: this.atlas.count });
+  }
+  setFocus(at: Point2, busy = false) {
+    if (this.lifetime.signal.aborted) return;
+    this.busy = busy;
+    this.requested = undefined;
+    if (!busy) {
+      const dx = at[0] - this.focus[0],
+        dz = at[1] - this.focus[1];
+      const d = Math.hypot(dx, dz);
+      this.ahead = d > 0 && d <= 64 ? [at[0] + (dx * 48) / d, at[1] + (dz * 48) / d] : at;
+      this.focus = at;
+      const key = this.atlas.focus(at);
+      if (key && this.cache && this.reading !== key) {
+        this.requested = key;
+        if (!this.reading) void this.restoreFocus();
+      }
+    }
+    if (busy) this.pending?.abort();
+    this.wake?.();
+  }
+  // One in-flight read and one replaceable destination, even during rapid travel.
+  private async restoreFocus() {
+    while (this.requested && this.cache && !this.lifetime.signal.aborted) {
+      const key = this.requested;
+      this.requested = undefined;
+      this.reading = key;
+      let rows: Stamp[];
+      try {
+        rows = await this.cache.read(key);
+      } catch {
+        // An optional refinement failure leaves the coarse sheet usable.
+        continue;
+      } finally {
+        this.reading = undefined;
+      }
+      if (this.lifetime.signal.aborted || this.busy || !this.cache) return;
+      if (this.atlas.restoreDetail(key, rows.filter(validStamp))) this.emit(true);
+    }
+  }
+  configure(paused: boolean, pace: Pace) {
+    this.state.paused = paused;
+    this.state.pace = pace;
+    if (paused) this.pending?.abort();
+    this.wake?.();
+    this.emit(true);
+  }
+  close() {
+    this.lifetime.abort();
+    this.requested = undefined;
+    this.pending?.abort();
+    this.wake?.();
+    this.cache?.close();
+    this.cache = undefined;
+    this.queue.clear();
+  }
+  private unavailable() {
+    this.cache?.close();
+    this.cache = undefined;
+    this.state.volatile = true;
+  }
+  private fail(reason: unknown, count = 1) {
+    this.state.failed += count;
+    this.state.diagnostic ??= reason instanceof Error ? reason.message : String(reason);
+  }
+  private async index(r: SurfaceRegion) {
+    const [x, z] = r.region;
+    if (r.diagnostic) this.fail(r.diagnostic);
+    const key = r.fingerprint ? 'v3/main/' + r.fingerprint + '/' + chunkKey(x, z) : '';
+    let previous: Stamp[] = [];
+    if (this.cache && key) {
+      try {
+        previous = await this.cache.read(key);
+      } catch {
+        this.unavailable();
+      }
+    }
+    this.lifetime.signal.throwIfAborted();
+    const before = this.atlas.count;
+    const jobs = planRegion(r, previous, this.atlas, key);
+    this.state.total += r.chunks.length;
+    this.state.restored += this.atlas.count - before;
+    if (jobs.size) this.queue.set(chunkKey(x, z), { x, z, key, jobs });
+    this.wake?.();
+    this.emit();
+    while ((this.busy || this.state.paused) && !this.lifetime.signal.aborted) await sleep(60);
+    this.lifetime.signal.throwIfAborted();
+  }
+  private choose() {
+    const [x, z] = this.pass % 4 === 2 ? this.ahead : this.focus;
+    let region = this.queue.values().next().value!;
+    let id: number | undefined;
+    if (this.pass % 4 !== 3) {
+      let best = 128 ** 2;
+      const a = Math.floor(x / 512),
+        b = Math.floor(z / 512);
+      for (let u = a - 1; u <= a + 1; u++)
+        for (let v = b - 1; v <= b + 1; v++) {
+          const r = this.queue.get(chunkKey(u, v));
+          if (!r) continue;
+          for (const j of r.jobs.keys()) {
+            const d =
+              (u * 512 + (j % 11) * 48 + 24 - x) ** 2 +
+              (v * 512 + Math.floor(j / 11) * 48 + 24 - z) ** 2;
+            if (d < best) {
+              best = d;
+              region = r;
+              id = j;
+            }
+          }
+        }
+    }
+    if (id === undefined) {
+      const ids = Array.from(region.jobs.keys());
+      id = ids[(this.pass * 47 + Math.floor(ids.length / 2)) % ids.length]!;
+    }
+    return { region, id };
+  }
+  private async step() {
+    const { region: r, id } = this.choose();
+    const indices = r.jobs.get(id)!;
+    const x = r.x * 32 + (id % 11) * 3 + 1,
+      z = r.z * 32 + Math.floor(id / 11) * 3 + 1;
+    const request = new AbortController();
+    this.pending = request;
+    const stamps: Stamp[] = [];
+    try {
+      const coord = (n: number) => n * 16 + 8;
+      const tiles = await this.reader.scanWindow(coord(x), coord(z), request.signal);
+      if (request.signal.aborted) return;
+      for (const i of indices) {
+        const tile = tiles.find(
+          (t) => t.chunkX === r.x * 32 + (i % 32) && t.chunkZ === r.z * 32 + (i >> 5),
+        );
+        if (tile?.status !== 'loaded') {
+          this.atlas.failure(r.x, r.z, i, tile?.status === 'unsupported');
+          this.fail(tile?.diagnostic ?? '索引与读取结果不一致');
+          continue;
+        }
+        try {
+          const s = summarize(tile, this.color);
+          this.atlas.add(r.x, r.z, s);
+          stamps.push(s);
+        } catch (e) {
+          this.atlas.failure(r.x, r.z, i);
+          this.fail(e);
+        }
+      }
+    } catch (e) {
+      if (request.signal.aborted) return;
+      for (const i of indices) this.atlas.failure(r.x, r.z, i);
+      this.fail(e, indices.length);
+    } finally {
+      this.pending = undefined;
+    }
+    r.jobs.delete(id);
+    const key = chunkKey(r.x, r.z);
+    this.queue.delete(key);
+    if (r.jobs.size) this.queue.set(key, r);
+    this.pass++;
+    if (this.cache && r.key && stamps.length) {
+      try {
+        await this.cache.save(r.key, stamps);
+      } catch {
+        this.unavailable();
+      }
+    }
+    this.emit();
+  }
+  async run() {
+    const signal = this.lifetime.signal;
+    this.emit(true);
+    try {
+      this.cache = await this.open();
+    } catch {
+      this.unavailable();
+    }
+    if (signal.aborted) {
+      this.cache?.close();
+      return;
+    }
+    const indexing = this.reader
+      .surfaceIndex(
+        signal,
+        (r) => this.index(r),
+        () => this.focus,
+      )
+      .catch((e) => {
+        if (!signal.aborted) this.fail(e);
+      })
+      .finally(() => {
+        this.state.indexing = false;
+        this.wake?.();
+        this.emit(true);
+      });
+    while (!signal.aborted && (this.state.indexing || this.queue.size)) {
+      if (this.busy || this.state.paused || !this.queue.size) {
+        await new Promise<void>((resolve) => {
+          this.wake = resolve;
+        });
+        this.wake = undefined;
+        continue;
+      }
+      await this.step();
+      if (this.queue.size) await sleep({ slow: 250, normal: 48, fast: 4 }[this.state.pace]);
+    }
+    await indexing;
+    this.state.finished = true;
+    this.emit(true);
+    // The owner calls close() when the world session ends. Focus revisits
+    // still need the verified checkpoints after background scanning finishes.
+  }
+}

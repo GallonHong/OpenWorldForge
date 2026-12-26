@@ -6,22 +6,27 @@ import {
   type Input,
   type Progress,
 } from './source-input';
-import { javaReader } from './source-java';
+import { inspectJavaRegion, javaReader, type SurfaceRegion } from './source-java';
 import { readLevel } from './source-level';
 
 export type { WorldChunkRead } from './source-java';
 export { sourceLimits } from './source-input';
 
 export interface WorldSource extends ReturnType<typeof javaReader> {
+  inspectRegion(region: [number, number], signal: AbortSignal): Promise<SurfaceRegion>;
+  scanRecords: ReturnType<typeof javaReader>['readWindow'];
   descriptor: WorldSourceDescriptor;
+  levelDigest: string;
+  dataVersion?: number;
   dimensions: string[];
   spawn: [number, number];
   regions: [number, number][];
   warnings: string[];
   dbFiles?: Map<string, Uint8Array>;
+  stagedDb?: boolean;
 }
 
-async function digest(bytes: Uint8Array) {
+export async function digest(bytes: Uint8Array) {
   const hash = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
   return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
 }
@@ -42,7 +47,15 @@ function rootFiles(files: Map<string, Input>) {
   }
   return root;
 }
-async function database(root: Map<string, Input>, signal: AbortSignal, progress: Progress) {
+type Stage = (name: string, data: Uint8Array) => Promise<void>;
+async function database(
+  root: Map<string, Input>,
+  signal: AbortSignal,
+  progress: Progress,
+  components: string[],
+  verify: boolean,
+  stage?: Stage,
+) {
   const current = root.get('db/CURRENT');
   if (!current || current.size > 128) throw new Error('基岩 db/CURRENT 缺失或大小无效');
   const bytes = await current.read(signal);
@@ -59,22 +72,39 @@ async function database(root: Map<string, Input>, signal: AbortSignal, progress:
     if (file.size > sourceLimits.dbFile) throw new Error('基岩数据库单文件超过 32 MiB');
     total += file.size;
   }
-  if (total > sourceLimits.db) throw new Error('基岩数据库快照超过 64 MiB');
-  const db = new Map([['CURRENT', bytes]]);
-  let loaded = bytes.length;
-  for (const [path, file] of selected) {
+  if (total > sourceLimits.stagedDb) throw new Error('基岩数据库分段快照超过 256 MiB');
+  const stagedDb = total > sourceLimits.db;
+  const dbFiles = new Map<string, Uint8Array>();
+  let loaded = 0;
+  const entries: [string, Input][] = [['db/CURRENT', current], ...selected];
+  const hashes = new Map<string, string>();
+  for (const [path, file] of entries) {
     progress(`建立基岩只读快照 ${loaded} / ${total} 字节`);
     signal.throwIfAborted();
-    db.set(path.slice(3), await file.read(signal));
+    const name = path.slice(3);
+    const data = file === current ? bytes : await file.read(signal);
+    const hash = await digest(data);
+    hashes.set(path, hash);
+    components.push(name, hash);
+    if (stagedDb) await stage?.(name, data);
+    else dbFiles.set(name, data);
     loaded += file.size;
   }
-  return db;
+  if (verify) {
+    for (const [path, file] of entries) {
+      signal.throwIfAborted();
+      if ((await digest(await file.read(signal))) !== hashes.get(path))
+        throw new SourceChanged(path);
+    }
+  }
+  return { dbFiles, stagedDb };
 }
 
 export async function openWorldSource(
   files: readonly File[],
   signal: AbortSignal,
   onProgress: Progress = () => {},
+  stage?: Stage,
 ): Promise<WorldSource> {
   signal.throwIfAborted();
   onProgress('核对所选世界文件');
@@ -90,11 +120,17 @@ export async function openWorldSource(
     const dimensions = new Set(['overworld']);
     const regions: [number, number][] = [];
     const terrain = new Map<string, Input>();
+    let modernOverworld: boolean | undefined;
     let db = false;
     for (const [path, input] of root) {
       if (path.startsWith('db/')) db = true;
-      const match = /^region\/(r\.(-?\d+)\.(-?\d+)\.mca)$/.exec(path);
+      const match =
+        /^(?:dimensions\/minecraft\/overworld\/)?region\/(r\.(-?\d+)\.(-?\d+)\.mca)$/.exec(path);
       if (match) {
+        const modern = path.startsWith('dimensions/');
+        if (modernOverworld !== undefined && modernOverworld !== modern)
+          throw new Error('同时发现两套主世界区域目录，请选择单一来源');
+        modernOverworld = modern;
         const x = Number(match[2]),
           z = Number(match[3]);
         if (
@@ -108,7 +144,7 @@ export async function openWorldSource(
       if (/^DIM-1\/region\/r\..+\.mca$/.test(path)) dimensions.add('nether');
       if (/^DIM1\/region\/r\..+\.mca$/.test(path)) dimensions.add('end');
       const custom = /^dimensions\/([^/]+)\/(.+)\/region\/r\..+\.mca$/.exec(path);
-      if (custom) dimensions.add(custom[1] + ':' + custom[2]);
+      if (custom && !match) dimensions.add(custom[1] + ':' + custom[2]);
     }
     const java = terrain.size > 0;
     regions.sort(([x, z], [a, b]) => x - a || z - b);
@@ -118,7 +154,7 @@ export async function openWorldSource(
       warnings.push('发现锁文件，无法判断游戏是否正在运行。请仅使用已关闭的存档或导出副本');
     if (!java && !indexed.archive)
       warnings.push(
-        '基岩目录为所选文件的内存快照，浏览器无法核验系统文件锁，请关闭游戏或改用 .mcworld',
+        '基岩目录使用所选文件的只读快照，浏览器无法核验系统文件锁，请关闭游戏或改用 .mcworld',
       );
     const raw = await level.read(signal);
     const meta = await readLevel(raw, java, signal, warnings).catch((error) => {
@@ -126,20 +162,12 @@ export async function openWorldSource(
       throw new Error('level.dat 解析失败：' + String(error));
     });
     const components = [await digest(raw)];
-    const dbFiles = java ? undefined : await database(root, signal, onProgress);
-    if (dbFiles) {
-      for (const [name, bytes] of dbFiles) {
-        signal.throwIfAborted();
-        components.push(name, await digest(bytes));
-      }
-      if (!indexed.archive) {
-        for (const [name, bytes] of [['level.dat', raw] as const, ...dbFiles]) {
-          const input = root.get(name === 'level.dat' ? name : 'db/' + name)!;
-          const again = await input.read(signal);
-          if (!again.every((value, i) => bytes[i] === value) || again.length !== bytes.length)
-            throw new SourceChanged(name);
-        }
-      }
+    const databaseInput = java
+      ? undefined
+      : await database(root, signal, onProgress, components, !indexed.archive, stage);
+    if (databaseInput) {
+      if (!indexed.archive && (await digest(await level.read(signal))) !== components[0])
+        throw new SourceChanged('level.dat');
     } else {
       // Provisional source identity: do not read every region or chunk just to open the map.
       for (const [name, input] of [...terrain].sort(([a], [b]) => a.localeCompare(b)))
@@ -155,16 +183,29 @@ export async function openWorldSource(
       readOnly: true,
     };
     const reader = javaReader(terrain);
+    const scanReader = javaReader(terrain);
     onProgress(java ? `已索引 ${terrain.size} 个主世界区域` : '已建立基岩只读快照');
     signal.throwIfAborted();
     return {
       descriptor,
+      levelDigest: components[0]!,
+      dataVersion: meta.dataVersion,
       dimensions: [...dimensions],
       spawn: meta.spawn,
       regions,
       warnings,
-      dbFiles,
+      ...databaseInput,
       cacheStats: reader.cacheStats,
+      scanRecords: scanReader.readWindow,
+      inspectRegion(region, s) {
+        return inspectJavaRegion(
+          terrain.get(`r.${region[0]}.${region[1]}.mca`),
+          region,
+          components[0]!,
+          digest,
+          s,
+        );
+      },
       async readWindow(x, z, s) {
         s.throwIfAborted();
         if (!java) throw new Error('请通过基岩只读索引请求窗口');

@@ -116,6 +116,18 @@ import { FreeBuildWorkbench, StructureExportForm } from './free-build';
 import { useBuild } from './free-build/useBuild';
 import { outputProjectStructure } from '../../../packages/client/src/free-build/output';
 import { WorldBrowser } from './world-browser';
+import { ExtractionStudio } from './extraction/ExtractionStudio';
+import { recognitionSample } from '../../../packages/client/src/extraction/recognition-samples';
+import { digest as sourceDigest } from '../../../packages/client/src/world-browser/source';
+import {
+  slot as extractionSlot,
+  exampleShops,
+  extractSelection,
+  sourceBlocks,
+  type Snapshot,
+} from '../../../packages/client/src/extraction';
+import { WorldPlanStudio, saveWorldPlan } from './world-planning/WorldPlanStudio';
+import { worldPlanInput, type PlanDocument } from '@owf/client';
 import { PlanningPanel } from './PlanningPanel';
 import { DistrictRuntime } from './district-graph';
 import './style.css';
@@ -128,6 +140,8 @@ type DialogName =
   | '新建工程'
   | '导出新结构'
   | '浏览完整世界'
+  | '世界规划'
+  | '单栋提取'
   | '选址与智能放置'
   | '街区生成图';
 const modes = [
@@ -207,6 +221,8 @@ function App() {
   const [connection, setConnection] = useState<Connection>();
   const [error, setError] = useState<string>();
   const [grid, setGrid] = useState(true);
+  const [autoLod, setAutoLod] = useState(true);
+  const [planDirty, setPlanDirty] = useState(false);
   const [lighting, light] = useState<'lit' | 'unlit'>('lit');
   const [wire, setWire] = useState(false);
   const [view, setView] = useState<View>('iso');
@@ -231,6 +247,8 @@ function App() {
   const workspace = useWorkspace();
   const { visible: sidebar, toggle: toggleSidebar } = workspace;
   const [dialog, setDialog] = useState<DialogName>();
+  const [extracted, setExtracted] = useState<Snapshot>();
+  const [smart, setSmart] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [librarySelection, setLibrarySelection] = useState<{ id: number; target: XYZ }>();
   const masters = useRef(new Map<number, LinkedSource>());
@@ -245,7 +263,7 @@ function App() {
   const ready = !!connection && !error;
   const desktop = connection?.source === 'desktop';
   const closeGuard = useRef({ busy, changed: false });
-  closeGuard.current = { busy, changed: !!edit?.dirty || !!pending };
+  closeGuard.current = { busy, changed: !!edit?.dirty || !!pending || planDirty };
   useEffect(() => {
     if (!desktop) return;
     const listen = guardDesktopClose(() => {
@@ -255,7 +273,7 @@ function App() {
       }
       return (
         !closeGuard.current.changed ||
-        window.confirm('当前工程有未保存的修改或预览。放弃修改并关闭？')
+        window.confirm('当前工程有未保存的修改、草稿或预览。放弃修改并关闭？')
       );
     });
     void listen.catch(() => setLoadError('无法开启关闭提醒，请及时另存工程。'));
@@ -290,11 +308,85 @@ function App() {
       selectedSummary.totalCells !==
         activeBox.min.reduce((p, v, i) => p * (activeBox.max[i]! - v + 1), 1));
   const [libraryNote, setLibraryNote] = useState('');
-  function openStudio(name: '浏览完整世界' | '选址与智能放置' | '导出新结构' | '街区生成图') {
+  function openStudio(
+    name: '浏览完整世界' | '世界规划' | '选址与智能放置' | '导出新结构' | '街区生成图',
+  ) {
     if (busy || pending || selection.checking) return;
     viewer.current?.cancelBuildStroke();
     setLoadError('');
     setDialog(name);
+  }
+  function inspectBuilding(src: Snapshot, automatic = false) {
+    setSmart(automatic);
+    sourceBlocks(src);
+    viewer.current?.cancelBuildStroke();
+    setLibraryOpen(false);
+    setExtracted(src);
+    setDialog('单栋提取');
+  }
+  async function currentSnapshot(spec: Parameters<typeof extractSelection>[2]) {
+    if (!world || !edit) throw Error('工程已关闭');
+    const src = await extractSelection(edit.token, edit.revision, spec, world.input.name);
+    const input = world.input;
+    // Persist only a digest. Distinguish separate projects containing an identical selection.
+    const project =
+      input.projectFolder ??
+      (input.bytes.length ? await sourceDigest(input.bytes) : src.fingerprint);
+    src.fingerprint = await sourceDigest(
+      new TextEncoder().encode(JSON.stringify([input.name, project])),
+    );
+    return src;
+  }
+  async function inspectNearbyObject() {
+    if (!world || !edit || !activeBox || busy || pending || selection.checking) return;
+    const point = activeBox.min;
+    const bounds = projectBounds ?? world.data;
+    const min = point.map((n, i) => Math.max(n - 8, bounds.min[i]!)) as XYZ;
+    const max = point.map((n, i) => Math.min(n + 8, bounds.max[i]!)) as XYZ;
+    setBusy(true);
+    setLoadError('');
+    try {
+      const selection = selectionStep(undefined, null, { min, max }, 'replace', false);
+      const src = await currentSnapshot(selection);
+      const focusSlot = extractionSlot(point, src.size, src.min);
+      if (!src.cells.some(([i, p]) => i === focusSlot && p > 0))
+        throw Error('请先点中一件家具或装饰的实心方块');
+      inspectBuilding({ ...src, focusSlot }, true);
+    } catch (e) {
+      setLoadError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function extractActive(automatic = false) {
+    if (!edit || !world || !activeBox || busy || pending || selection.checking) return;
+    const spec =
+      selection.selected?.spec ?? selectionStep(undefined, null, activeBox, 'replace', false);
+    setBusy(true);
+    setLoadError('');
+    try {
+      inspectBuilding(await currentSnapshot(spec), automatic);
+    } catch (e) {
+      setLoadError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function closeExtraction() {
+    setDialog(undefined);
+    setExtracted(undefined);
+  }
+  async function openExtractedCopy(file: File) {
+    if (busy || pending || !mayLeave()) return;
+    setBusy(true);
+    try {
+      const input = await fileInput(file);
+      const data = await loadPreview(input);
+      switchWorld({ input, data });
+      closeExtraction();
+    } finally {
+      setBusy(false);
+    }
   }
   function toggleBuild() {
     if (!edit || busy || pending) return;
@@ -792,6 +884,20 @@ function App() {
       true,
     );
   }
+  async function openPlanCopy(doc: PlanDocument) {
+    if (busy || pending || !mayLeave()) return;
+    setBusy(true);
+    try {
+      const input = await worldPlanInput(doc);
+      saveWorldPlan(doc);
+      const data = await loadPreview(input);
+      switchWorld({ input, data });
+      setDialog(undefined);
+      setNotice('已打开独立的河谷规划蓝图 · 可编辑并另存');
+    } finally {
+      setBusy(false);
+    }
+  }
   async function openWorld(
     request: Promise<VoxelInput> | VoxelInput,
     slice?: Slice,
@@ -877,6 +983,9 @@ function App() {
   useEffect(() => {
     viewer.current?.showGrid(grid);
   }, [grid]);
+  useEffect(() => {
+    viewer.current?.setLod(autoLod);
+  }, [autoLod]);
   useEffect(() => {
     viewer.current?.setDisplay(display);
   }, [display]);
@@ -1075,7 +1184,48 @@ function App() {
               ...(desktop
                 ? [
                     { label: '新建工程…', run: newDialog, disabled: busy || !!pending },
+                    {
+                      label: '世界规划…',
+                      run: () => openStudio('世界规划'),
+                      disabled: busy || !!pending,
+                    },
                     { label: '打开世界或结构…', run: () => files.current?.click(), disabled: busy },
+                    {
+                      label: '提取当前选区…',
+                      run: () => void extractActive(),
+                      disabled: !edit || !activeBox || busy || !!pending || selection.checking,
+                    },
+                    {
+                      label: '智能识别当前选区…',
+                      run: () => void extractActive(true),
+                      disabled: !edit || !activeBox || busy || !!pending || selection.checking,
+                    },
+                    {
+                      label: '识别点中内饰 · 周围 8 格',
+                      run: () => void inspectNearbyObject(),
+                      disabled:
+                        !edit ||
+                        !activeBox ||
+                        !activeBox.min.every((v, i) => v === activeBox.max[i]) ||
+                        busy ||
+                        !!pending ||
+                        selection.checking,
+                    },
+                    {
+                      label: '智能识别 · 连排商街',
+                      run: () => inspectBuilding(recognitionSample('shops'), true),
+                      disabled: busy || !!pending,
+                    },
+                    {
+                      label: '智能识别 · 靠墙书桌',
+                      run: () => inspectBuilding(recognitionSample('desk'), true),
+                      disabled: busy || !!pending,
+                    },
+                    {
+                      label: '共墙双店 · 分栋示例',
+                      run: () => inspectBuilding(exampleShops(true)),
+                      disabled: busy || !!pending,
+                    },
                     {
                       label: '浏览完整世界…',
                       run: () => openStudio('浏览完整世界'),
@@ -1141,6 +1291,12 @@ function App() {
                 shortcut: 'L',
                 run: toggleWire,
                 disabled: !ready,
+              },
+              {
+                label: '远景自动 LOD',
+                checked: autoLod,
+                run: () => setAutoLod((value) => !value),
+                disabled: !ready || wire,
               },
               { label: '复位视角', shortcut: 'Home', run: () => orient('iso'), disabled: !ready },
               {
@@ -1863,10 +2019,28 @@ function App() {
           <code className="saved-path">{saved}</code>
         </Dialog>
       )}
-      {dialog === '浏览完整世界' ? (
+      {dialog === '单栋提取' && extracted ? (
+        <ExtractionStudio
+          src={extracted}
+          library={libraryStore.current ?? undefined}
+          smart={smart}
+          onClose={closeExtraction}
+          onOpen={openExtractedCopy}
+          onStore={async (name, bytes) => {
+            if (!libraryStore.current) throw new Error('素材库不可用');
+            await libraryStore.current.addAsset({ name, bytes, tags: ['建筑提取'] });
+          }}
+        />
+      ) : dialog === '世界规划' ? (
+        <WorldPlanStudio
+          onClose={() => setDialog(undefined)}
+          onCopy={openPlanCopy}
+          onDirty={setPlanDirty}
+        />
+      ) : dialog === '浏览完整世界' ? (
         <Dialog title={dialog} onClose={() => setDialog(undefined)}>
           <div className="world-window">
-            <WorldBrowser onClose={() => setDialog(undefined)} />
+            <WorldBrowser onExtract={inspectBuilding} onClose={() => setDialog(undefined)} />
           </div>
         </Dialog>
       ) : dialog === '街区生成图' && world && edit ? (

@@ -5,6 +5,8 @@ import { createWorkplane, validWorkplane, type Workplane } from './workplane';
 import { shapeFaces, type DrawQuad } from './shapes';
 import { buildTextures, faceUV, type Textures } from './textures';
 import type { PackSource } from '@owf/client';
+import { pageLod, type LodCamera, type LodStats } from './lod';
+import { terrainProxy } from './lod-surface';
 
 export type BlockHit = { at: XYZ; page: XYZ; local: XYZ; face: number; state: number };
 const tones: [RegExp, number][] = [
@@ -49,6 +51,7 @@ export function locateCell(page: XYZ, q: DrawQuad, point: T.Vector3): BlockHit {
   return { at, page, local, face: q[3], state: q[6] };
 }
 
+const faceShade = [0.81, 0.86, 0.6, 1, 0.77, 0.91];
 export function pageGeometry(quads: DrawQuad[], colors: T.Color[]) {
   const geo = new T.BufferGeometry();
   const pos = new Float32Array(quads.length * 12),
@@ -62,7 +65,7 @@ export function pageGeometry(quads: DrawQuad[], colors: T.Color[]) {
       v = (axis + 2) % 3,
       positive = q[3] % 2;
     const offset = i * 4;
-    const shade = [0.81, 0.86, 0.6, 1, 0.77, 0.91][q[3]]!;
+    const shade = faceShade[q[3]]!;
     const color = colors[q[6]]!;
     for (let k = 0; k < 4; k++) {
       const j = (offset + k) * 3;
@@ -110,6 +113,7 @@ export function buildVoxels(
   }
   const wire = new T.MeshBasicMaterial({ vertexColors: true, wireframe: true });
   let textures: Textures | undefined;
+  let disposed = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   const atlas = { value: null as T.DataArrayTexture | null };
   const frame = { value: 0 };
@@ -174,7 +178,7 @@ export function buildVoxels(
     quads.forEach(add);
     for (const part of parts ?? []) shapeFaces(part, world.palette[part[3]]!).forEach(add);
     return [
-      { at, quads: opaque, blend: false },
+      { at, quads: opaque, blend: false, terrain: !blended.length && !parts?.length },
       { at, quads: blended, blend: true },
     ].filter((p) => p.quads.length);
   });
@@ -187,6 +191,50 @@ export function buildVoxels(
     group.add(mesh);
     return mesh;
   });
+  // With a small scene (or just one detailed building) leave the original
+  // geometry and its buffers alone at every zoom level.
+  const large =
+    world.pages.length >= 8 &&
+    Math.max(world.max[0] - world.min[0] + 1, world.max[2] - world.min[2] + 1) >= 48;
+  const fullTriangles = batches.reduce((n, b) => n + 2 * b.quads.length, 0);
+  const lod = meshes.map((mesh, i) => {
+    const batch = batches[i]!;
+    if (!large || batch.blend || batch.quads.length < 2) return;
+    return pageLod(mesh, batch.quads, () => {
+      const quads = batch.terrain && terrainProxy(batch.quads, world.palette);
+      return quads ? { geometry: pageGeometry(quads, colors), quads } : null;
+    });
+  });
+  // The group is anchored once and never transformed. These CPU-only ray
+  // targets share the original buffers, including when a proxy is drawn.
+  const targets = meshes.map((mesh, i) => {
+    if (!lod[i]) return mesh;
+    const target = new T.Mesh(mesh.geometry, mesh.material);
+    target.userData = mesh.userData;
+    target.position.copy(mesh.position);
+    target.updateMatrixWorld();
+    return target;
+  });
+  function updateLod(
+    camera: LodCamera,
+    height: number,
+    enabled: boolean,
+    invalidateShadows?: () => void,
+  ): LodStats {
+    let simplified = 0,
+      visibleTriangles = fullTriangles;
+    for (const [i, page] of lod.entries()) {
+      if (!page) continue;
+      const before = meshes[i]!.geometry;
+      // Textures may have cutouts even on a nominally solid block. Retain
+      // exact positions and UVs while still culling back-facing directions.
+      const saved = page.update(camera, height, enabled, !textures);
+      if (before !== meshes[i]!.geometry) invalidateShadows?.();
+      if (saved > 0) simplified++;
+      visibleTriangles -= saved;
+    }
+    return { total: world.pages.length, simplified, fullTriangles, visibleTriangles };
+  }
   const box = new T.Box3().setFromObject(group);
   const workplane = plane && createWorkplane(plane, anchor);
   if (workplane) {
@@ -209,7 +257,7 @@ export function buildVoxels(
     return new T.Box3(min, min.clone().addScalar(1));
   }
   function pick(ray: T.Raycaster) {
-    const hit = ray.intersectObjects(meshes, false)[0];
+    const hit = ray.intersectObjects(targets, false)[0];
     if (!hit || hit.faceIndex == null) return null;
     const page = batches[hit.object.userData.page]!;
     const q = page.quads[Math.floor(hit.faceIndex / 2)]!;
@@ -217,23 +265,44 @@ export function buildVoxels(
   }
   return {
     workplane,
+    updateLod,
     group,
     anchor,
     rangeBox,
     box,
     cellBox,
+    // Detached annotation previews have one cell per face and no LOD proxies.
+    // Recolour in place so a new mask doesn't rebuild geometry or ray targets.
+    tintUnitFaces(colorAt: (x: number, y: number, z: number) => number | undefined) {
+      const tint = new T.Color();
+      for (const [i, mesh] of targets.entries()) {
+        const { at, quads } = batches[i]!;
+        const attr = mesh.geometry.getAttribute('color');
+        for (let j = 0; j < quads.length; j++) {
+          const q = quads[j]!;
+          if (q[4] > 1 || q[5] > 1) continue;
+          const hex = colorAt(at[0] * 16 + q[0], at[1] * 16 + q[1], at[2] * 16 + q[2]);
+          const base = colors[q[6]]!;
+          if (hex === undefined) tint.copy(base);
+          else tint.setHex(hex).lerp(base, 0.13);
+          tint.multiplyScalar(faceShade[q[3]]!);
+          for (let v = j * 4; v < j * 4 + 4; v++) attr.setXYZ(v, tint.r, tint.g, tint.b);
+        }
+        attr.needsUpdate = true;
+      }
+    },
     async applyPacks(packs: readonly PackSource[], limit: number, signal: AbortSignal) {
       const next = packs.length
         ? await buildTextures({ ...world, pages: batches }, packs, limit, signal)
         : undefined;
-      if (signal.aborted) {
+      if (signal.aborted || disposed) {
         next?.pixels.dispose();
         return;
       }
       reset();
       textures = next;
       atlas.value = next?.pixels ?? null;
-      for (const [i, mesh] of meshes.entries()) {
+      for (const [i, mesh] of targets.entries()) {
         const attr = mesh.geometry.getAttribute('surface');
         const uv = mesh.geometry.getAttribute('uv');
         batches[i]!.quads.forEach((q, j) => {
@@ -294,9 +363,11 @@ export function buildVoxels(
       }
     },
     dispose() {
+      disposed = true;
       reset();
       workplane?.dispose();
-      for (const mesh of meshes) mesh.geometry.dispose();
+      for (const page of lod) page?.dispose();
+      for (const mesh of targets) mesh.geometry.dispose();
       lit.dispose();
       glass.dispose();
       glassFlat.dispose();

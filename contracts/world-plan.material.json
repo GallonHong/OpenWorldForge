@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "seed": 1898,
+  "regions": [
+    {
+      "id": 1,
+      "name": "含孔坡地",
+      "kind": "material",
+      "outer": [
+        [-16, -16],
+        [16, -16],
+        [16, 16],
+        [-16, 16]
+      ],
+      "holes": [
+        [
+          [-2, -2],
+          [2, -2],
+          [2, 2],
+          [-2, 2]
+        ]
+      ],
+      "enabled": true,
+      "boundary": "exact",
+      "deviation": 0,
+      "feather": 0,
+      "seed": 1902,
+      "height": 32,
+      "level": 65,
+      "depth": 7,
+      "density": 36,
+      "graph": {
+        "version": 1,
+        "seed": 1898,
+        "enabled": true,
+        "bypass": false,
+        "minSlope": 0,
+        "edges": [
+          ["height", "slope"],
+          ["slope", "mask"],
+          ["range", "mask"],
+          ["mask", "palette"],
+          ["palette", "output"]
+        ],
+        "pool": [
+          {
+            "id": "minecraft:stone",
+            "weight": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "name": "临河道路",
+      "kind": "road",
+      "outer": [
+        [-25, 10],
+        [25, 10],
+        [25, 12],
+        [-25, 12]
+      ],
+      "holes": [],
+      "enabled": true,
+      "boundary": "exact",
+      "deviation": 0,
+      "feather": 0,
+      "seed": 1902,
+      "height": 32,
+      "level": 65,
+      "depth": 7,
+      "density": 36
+    }
+  ]
+}

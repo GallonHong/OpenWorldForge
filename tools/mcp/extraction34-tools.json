@@ -1,0 +1,153 @@
+{
+  "list_candidates": {
+    "description": "列出当前范围内的候选、批次号和修订号。写操作必须沿用此次返回的 batchId 与 revision。",
+    "args": {
+      "offset": "offset?",
+      "limit": "limit?"
+    }
+  },
+  "inspect_candidate": {
+    "description": "读取指定候选的局部复核信息。未决归属须保留。",
+    "args": {
+      "candidateId": "id"
+    }
+  },
+  "scan_region": {
+    "description": "仅在用户授权的当前范围内重新识别。有人工纠错时禁止覆盖。",
+    "args": {
+      "batchId": "id",
+      "opId": "id",
+      "revision": "revision"
+    }
+  },
+  "observe": {
+    "description": "第一步，只读观察。返回可选点编号和当前修订。指定 targetId 看原候选，不指定就看整个选区。可传 view 取图，剖切时 axis 和 level 必须成对。",
+    "args": {
+      "targetId": "id?",
+      "view": "view?",
+      "axis": "axis?",
+      "level": "coordinate?"
+    }
+  },
+  "point": {
+    "description": "第二步，用 observe 在同一 targetId 下返回的编号圈一个目标。无 targetId 时只用全局编号。positive 至少一个，negative 排邻物，shared 标共墙。每次传完整三组编号，不能重复或传 XYZ。autoFill 是含已有点的总数上限，最大 64。新建时省略 candidateId，细化才传已有蒙版编号。结果待人工确认。",
+    "args": {
+      "batchId": "id",
+      "opId": "id",
+      "revision": "revision",
+      "positive": "pins",
+      "negative": "extraPins?",
+      "shared": "extraPins?",
+      "candidateId": "id?",
+      "targetId": "id?",
+      "autoFill": "pinBudget?"
+    }
+  },
+  "review": {
+    "description": "第三步，只读复核。candidateId 填 point 返回的蒙版编号，可用 targetId 对照原候选，传 view 看图。需要纠正时再用 point 提交完整点组。此动作不确认、不入库。",
+    "args": {
+      "candidateId": "id",
+      "targetId": "id?",
+      "view": "view?"
+    }
+  },
+  "guide_mask": {
+    "description": "用世界 XYZ 实心格给一个目标创建或细化三维蒙版。positive 为同一目标，negative 排除邻物，shared 保留共墙点。每次提交完整点集，合计最多 64 点。细化须给蒙版 candidateId。结果待人工确认。",
+    "args": {
+      "batchId": "id",
+      "opId": "id",
+      "revision": "revision",
+      "candidateId": "id?",
+      "positive": "anchors",
+      "negative": "extraAnchors?",
+      "shared": "extraAnchors?"
+    }
+  },
+  "select_by_seeds": {
+    "description": "输入世界格坐标。单点查找家具，多点拆分指定 candidateId。使用当前修订。",
+    "args": {
+      "batchId": "id",
+      "opId": "id",
+      "revision": "revision",
+      "candidateId": "id?",
+      "seeds": "seeds"
+    }
+  },
+  "merge_selection": {
+    "description": "合并指定的多个候选。只调整提取归属，不修改世界。",
+    "args": {
+      "batchId": "id",
+      "opId": "id",
+      "revision": "revision",
+      "candidateIds": "group"
+    }
+  },
+  "mark_shared": {
+    "description": "将指定世界格标记为多个候选共享。保留其他区域的确认状态。",
+    "args": {
+      "batchId": "id",
+      "opId": "id",
+      "revision": "revision",
+      "candidateIds": "group",
+      "points": "points"
+    }
+  },
+  "subtract_selection": {
+    "description": "从指定候选扣除世界格，不删除源方块。",
+    "args": {
+      "batchId": "id",
+      "opId": "id",
+      "revision": "revision",
+      "candidateId": "id",
+      "points": "points"
+    }
+  },
+  "store_candidates": {
+    "description": "把当前任务中允许入库的候选加入本机素材库。超时先查批次，重试沿用完全相同参数和 opId。",
+    "args": {
+      "batchId": "id",
+      "opId": "id",
+      "revision": "revision",
+      "candidateIds": "ids"
+    }
+  },
+  "get_batch": {
+    "description": "查看当前授权任务的进度与操作回执。断线重连后先查询。",
+    "args": {
+      "batchId": "id?"
+    }
+  },
+  "stop_batch": {
+    "description": "停止指定批次尚未完成的处理。已完成项目保留回执。",
+    "args": {
+      "batchId": "id",
+      "opId": "id",
+      "revision": "revision"
+    }
+  },
+  "undo_batch": {
+    "description": "按操作记录撤销指定提取批次。遇到后续修改请交给玩家复核。",
+    "args": {
+      "batchId": "id",
+      "opId": "id",
+      "revision": "revision"
+    }
+  },
+  "capture_slice": {
+    "description": "对候选或当前范围做正交观察。可同时传 axis 与整数世界坐标 level 剖切。",
+    "args": {
+      "candidateId": "id?",
+      "view": "view",
+      "axis": "axis?",
+      "level": "coordinate?"
+    }
+  },
+  "resolve_pixel": {
+    "description": "根据当前 frameId 反查左上角为原点的整数像素。未命中或被遮挡处未知。",
+    "args": {
+      "frameId": "id",
+      "x": "pixel",
+      "y": "pixel"
+    }
+  }
+}

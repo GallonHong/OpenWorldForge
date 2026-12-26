@@ -6,6 +6,84 @@
 
 桌面客户端通过只读 Tauri 命令 `bootstrap` 读取协议版本、引擎版本和页边长。协议 v1 见 [JSON Schema](../contracts/bootstrap.schema.json) 与[共享响应样本](../contracts/bootstrap.example.json)。浏览器模式读取此样本，桌面模式只接受真实 IPC 数据。协议不匹配时显示错误。后端测试与样本比较，前端测试用 Ajv 和运行时校验分别验证合法与错误输入。
 
+## 世界规划草稿 v1 与远景细节
+
+[草稿 Schema](../contracts/world-plan.schema.json) · [河谷样本](../contracts/world-plan.example.json) · [越界拒绝](../contracts/world-plan.invalid.json) · [Rust 实现](../crates/session/src/world_plan.rs) · [客户端](../packages/client/src/world-plan.ts)
+
+桌面版草稿由 `version`、无符号 32 位示例世界种子和有序区域组成。草稿在本机独立保存。每个区域保留独立种子与所有用途的参数，切换用途不丢旧参数。此版示例把世界种子和区域种子分别放入 64 位采样种子的高、低半部。已有工程的 64 位种子及地形历史没有改动。
+
+- 范围固定在 X、Z 各 `[−64,64)`，顶点是 `[−64,64]` 的整数格边，判定取列中心。区域 ID 唯一，所有轮廓和孔洞都要校验，不能自交、贴边或互相穿越。显式孔洞不参与该区域，其他层可独立覆盖。具体上限和枚举见 Schema。Rust 另查拓扑、总顶点数和编号冲突。
+- `world_plan_map`、`world_plan_mesh`、`world_plan_copy` 接收同一份 `doc` 和递增的 `generation`。规划时钟独立于街区生成图，新的请求使旧任务失效。`world_plan_cancel` 按代次取消。四个命令均不持有打开工程的写入句柄。
+- 俯视图按 X 最快、Z 次之返回 16,384 个 `[地面Y, 水面Y或null, 树位, 城镇预留, 外泄风险]`。求值多读一格外圈。先算山体、湖床与水面，再按最终坡差、邻域和预留区筛树。风险结果可预览。冲突水位、低岸、未知邻列进入诊断。
+- 三维响应沿用只读 `VoxelPreview`。生成副本时用同一份高精度体素，传输 `offset`、`height`、`palette` 和有序竖向连续段 `[局部X, 局部Z, 起始Y偏移, 长度, 调色板索引]`。空气隐式保留，客户端拒绝越界或重叠，再由 Archivox 编码并走现有 `schematicInput → loadPreview`。不信任前端生成的可写方块列表。
+- LOD 只影响已加载网格的显示。远景启用条件为至少 8 页且水平跨度至少 48 格。按正交缩放或透视下每页最近深度估算每格 CSS 像素，≤3.5 进入远景，≥4.5 恢复近景。几何简化保留页边与材质边界，透明面不参与方向裁剪。开启资源包时保留原始位置和 UV。统计只表示主颜色通道在视锥裁剪前的网格数量，不代表帧率、显存或可读世界范围。
+
+### 规划区域的可选材质图
+
+[笔刷与避让样本](../contracts/world-plan.material.json)沿用草稿 v1。用途增加 `road` 和 `material`。`graph` 为可选的六节点有向图，连线最多 16 条，材料池最多 8 项。图描述可以保存未接完的端口，求值前由 [Rust](../crates/world/src/materials.rs) 复核必需端口、边类型和环路。允许范围直连加权选块，或通过坡度和蒙版筛选。无命中、空池和总权重为零不改原材质。
+
+`world_plan_map` 保留五元组，并返回同序的 `materials`、`roads`、`diagnostics` 与 `stats`。后者报告材质列、树位、重算页和复用页。最近一份成功的 128² 结果按 64 页缓存。比较输入时计入几何、邻接外圈、孔洞、材质和生态依赖。过期或取消不能发布缓存。三维及蓝图重用全精度地表决策，体素网格仍完整生成。
+
+## 提取窗口、分栋归属和副本
+
+- `world_window` 可附有界的提取请求。编辑器入口 `extract_building` 接收工程令牌、修订和原有选区操作序列。两条路径都在 Rust 解算真实格成员。[传输结构](../packages/client/src/world-browser/extraction.ts)使用 `i = x + sizeX × (z + sizeZ × y)`，内部为相对坐标。非空气、显式空气和扣除孔洞互斥，未加载列不得补成空气。
+- 原窗口复核绕过客户端缓存重读来源，按选区窗口指纹校验恢复。书签保存坐标、扣除范围和指纹，不保存方块。Java 方块实体按相对索引传输 NBT，入库前由 Archivox 重写局部 Pos 并回读。Bedrock 稀疏结构复用原调色板、编码和回读路径，孔洞写为 −1，附加水与不支持的实体明确拒绝。
+- `separate_buildings` 只接收实心世界坐标和两个种子。按六邻接最短距离返回对应输入顺序的归属、双侧距离和候选边。归属 0 代表待核，1 和 2 分别代表 A、B，3 表示人工确认的共享，4 表示排除。等距或两侧都不可达的格子保留待核。种子冲突、重复坐标、超预算及过期选区均拒绝。
+- 确认后可独立导出或打包。Java 孔洞经 `minecraft:structure_void` 交给既有 OWF 素材解码器处理，其他工具的放置语义需单验。批次中的 `manifest.json` 保存原始点序、归属和纠错事件，每个子目录内有副本、四张正交图和 `capture.json`。锚点及正逆平移记录在清单中，不旋转方块状态。宿主 `save_extraction` 只接收限长字节，在固定导出目录独占新建文件，不能指定任意路径。
+
+### P0 大地图导航与局部复核
+
+- [提取协议](../packages/client/src/world-browser/extraction.ts)在 `extract` 中增加可选 `geometry` 与 `mode`。缺省继续走旧严格入口。开启几何识别时必须显式选择 `mode`，Java 只允许 `lossless`，基岩另有 `building` 和 `training`。改变模式或范围后重新核对。提取、预检和保存副本的职责分开。
+- `restricted` 与 `stripped` 均为使用原始选框编号的 [格子, 原因] 数组，前者代表可见但不能迁移的实心格，后者代表已按模式简化的实体。两者不重叠，裁剪时随成员重排。缺页、无效数据和重复实体冲突不会因选择几何识别而变成可用方块。整栋保存前须检查最终成员与配对依赖，原框中不相干的受阻格不影响其他对象。
+- `entityTypes`、`entityVersions` 分别记录相关基岩实体的类型及原生状态版本，`entities` 保留允许迁移的内容。Java `entityPairs` 记录成对双箱的原始槽位。基岩几何快照使用会话内 `nativeProof` 复核来源，原位成员、状态、模式、版本、实体与依赖必须匹配。最多缓存 8 份、合计估算 24 MiB，过期须重新核对。不把凭证传给 MCP、断点或标注文件。对照见[实体回归](../crates/session/tests/p0_bedrock_entities.rs)。
+- [同版编码](../crates/session/src/editing/extraction/snapshot.rs)保留源格上的实际状态。基岩 `building` 和 `training` 输出增加顶层 `owf_migration`，标明模式及省略项。读回复查范围、调色板、实体、缺失标记和每个源格。训练模式禁止入库。场景编辑和单格新建沿用各自规则。
+
+- 读取窗口时，`extract.observe=true` 要求只读诊断。返回 `observation`，不能同时返回 `extraction`。跨窗沿用原记录和来源复核。观察不更新已发布窗口，不创建素材或断点。程序只向用户建议范围，写入前仍要用严格提取重新核对。
+- `observation.Ok` 在原始选区的局部线性坐标下增加 `blocked: [index, reason][]`。已知格、扣除格与受阻格互斥且覆盖全部体积。受阻格不进入实体负载和识别输入，不能当作空气、负例或普通扣除格。缺页、同格冲突、非法 NBT 和超预算仍阻止观察。
+- `inspect_observation` 使用独立的单任务识别通道，读取当前已知格，不接收编辑历史，也不触发普通编辑会话或 MCP 授权。较新的预检或 `cancel_observation` 可以终止旧代次。预检返回的包围范围只作建议，不能用它直接生成资产。协议样例见 [窗口回归](../crates/session/tests/world_browser.rs)与[客户端防误用测试](../packages/client/src/world-browser/roof-scope.test.ts)。
+
+- 前台 `world_window` 保留已发布窗口的校验与提取语义。可选的整数 `meshY` 只用于三维剖切，显示闭区间 [Y−23, Y]。`keepOnEmpty` 用于连续漫游，空落点不能取代原有可提取窗口。远景像素不进入拾取或写入。
+- 后台 `world_surface_index` 枚举当前基岩主世界的区块。Java 通过区域表枚举。`world_surface` 与 `world_surface_cancel` 独立处理一个只读地表窗口，禁止携带网格、提取或街区写入请求。旧来源令牌与取消结果不得发布。索引过大时 `world_db_stage` 以成员为单位暂存数据库，按同一代次结束或放弃，调用方不能指定本机落盘路径。
+- [地表调度器](../packages/client/src/world-browser/survey.ts)按地图内容、区域、维度和版本校验 IndexedDB 缓存。只缓存颜色、高度、热区证据与仅浏览标记。失败项不记为已读。前台窗口是选取和提取的唯一来源。基岩同坐标实体冲突时，可浏览项为 `loaded` 且含 `diagnostic`，严格提取和恢复仍需重新核验。
+- [独立分界校验](../crates/world/src/recognition/buildings/audit.rs)检查原始成员、墙段与室内通路。满足条件的自动纠错无需个人再点确认，原有手工锁、截断和冲突仍有约束力。共用下层用 `kind=space` 表示。MCP 清单增加 `count`、`leaf` 和跨页的 `leafTotal`，详情用 `sharedCount` 及 `sharedWith` 报告同一父级的实际格交集。自动放行不产生人工训练标签。
+
+### P1-34 智能选择与批次
+
+- 跨窗时，`world_window` 在已发布窗口记录后追加 `district` 需要的区块。沿用来源令牌、窗口字节复核和取消代次，Java 本次记录总量最多 16 MiB，基岩读取当前索引。水平各轴最多 128 格，外框体积最多 65,536。未知区不补空气。
+- [识别会话](../crates/session/src/recognition.rs)的 `start_recognition` 输入范围、状态调色板和含空气的已知格，孔洞不进入成员集合。`review_candidates` 绑定 scope、revision 和操作。对象使用独立 id、可选 parent、kind、源格集合、证据和 reasons。父级保留自己的方块，共享通过多个引用表示。incomplete 为真必须扩大范围重新取样。
+- 操作使用原快照索引。只在观察窗口内把世界坐标换为索引。缩放、截面、投影编号和 LOD 不改变真实坐标。手工修正优先，MCP 不能确认待核项。撤销重做、纠错、批量入库和本地文件输出各自保持边界。
+- 批次断点在本机 IndexedDB 记录操作日志、内容标识、待办和成功回执，不保存原世界、原始地图字节或 MCP 密钥。还原时先重放当前分支，再逐条校验可选的 `redoHistory`，栈末是下一条重做。旧断点缺省为空。自动编辑不得丢弃未重做的人工操作。每个新入库操作的索引、版本、结构字节与回执在同一事务提交。重试沿用原操作号。重新建批具有独立身份。
+- [MCP 参数目录](../tools/mcp/extraction34-tools.json)由本机桥和 Node 适配器共用。写请求须包括 batchId、revision 和 opId。旧连接和跨批请求拒绝，重复请求不会产生第二份素材。校验使用[引导测试](../tools/mcp/guide34.test.mjs)及[桌面测试](../tests/desktop.spec.ts)，示例输入见[街区与家具](../packages/client/src/extraction/recognition-samples.ts)。
+
+### 街区分析与回框
+
+- `inspect_district(generation, bounds, tiles)` 和局部预检共享取消代次。外框含两端，X 和 Z 每轴最多 256 格，Y 最多 512 格，总体积不超过 1,000,000 格。最多 64 片，含重叠总读取不超过 2,000,000 格，单片仍受前述单件预算限制。桌面按水平轴切片，邻片重叠两列，保留原扣除和识别模式。
+- 每片为 `{min,size,palette,values,restricted?}`。X 最快，`values` 全长，0 是显式空气，正数为调色板索引，−1 为扣除，−2 为受阻未知。可识别但不能直接迁移的实心格另列在 `restricted`。各片必须连通、完整覆盖，重叠位置的方块状态、扣除和限制必须一致。
+- 只读返回 `{items,known,holes,blocked,overlap,tiles}`，每项包含 `id,parent,kind,name,count,box,incomplete,restricted,notes`。ID 仅在本次分析中定位，不能用作候选 ID 提交或保存。回框后必须重新走单件读取、实体检查和识别。见[测试和范围](qa/P0-DISTRICT.md)。
+
+### 三维蒙版与本地纠错记录
+
+- 可选的候选 `suggested` 使用原窗口的 `positive`、`negative`、`shared` 索引。用户发起 `op="suggest"` 并给出一个原候选 ID，无需附带点位。Rust 复制原候选的成员与约束，新蒙版独立待核，不覆盖原件。撤销与重做保持原始分支。轨迹中建议步骤的来源为 `automatic`。MCP 可以经对象详情读取对应的 `suggestedPins` 世界坐标并使用 `guide_mask`，也可使用下述编号路径。
+- [编号路径](qa/P0-MCP-ANCHORS.md)复用 `review_candidates`。只读 `recognition_advice(scope,revision,targetId?,candidateId?)` 分别支持观察和蒙版复核，`targetId` 只能指原候选，`candidateId` 只能指蒙版。MCP 的三组编号先减一转换为快照格号。只有 `automatic=true` 的 `guide` 接受 `anchorRequest={targetId?,autoFill?}`。Rust 在同一历史位置重新推导可选编号，允许已有点、观察点与复核提示中的真实格。未知位置和互相冲突的约束均拒绝。自动填充和边界检查在同一次会话动作内完成。旧 XYZ 动作无需添加字段。
+- `review` 按实际成员计算增删、触边、孤立部件和顶底柱差异。原候选只作为对照，`consistent` 不等于批准。重复操作返回原回执，若修订已改变，蒙版回执额外带 `stale=true` 与 `currentRevision`。不得沿用此时可能已被复用的编号。
+- 候选与 MCP 对象详情可返回 `recommendedPins`。仅桌面人工发起的 `suggest` 接受可选 `pinBudget`，整数 1–64，表示三类点的目标总数。未修改的建筑或单元生成独立副本。未确认且未逐格改动的引导蒙版可在原位增加点数，不得覆写旧点。实际数量以返回的 `guidance` 三组长度为准。自动动作、过期修订、无效数量和无可用位置均不改历史。
+- 连续自动补点以开始补点的蒙版为基线。只接受完整范围内的一格相邻边界变化，累计增删格的对称差最多为基线的 10%。超限时保留原成员与新增点，提示手动修正。基线仅在会话中维护，撤销、重做和恢复由动作重建。人工重新提交三类点后可重新指定目标范围。
+- 有模式的标注在 `source` 中附带 `mode` 与非空的 `restricted`、`stripped` 和 `entityTypes`。这些索引保留局部上下文，确认集合不得包含受阻格，标注不写入实体 NBT。工作台使用 `owf.p134.topology-v3` 的新断点命名空间，旧分栋 ID 不重放到新边界，旧断点不自动迁移。
+- `start_recognition` 可绑定 `benchmarkSource={snapshotDigest,restricted}`。`review_benchmark` 只接受当前会话、修订和匹配快照，按[本地人工基准](qa/P0-BENCHMARK.md)返回或另存 `owf-benchmark-v1`。手工参考的 `exposure` 为 `blind`、`practice` 或 `unknown`。可选 `assisted.pins` 为最终三类点数和总数。`pointCurve` 只含可安全重放的实际引导步骤，未记录的点数不补算。基准文件不携带原始世界、调色板或方块实体内容。
+
+- `review_candidates` 新增 `op="guide"`。空 `ids` 创建独立候选，单个蒙版 ID 在原位细化。每次提交全部约束，`slots` 为正点，`negative` 为排除点，`shared` 为共享点。后两者缺省为空。至少一个正点，合计不超过 64 个已观测实心格，三组独立且不重复。三维视口和 [MCP](qa/P1-34-MCP.md#三维蒙版) 在同一个会话中求解。
+- `guidance` 返回三组局部索引 `positive`、`negative` 和 `shared`。共享点约束当前目标包含该格，其他候选保持原样。跨对象归属仍用原 `share` 操作。补扣和跨对象共享后 `edited=true`，避免下次求解覆盖手工调整。自动请求不能改写人工蒙版。新建和细化均需要人工确认，范围不完整时禁止确认。
+- `save_mask_trace` 校验当前 scope、revision 和 candidateId，重放当前有效分支，核对最终成员后才写新文件。只接受已人工确认、完整且带有三维引导的候选。桌面显式导出到文档目录的 `OpenWorldForge/Annotations/mask-<时间戳>.json`。导出、结构另存和素材库入库相互独立。
+- 记录主体见[可回放的最小样例](../contracts/guided-mask.example.json)，由[会话测试](../crates/session/tests/p134_review/guide.rs)逐字段核对。桌面文件在同一层附加 `source`，含 `platform`、`dimension`、`sourceGroup`。后者是平台、维度与当前来源标识组成的 JSON 数组的 SHA-256 摘要，不含明文文件路径或地图名。记录含世界坐标和完整局部方块布局，分享前应检查选区范围。
+
+| `owf-guided-mask-v1` 字段 | 含义 |
+| --- | --- |
+| `candidateId`、`kind`、`revision` | 当前候选在该会话中的编号、类别和导出修订 |
+| `min`、`size`、`palette`、`cells` | 世界原点、三轴格数、状态字符串及已知格的 [局部编号, 调色板编号]。局部编号按 `x + sizeX * (z + sizeZ * y)` 排列。空气使用调色板 0，缺席格为未观测 |
+| `steps[]` | 只保留该目标在有效分支上的动作。含从零开始的全局步骤 `step`、`action`、`source`（`human` 或 `automatic`）、三组完整世界 XYZ 点，以及可选的 `editedPoints` 和 `otherOwners` |
+| `removed`、`added`、`confirmedSlots` | 从空集合开始，逐步删除、加入局部编号，最终结果须等于确认集合。变化总计最多 1,048,576 格次，整个文件最多 32 MiB |
+| `unlabelled` | 未观测及未审核的格子不默认计为负例。仅对本目标作出确认，不推断邻居的完整归属 |
+
 ## 体素预览与桌面编辑 v1
 
 桌面命令 `voxel_preview` 接收二进制请求。首字节为版本 1，接着是两个小端 i32 表示包含端点的最低和最高 Y。其余字节为单字节 0（石门示例）、完整的基岩结构文件，或最多九个连续的 Anvil 区块记录（含大端长度及压缩标记，去除扇区填充）。不接收路径。浏览器使用[同一示例](../contracts/voxel.example.json)。失败返回诊断，保留上一次有效画面。

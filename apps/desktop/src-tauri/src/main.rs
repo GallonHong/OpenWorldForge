@@ -1,9 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod benchmark;
 mod construction;
+mod extraction;
+mod extraction_mcp;
 mod generation;
 mod planning;
+mod recognition;
 mod resources;
 mod world_browser;
+mod world_plan;
 use owf_session::editing::{Action, Editor};
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
@@ -489,18 +494,30 @@ async fn clear_assets(
 fn main() {
     tauri::Builder::default()
         .manage(Workspace::default())
+        .manage(extraction_mcp::Bridge::default())
+        .manage(recognition::Studio::default())
         .manage(owf_session::editing::generation::Clock::default())
         .manage(owf_session::world_browser::Browser::default())
+        .manage(world_browser::DbStage::default())
+        .manage(world_plan::Planner::default())
         .invoke_handler(tauri::generate_handler![
             bootstrap,
             construction::rotate_build_material,
             generation::district_report,
+            world_plan::world_plan_map,
+            world_plan::world_plan_mesh,
+            world_plan::world_plan_copy,
+            world_plan::world_plan_cancel,
             generation::district_cancel,
             construction::project_java,
             construction::project_bedrock,
             planning::suitability_report,
             planning::placement_report,
             world_browser::world_open,
+            world_browser::world_db_stage,
+            world_browser::world_surface,
+            world_browser::world_surface_cancel,
+            world_browser::world_surface_index,
             world_browser::world_window,
             world_browser::world_cancel,
             world_browser::world_close,
@@ -513,6 +530,22 @@ fn main() {
             block_probe,
             block_sample,
             selection_probe,
+            extraction::extract_building,
+            extraction::separate_buildings,
+            extraction::bedrock_building_copy,
+            extraction::save_extraction,
+            extraction_mcp::extraction_mcp_open,
+            extraction_mcp::extraction_mcp_close,
+            extraction_mcp::extraction_mcp_reply,
+            recognition::start_recognition,
+            benchmark::review_benchmark,
+            recognition::save_mask_trace,
+            recognition::inspect_observation,
+            recognition::inspect_district,
+            recognition::cancel_observation,
+            recognition::review_candidates,
+            recognition::recognition_advice,
+            recognition::end_recognition,
             bridge_probe,
             save_copy,
             export_structure,

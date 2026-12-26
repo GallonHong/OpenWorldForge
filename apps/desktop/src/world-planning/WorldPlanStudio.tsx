@@ -1,0 +1,231 @@
+import { useEffect, useRef, useState } from 'react';
+import { Box, Grid3X3, Layers3, MountainSnow, RotateCcw, Undo2 } from 'lucide-react';
+import { Dialog, Separator, ToolButton } from '@owf/ui';
+import { createViewport, type LodStats, type View } from '@owf/viewport';
+import {
+  cancelWorldPlan,
+  isWorldPlan,
+  meshWorldPlan,
+  previewWorldPlan,
+  riverValleyExample,
+  type PlanDocument,
+  type VoxelPreview,
+} from '@owf/client';
+import { WorldPlanner } from './WorldPlanner';
+import './plan-scene.css';
+
+const key = 'owf.world-planning.river-valley.v1';
+function loadDraft() {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return { doc: riverValleyExample() };
+    const doc: unknown = JSON.parse(raw);
+    if (isWorldPlan(doc)) return { doc };
+  } catch {
+    /* Preserve the unavailable draft until the user explicitly saves. */
+  }
+  return {
+    doc: riverValleyExample(),
+    warning: '本机草稿不可用，正在显示河谷示例。保存新草稿将替换原记录。',
+  };
+}
+export function saveWorldPlan(doc: PlanDocument) {
+  if (!isWorldPlan(doc)) throw new Error('草稿有无效的区域参数');
+  localStorage.setItem(key, JSON.stringify(doc));
+}
+
+type Viewport = ReturnType<typeof createViewport>;
+type Model = { data: VoxelPreview; doc: PlanDocument; leaks: number };
+const noop = () => {};
+function positionScene(viewport: Viewport, view: View) {
+  viewport.setView(view);
+  if (view !== 'iso') return;
+  // Look down from the west bank so the floor of the lake and tree line stay visible.
+  const pose = viewport.capture();
+  const [x, y, z] = pose.target;
+  const offset = (pose.position[2] - z) / 36;
+  viewport.restore({
+    ...pose,
+    zoom: 1.34,
+    position: [x - 22 * offset, y + 40 * offset, z + 36 * offset],
+  });
+}
+function PlanScene({
+  model,
+  close,
+  copy,
+}: {
+  model: Model;
+  close: () => void;
+  copy: (doc: PlanDocument) => Promise<void>;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const viewport = useRef<Viewport | null>(null);
+  const [lod, setLod] = useState(true);
+  const [view, setView] = useState<View>('iso');
+  const [stats, setStats] = useState<LodStats>();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const height = model.data.max[1] - model.data.min[1] + 1;
+  const reason = model.leaks
+    ? '有 ' + model.leaks + ' 处湖岸或水位风险，调整后可创建副本。'
+    : height > 61
+      ? '地形高 ' + height + ' 格，128 × 128 蓝图最多 61 层。请降低峰高或减小湖深。'
+      : '';
+  useEffect(() => {
+    let instance: Viewport | undefined;
+    try {
+      instance = createViewport(canvas.current!, {
+        onBlock: noop,
+        onSelection: noop,
+        onPick: noop,
+        onFlight: noop,
+        onRotate: noop,
+        onSpeed: noop,
+        onLodChange: setStats,
+      });
+      viewport.current = instance;
+      instance.showGrid(false);
+      instance.loadWorld(model.data);
+      instance.setMode('select');
+      positionScene(instance, 'iso');
+      setStats(instance.lodStats());
+    } catch (e) {
+      setMessage('三维显示失败 · ' + String(e));
+    }
+    return () => {
+      viewport.current = null;
+      instance?.dispose();
+    };
+  }, [model]);
+  function orient(next: View) {
+    setView(next);
+    if (viewport.current) positionScene(viewport.current, next);
+  }
+  async function create() {
+    if (busy || reason) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      await copy(model.doc);
+    } catch (e) {
+      setMessage(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog
+      title="三维规划预览"
+      onClose={() => {
+        if (!busy) close();
+      }}
+    >
+      <div className="plan-scene">
+        <div className="plan-scene-bar" role="group" aria-label="规划视角">
+          <ToolButton icon={Undo2} label="返回圈选" disabled={busy} onClick={close} />
+          <Separator />
+          <ToolButton
+            icon={MountainSnow}
+            label="轴测"
+            active={view === 'iso'}
+            onClick={() => orient('iso')}
+          />
+          <ToolButton
+            icon={Grid3X3}
+            label="俯视"
+            active={view === 'top'}
+            onClick={() => orient('top')}
+          />
+          <ToolButton
+            icon={Box}
+            label="透视"
+            active={view === 'perspective'}
+            onClick={() => orient('perspective')}
+          />
+          <ToolButton icon={RotateCcw} label="复位视角" compact onClick={() => orient(view)} />
+          <ToolButton
+            icon={Layers3}
+            label="自动 LOD"
+            title="远景简化，放大后恢复完整方块。关闭时显示全部精细网格。"
+            active={lod}
+            onClick={() => {
+              viewport.current?.setLod(!lod);
+              setLod(!lod);
+            }}
+          />
+        </div>
+        <canvas ref={canvas} aria-label="规划地形三维视口" />
+        <div className="plan-scene-stats">
+          <output aria-label="远景细节统计">
+            {stats && (
+              <>
+                简化 {stats.simplified} / {stats.total} 页　·　网格{' '}
+                {stats.visibleTriangles.toLocaleString()} / {stats.fullTriangles.toLocaleString()}{' '}
+                三角形
+              </>
+            )}
+          </output>
+          <span>左键旋转 · Ctrl + 左键平移 · 滚轮缩放</span>
+        </div>
+        <div className="plan-scene-actions">
+          <span role="status" className={message || reason ? 'plan-scene-warning' : undefined}>
+            {message ||
+              reason ||
+              (busy
+                ? '正在生成全精度蓝图…'
+                : '只读预览。创建副本会保存本机草稿，并以完整方块打开独立的 Java 蓝图。')}
+          </span>
+          <ToolButton
+            icon={Box}
+            label="保存草稿并打开副本"
+            disabled={busy || !!reason}
+            onClick={() => void create()}
+          />
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+export function WorldPlanStudio({
+  onClose,
+  onCopy,
+  onDirty,
+}: {
+  onClose: () => void;
+  onCopy: (doc: PlanDocument) => Promise<void>;
+  onDirty: (dirty: boolean) => void;
+}) {
+  const [initial] = useState(loadDraft);
+  const [warning, setWarning] = useState(initial.warning);
+  const [model, setModel] = useState<Model>();
+  useEffect(
+    () => () => {
+      cancelWorldPlan();
+      onDirty(false);
+    },
+    [onDirty],
+  );
+  return (
+    <>
+      <WorldPlanner
+        initial={initial.doc}
+        onDirty={onDirty}
+        onClose={onClose}
+        onSave={saveWorldPlan}
+        onPreview={previewWorldPlan}
+        onOpen3D={async (doc, report) => {
+          const data = await meshWorldPlan(doc);
+          setModel({ doc, data, leaks: report.columns.filter((c) => c[4]).length });
+        }}
+      />
+      {warning && (
+        <Dialog title="世界规划草稿" onClose={() => setWarning(undefined)}>
+          {warning}
+        </Dialog>
+      )}
+      {model && <PlanScene model={model} close={() => setModel(undefined)} copy={onCopy} />}
+    </>
+  );
+}

@@ -1,8 +1,10 @@
-//! Bounded in-memory counterpart of tools/arnis/bedrock-db.mjs. Follow
+//! Bounded snapshot reader for the records handled by tools/arnis/bedrock-db.mjs. Follow
 //! CURRENT + VersionEdit records and check masked CRC32C before indexing.
-//! No lock acquisition, recovery, log replay to disk, or external file access.
+//! No source locks, recovery, compaction or write access to the original world.
+mod backing;
 mod table;
 use super::{Result, check};
+use backing::{Block, Storage};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
@@ -13,7 +15,10 @@ const MIB: usize = 1024 * 1024;
 const MAX_FILES: usize = 4096;
 const MAX_SEQUENCE: u64 = (1 << 56) - 1;
 const MAX_RECORDS: usize = 2_000_000;
-const MAX_KEYS: usize = 262_144;
+// Highly compressible flat worlds can have hundreds of thousands of sections
+// in just a few MiB. Bound the transient winner tree by estimated bytes,
+// including tree slack, rather than assuming a fixed number of sections.
+const MAX_KEYS: usize = 96 * MIB / (size_of::<(Key, u64, Option<Location>)>() + 48);
 const MAX_VALUE: usize = 2 * MIB;
 
 pub(super) fn take<'a>(data: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
@@ -199,6 +204,7 @@ impl Key {
             [47, height] => i16::from(*height as i8),
             [44] => 128,
             [118] => 129,
+            [49] => 130, // BlockEntity records: concatenated little-endian NBT roots.
             _ => return None,
         };
         Some(Self {
@@ -212,45 +218,54 @@ impl Key {
     }
 }
 
-// Store only the referenced compressed data blocks, not decoded voxels.
-// Each WAL value has its own uncompressed backing slice.
+// Small snapshots retain compressed blocks. Large ones keep only seek handles.
 pub(super) struct Location {
-    pub bytes: Arc<[u8]>,
+    block: Arc<Block>,
     codec: u8,
-    range: Range<usize>,
+    range: Range<u32>,
+}
+
+impl Location {
+    pub(super) fn resident(&self) -> (*const (), usize) {
+        (Arc::as_ptr(&self.block).cast(), self.block.resident())
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Cache {
-    current: Option<Arc<[u8]>>,
+    current: Option<Arc<Block>>,
     decoded: Vec<u8>,
     expanded: usize,
 }
 
 impl Cache {
     pub fn value<'a>(&'a mut self, loc: &'a Location) -> Result<&'a [u8]> {
-        if loc.codec == 0 {
-            return loc.bytes.get(loc.range.clone()).ok_or("未压缩记录越界");
+        let range = loc.range.start as usize..loc.range.end as usize;
+        if loc.codec == 0
+            && let Block::Memory(bytes) = &*loc.block
+        {
+            return bytes.get(range).ok_or("未压缩记录越界");
         }
         if !self
             .current
             .as_ref()
-            .is_some_and(|arc| Arc::ptr_eq(arc, &loc.bytes))
+            .is_some_and(|arc| Arc::ptr_eq(arc, &loc.block))
         {
-            let out = table::expand(&loc.bytes, loc.codec)?;
+            let out = loc.block.decode(loc.codec)?;
             self.expanded += out.len();
             if self.expanded > 64 * MIB {
                 return Err("基岩窗口累计解压超过 64 MiB");
             }
             self.decoded = out;
-            self.current = Some(loc.bytes.clone());
+            self.current = Some(loc.block.clone());
         }
-        self.decoded.get(loc.range.clone()).ok_or("压缩记录越界")
+        self.decoded.get(range).ok_or("压缩记录越界")
     }
 }
 
 #[derive(Default)]
 struct Builder {
+    storage: Option<Storage>,
     latest: BTreeMap<Key, (u64, Option<Location>)>,
     comparisons: Cache,
     records: usize,
@@ -263,7 +278,7 @@ impl Builder {
         seq: u64,
         kind: u8,
         value: &[u8],
-        loc: impl FnOnce() -> Location,
+        loc: impl FnOnce() -> Result<Location>,
     ) -> Result<()> {
         self.records += 1;
         if self.records > MAX_RECORDS {
@@ -289,7 +304,8 @@ impl Builder {
                 return Ok(());
             }
         }
-        self.latest.insert(key, (seq, (kind == 1).then(loc)));
+        self.latest
+            .insert(key, (seq, (kind == 1).then(loc).transpose()?));
         if self.latest.len() > MAX_KEYS {
             return Err("SubChunk 索引数量超过预算");
         }
@@ -309,10 +325,13 @@ impl Builder {
             let sequence = seq
                 .checked_add(u64::from(i))
                 .ok_or("LevelDB 日志序号溢出")?;
-            self.add(key, sequence, kind, value, || Location {
-                bytes: Arc::from(value),
-                codec: 0,
-                range: 0..value.len(),
+            let storage = self.storage.clone();
+            self.add(key, sequence, kind, value, || {
+                Ok(Location {
+                    block: Arc::new(Block::wal(storage, value)?),
+                    codec: 0,
+                    range: 0..value.len() as u32,
+                })
             })?;
         }
         if !data.is_empty() {
@@ -323,9 +342,9 @@ impl Builder {
 }
 
 pub(super) fn open(
-    files: BTreeMap<String, Vec<u8>>,
+    mut files: BTreeMap<String, Vec<u8>>,
     cancelled: &impl Fn() -> bool,
-) -> Result<BTreeMap<Key, Location>> {
+) -> Result<Vec<(Key, Location)>> {
     check(cancelled)?;
     if files.len() > MAX_FILES
         || files.values().any(|v| v.len() > 32 * MIB)
@@ -333,8 +352,46 @@ pub(super) fn open(
     {
         return Err("数据库超过 4096 文件、单项 32 MiB 或总量 64 MiB 预算");
     }
-    let current = files.get("CURRENT").ok_or("缺少 LevelDB CURRENT")?;
-    let name = std::str::from_utf8(current)
+    let sizes = files
+        .iter()
+        .map(|(name, bytes)| (name.clone(), (0, bytes.len())))
+        .collect();
+    build(
+        sizes,
+        |name| files.remove(name).ok_or("缺少 LevelDB 文件"),
+        None,
+        cancelled,
+    )
+}
+
+pub(super) fn open_staged(
+    file: std::fs::File,
+    files: BTreeMap<String, (u64, usize)>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Vec<(Key, Location)>> {
+    let storage = Storage::new(file, &files)?;
+    let source = storage.clone();
+    let parts = files.clone();
+    build(
+        files,
+        |name| {
+            let &(offset, size) = parts.get(name).ok_or("缺少 LevelDB 快照成员")?;
+            source.read(offset, size)
+        },
+        Some(storage),
+        cancelled,
+    )
+}
+
+fn build(
+    files: BTreeMap<String, (u64, usize)>,
+    mut read: impl FnMut(&str) -> Result<Vec<u8>>,
+    storage: Option<Storage>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Vec<(Key, Location)>> {
+    check(cancelled)?;
+    let current = read("CURRENT")?;
+    let name = std::str::from_utf8(&current)
         .ok()
         .and_then(|s| s.strip_suffix('\n'))
         .ok_or("LevelDB CURRENT 格式无效")?;
@@ -343,16 +400,17 @@ pub(super) fn open(
             .ok_or("CURRENT 未指向有效清单")?,
     )?;
     let mut manifest = Manifest::default();
-    log(
-        files.get(name).ok_or("缺少 CURRENT 指向的 MANIFEST")?,
-        cancelled,
-        |edit| manifest.edit(edit, cancelled),
-    )?;
+    log(&read(name)?, cancelled, |edit| {
+        manifest.edit(edit, cancelled)
+    })?;
     let log_number = manifest.log.ok_or("MANIFEST 缺少日志编号")?;
     let mut tables = BTreeSet::new();
     let mut logs = BTreeSet::new();
-    let mut builder = Builder::default();
-    for (name, bytes) in files {
+    let mut builder = Builder {
+        storage,
+        ..Default::default()
+    };
+    for (name, (offset, size)) in files {
         check(cancelled)?;
         if name.contains(['/', '\\', '\0']) || name == "." || name == ".." || name.len() > 255 {
             return Err("需要 db 目录内的文件名");
@@ -367,10 +425,10 @@ pub(super) fn open(
                     return Err("LevelDB 表编号重复");
                 }
                 if let Some(len) = manifest.tables.remove(&id) {
-                    if len != bytes.len() {
+                    if len != size {
                         return Err("活动表与 MANIFEST 长度不一致");
                     }
-                    table::scan(&bytes, &mut builder, cancelled)?;
+                    table::scan(&read(&name)?, offset, &mut builder, cancelled)?;
                 }
             }
             "log" => {
@@ -379,7 +437,9 @@ pub(super) fn open(
                     if !logs.insert(id) {
                         return Err("LevelDB 日志编号重复");
                     }
-                    log(&bytes, cancelled, |batch| builder.batch(batch, cancelled))?;
+                    log(&read(&name)?, cancelled, |batch| {
+                        builder.batch(batch, cancelled)
+                    })?;
                 }
             }
             _ => {}
@@ -392,11 +452,50 @@ pub(super) fn open(
         .iter()
         .any(|&id| id != 0 && !logs.contains(&id))
     {
-        return Err("快照缺少 MANIFEST 对应的活动日志");
+        return Err(
+            "快照缺少 MANIFEST 对应的活动日志，无法确认最新修改，请选择关闭游戏后的完整副本",
+        );
     }
-    Ok(builder
-        .latest
-        .into_iter()
-        .filter_map(|(key, (_, value))| value.map(|v| (key, v)))
-        .collect())
+    // Retain the sorted keys in one flat array. A window needs just one
+    // binary search per column. Tombstones never reach the retained index.
+    let mut entries =
+        Vec::with_capacity(builder.latest.values().filter(|(_, v)| v.is_some()).count());
+    for (i, (key, (_, value))) in builder.latest.into_iter().enumerate() {
+        if i.is_multiple_of(1024) {
+            check(cancelled)?;
+        }
+        if let Some(value) = value {
+            entries.push((key, value));
+        }
+    }
+    Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dense_world_has_space_for_twenty_four_sections_per_column() {
+        let mut builder = Builder::default();
+        let block = Arc::new(Block::Memory(vec![9].into()));
+        for x in 0i32..12_000 {
+            let mut key = [0; 10];
+            key[..4].copy_from_slice(&x.to_le_bytes());
+            key[8] = 47;
+            for y in -4i8..20 {
+                key[9] = y as u8;
+                builder
+                    .add(&key, 1, 1, &[9], || {
+                        Ok(Location {
+                            block: block.clone(),
+                            range: 0..1,
+                            codec: 0,
+                        })
+                    })
+                    .unwrap();
+            }
+        }
+        assert_eq!(builder.latest.len(), 288_000);
+    }
 }

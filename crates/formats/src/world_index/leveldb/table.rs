@@ -1,4 +1,4 @@
-use super::{Arc, Builder, Location, MIB, Result, check, checksum, length, take, uint};
+use super::{Arc, Block, Builder, Location, MIB, Result, check, checksum, length, take, uint};
 use flate2::bufread::{DeflateDecoder, ZlibDecoder};
 use std::io::Read;
 
@@ -87,6 +87,7 @@ fn entries(block: &[u8], mut emit: impl FnMut(&[u8], &[u8], usize) -> Result<()>
 
 pub(super) fn scan(
     bytes: &[u8],
+    file_offset: u64,
     builder: &mut Builder,
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
@@ -120,7 +121,8 @@ pub(super) fn scan(
         if builder.expanded > 512 * MIB {
             return Err("LevelDB 索引扫描超过 512 MiB 解压预算");
         }
-        let mut saved: Option<Arc<[u8]>> = None;
+        let mut saved: Option<Arc<Block>> = None;
+        let storage = builder.storage.clone();
         entries(&decoded, |key, value, start| {
             if builder.records.is_multiple_of(256) {
                 check(cancelled)?
@@ -128,11 +130,23 @@ pub(super) fn scan(
             let split = key.len().checked_sub(8).ok_or("LevelDB 内部键缺少序号")?;
             let trailer = u64::from_le_bytes(key[split..].try_into().unwrap());
             builder.add(&key[..split], trailer >> 8, trailer as u8, value, || {
-                Location {
-                    bytes: saved.get_or_insert_with(|| Arc::from(raw)).clone(),
-                    range: start..start + value.len(),
+                Ok(Location {
+                    block: saved
+                        .get_or_insert_with(|| {
+                            Arc::new(match &storage {
+                                Some(file) => Block::Disk(
+                                    file.clone(),
+                                    file_offset + offset as u64,
+                                    raw.len(),
+                                ),
+                                None => Block::Memory(raw.into()),
+                            })
+                        })
+                        .clone(),
+                    // expand() bounds every decoded block to 4 MiB.
+                    range: start as u32..(start + value.len()) as u32,
                     codec,
-                }
+                })
             })
         })
     })

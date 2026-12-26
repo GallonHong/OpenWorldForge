@@ -1,7 +1,8 @@
 //! New structures, not patches against imported bytes. Only complete rectangular
 //! snapshots are accepted. No unspecified primary cells or inferred extra layers.
 use super::{BuildError, Point};
-use crate::block_eligibility::{Material, bedrock_entry};
+use crate::block_eligibility::{Material, bedrock_entry, evaluate, snapshot_entry};
+use crate::editing::extraction::SnapshotExtras;
 use owf_formats::structure::{
     BedrockPaletteEntry, BedrockStructure, CellValue, NbtRoot, NbtValue, SUPPORTED_FORMAT_VERSION,
     StructureLimits, write_le_root,
@@ -25,6 +26,7 @@ fn encode(
     bounds: Box3i,
     palette: &[BedrockPaletteEntry],
     indices: &[i32],
+    extras: &SnapshotExtras,
 ) -> Result<Vec<u8>, BuildError> {
     use NbtValue::{Compound, Int};
     let default = Compound(vec![
@@ -38,7 +40,10 @@ fn encode(
                     .collect(),
             ),
         ),
-        ("block_position_data".into(), Compound(vec![])),
+        (
+            "block_position_data".into(),
+            Compound(extras.positions.clone()),
+        ),
     ]);
     let structure = Compound(vec![
         (
@@ -57,7 +62,7 @@ fn encode(
             Compound(vec![("default".into(), default)]),
         ),
     ]);
-    let root = NbtRoot {
+    let mut root = NbtRoot {
         name: String::new(),
         entries: vec![
             ("format_version".into(), Int(SUPPORTED_FORMAT_VERSION)),
@@ -66,6 +71,9 @@ fn encode(
             ("structure".into(), structure),
         ],
     };
+    if let Some(marker) = &extras.marker {
+        root.entries.push(("owf_migration".into(), marker.clone()));
+    }
     write_le_root(&root).map_err(|_| BuildError::new("基岩结构编码失败"))
 }
 
@@ -81,6 +89,7 @@ fn verify(
     bounds: Box3i,
     palette: &[BedrockPaletteEntry],
     indices: &[i32],
+    extras: &SnapshotExtras,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(), BuildError> {
     let output = BedrockStructure::from_bytes(bytes, StructureLimits::default())
@@ -93,7 +102,8 @@ fn verify(
         return Err(BuildError::new("基岩结构范围、层数或原生调色板回读不一致"));
     }
     if !matches!(output.structure_field("entities"),Some(NbtValue::List{elem_type:10,items}) if items.is_empty())
-        || !matches!(output.structure_field("palette").and_then(|p|p.field("default")).and_then(|d|d.field("block_position_data")),Some(NbtValue::Compound(fields)) if fields.is_empty())
+        || !matches!(output.structure_field("palette").and_then(|p|p.field("default")).and_then(|d|d.field("block_position_data")),Some(NbtValue::Compound(fields)) if fields==&extras.positions)
+        || output.root_field("owf_migration") != extras.marker.as_ref()
     {
         return Err(BuildError::new("基岩结构回读含意外的实体数据"));
     }
@@ -104,9 +114,12 @@ fn verify(
         let cell = output
             .get_cell(at)
             .map_err(|_| BuildError::at(at, "基岩结构坐标回读失败"))?;
-        if cell.primary != CellValue::Palette(index as usize)
-            || cell.secondary != Some(CellValue::Unspecified)
-        {
+        let expected = if index == -1 {
+            CellValue::Unspecified
+        } else {
+            CellValue::Palette(index as usize)
+        };
+        if cell.primary != expected || cell.secondary != Some(CellValue::Unspecified) {
             return Err(BuildError::at(at, "基岩结构主层或附加层回读不一致"));
         }
     }
@@ -119,7 +132,33 @@ fn verify(
 pub fn export_bedrock(
     bounds: Box3i,
     mut read: impl FnMut(Point) -> Result<BlockState, &'static str>,
+    cancelled: impl FnMut() -> bool,
+) -> Result<Vec<u8>, BuildError> {
+    encode_cells(
+        bounds,
+        |at| read(at).map(Some),
+        cancelled,
+        bedrock_entry,
+        &SnapshotExtras::default(),
+    )
+}
+
+/// Only explicit holes in a validated extraction map to unspecified cells (-1).
+pub(crate) fn export_sparse_bedrock(
+    bounds: Box3i,
+    extras: &SnapshotExtras,
+    read: impl FnMut(Point) -> Result<Option<BlockState>, &'static str>,
+    cancelled: impl FnMut() -> bool,
+) -> Result<Vec<u8>, BuildError> {
+    encode_cells(bounds, read, cancelled, snapshot_entry, extras)
+}
+
+fn encode_cells(
+    bounds: Box3i,
+    mut read: impl FnMut(Point) -> Result<Option<BlockState>, &'static str>,
     mut cancelled: impl FnMut() -> bool,
+    lookup: fn(&Material) -> Option<BedrockPaletteEntry>,
+    extras: &SnapshotExtras,
 ) -> Result<Vec<u8>, BuildError> {
     if cancelled() {
         return Err(BuildError::cancelled());
@@ -142,13 +181,27 @@ pub fn export_bedrock(
         if cancelled() {
             return Err(BuildError::cancelled());
         }
-        let state = read(at).map_err(|reason| BuildError::at(at, reason))?;
+        let Some(state) = read(at).map_err(|reason| BuildError::at(at, reason))? else {
+            indices.push(-1);
+            continue;
+        };
         let index = if let Some(&id) = ids.get(&state) {
             id
         } else {
             let material = Material::from_state("bedrock", &state);
-            let entry = bedrock_entry(&material)
-                .ok_or(BuildError::at(at, "缺少可精确写出的基岩版原生状态"))?;
+            let entry = extras
+                .native
+                .get(&state)
+                .cloned()
+                .or_else(|| lookup(&material))
+                .ok_or_else(|| {
+                    BuildError::at(
+                        at,
+                        evaluate(&material)
+                            .reason
+                            .unwrap_or("缺少可精确写出的基岩版原生状态"),
+                    )
+                })?;
             if entry.to_world_block_state().as_ref() != Some(&state) {
                 return Err(BuildError::at(at, "调色板状态与原始方块不一致"));
             }
@@ -162,10 +215,10 @@ pub fn export_bedrock(
     if cancelled() {
         return Err(BuildError::cancelled());
     }
-    let bytes = encode(bounds, &palette, &indices)?;
+    let bytes = encode(bounds, &palette, &indices, extras)?;
     if cancelled() {
         return Err(BuildError::cancelled());
     }
-    verify(&bytes, bounds, &palette, &indices, &mut cancelled)?;
+    verify(&bytes, bounds, &palette, &indices, extras, &mut cancelled)?;
     Ok(bytes)
 }

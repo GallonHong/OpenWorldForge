@@ -1,4 +1,8 @@
 import * as T from 'three';
+import type { LodStats } from './lod';
+import { horizonMesh, type HorizonTile } from './horizon';
+export type { HorizonTile } from './horizon';
+export type { LodStats } from './lod';
 import type { Workplane } from './workplane';
 export type { Workplane } from './workplane';
 import { maskOverlay } from './mask-overlay';
@@ -39,6 +43,9 @@ export type TerrainStrokeEvent = {
 };
 
 type Options = BuildEvents & {
+  /** Annotating a detached structure also needs access to the underside. */
+  freeOrbit?: boolean;
+  onLodChange?: (stats: LodStats) => void;
   onSelection: (selection: Selection | null, gesture?: SelectionGesture, hit?: BlockHit) => void;
   onSelectionDrag?: (selection: Selection | null, gesture?: SelectionGesture) => void;
   onBlock: (hit: BlockHit | null) => void;
@@ -71,6 +78,14 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   controls.zoomToCursor = true;
   const model = createStudy();
   let voxels: ReturnType<typeof buildVoxels> | undefined;
+  let horizon: ReturnType<typeof horizonMesh> | undefined;
+  function clearHorizon() {
+    if (!horizon) return;
+    scene.remove(horizon);
+    horizon.geometry.dispose();
+    horizon.material.dispose();
+    horizon = undefined;
+  }
   let block: BlockHit | null = null;
   let scale = 1;
   let display: Display = 'lit';
@@ -462,7 +477,30 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   canvas.addEventListener('pointerup', pick);
 
   const axes = [new T.Vector3(1, 0, 0), new T.Vector3(0, 1, 0), new T.Vector3(0, 0, 1)];
+  let lodEnabled = true;
+  const noWorld: LodStats = { total: 0, simplified: 0, fullTriangles: 0, visibleTriangles: 0 };
+  let lodStats = noWorld;
+  const invalidateShadows = () => {
+    renderer.shadowMap.needsUpdate = true;
+  };
   const render = () => {
+    camera.updateMatrixWorld();
+    const stats =
+      voxels?.updateLod(
+        camera,
+        canvas.clientHeight,
+        lodEnabled && display !== 'wire',
+        invalidateShadows,
+      ) ?? noWorld;
+    if (
+      stats.total !== lodStats.total ||
+      stats.simplified !== lodStats.simplified ||
+      stats.fullTriangles !== lodStats.fullTriangles ||
+      stats.visibleTriangles !== lodStats.visibleTriangles
+    ) {
+      lodStats = stats;
+      options.onLodChange?.({ ...stats });
+    }
     renderer.render(scene, camera);
     options.onRotate(
       axes.map((axis) => axis.clone().transformDirection(camera.matrixWorldInverse)),
@@ -526,7 +564,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     currentView = view;
     camera = view === 'perspective' ? perspective : ortho;
     controls.object = camera;
-    controls.maxPolarAngle = camera === perspective ? Math.PI : Math.PI / 2;
+    controls.maxPolarAngle = camera === perspective || options.freeOrbit ? Math.PI : Math.PI / 2;
     syncMiddleButton();
   }
   function setView(view: View) {
@@ -574,6 +612,22 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   sizes.observe(canvas);
   return {
     details: model.details,
+    setLod(enabled: boolean) {
+      if (lodEnabled === enabled) return;
+      lodEnabled = enabled;
+      render();
+    },
+    lodStats: (): LodStats => ({ ...lodStats }),
+    projectPoint(at: XYZ) {
+      if (!voxels) return;
+      const p = new T.Vector3(...at).sub(voxels.anchor).project(camera);
+      if (Math.abs(p.z) > 1 || Math.abs(p.x) > 1 || Math.abs(p.y) > 1) return;
+      return [(p.x + 1) / 2, (1 - p.y) / 2] as const;
+    },
+    tintUnitFaces(colorAt: (x: number, y: number, z: number) => number | undefined) {
+      voxels?.tintUnitFaces(colorAt);
+      render();
+    },
     pickBlockAt(clientX: number, clientY: number) {
       if (!voxels || previewing) return null;
       if (!cast({ clientX, clientY })) return null;
@@ -622,13 +676,24 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       mask.draw(summary, voxels?.rangeBox);
       highlight(selection);
     },
-    loadWorld(world: VoxelPreview | null, preserve = false, plane?: Workplane) {
+    loadWorld(world: VoxelPreview | null, preserve: boolean | 'rebase' = false, plane?: Workplane) {
       build.cancel();
       cancelSelectionDrag();
       down = null;
       const next = world
-        ? buildVoxels(world, render, preserve ? voxels?.anchor : undefined, plane)
+        ? buildVoxels(world, render, preserve === true ? voxels?.anchor : undefined, plane)
         : undefined;
+      clearHorizon();
+      if (voxels && next && preserve === 'rebase') {
+        // A streamed window can have a different local origin. Keep the orbit
+        // centre and eye in world space, including while right-button flying.
+        const shift = voxels.anchor.clone().sub(next.anchor);
+        camera.position.add(shift);
+        controls.target.add(shift);
+        range = null;
+        maskSummary = null;
+        mask.draw(null);
+      }
       if (voxels) {
         scene.remove(voxels.group);
         voxels.dispose();
@@ -689,6 +754,57 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     },
     setView,
     setSpeed: flight.setSpeed,
+    setHorizon(tiles: readonly HorizonTile[]) {
+      if (!horizon && !tiles.length) return;
+      clearHorizon();
+      if (voxels && tiles.length) {
+        horizon = horizonMesh(tiles, voxels.anchor);
+        scene.add(horizon);
+      }
+      render();
+    },
+    worldFrame() {
+      const origin: XYZ = voxels?.anchor.toArray() ?? [0, 0, 0];
+      const span =
+        camera === ortho
+          ? (ortho.top - ortho.bottom) / ortho.zoom
+          : 2 *
+            perspective.position.distanceTo(controls.target) *
+            Math.tan(T.MathUtils.degToRad(perspective.getEffectiveFOV() / 2));
+      return {
+        origin,
+        pixelsPerBlock: canvas.clientHeight / Math.max(0.001, span),
+        atZoomLimit:
+          camera === ortho
+            ? ortho.zoom <= controls.minZoom
+            : camera.position.distanceTo(controls.target) >= controls.maxDistance - 0.001,
+      };
+    },
+    // Match the map's north-up transform. The cursor is a fraction of this
+    // canvas's CSS size; projection calculations must not use device pixels.
+    alignMap(at: XYZ, pixelsPerBlock: number, u: number, v: number) {
+      if (
+        !voxels ||
+        !Number.isFinite(pixelsPerBlock) ||
+        pixelsPerBlock <= 0 ||
+        !canvas.clientHeight
+      )
+        return;
+      setView('top');
+      const zoom = (pixelsPerBlock * (ortho.top - ortho.bottom)) / canvas.clientHeight;
+      controls.minZoom = Math.min(controls.minZoom, zoom);
+      controls.maxZoom = Math.max(controls.maxZoom, zoom);
+      ortho.zoom = zoom;
+      ortho.updateProjectionMatrix();
+      const focus = new T.Vector3(...at).sub(voxels.anchor);
+      const dist = ortho.position.distanceTo(controls.target);
+      raycaster.setFromCamera(new T.Vector2(u * 2 - 1, 1 - v * 2), ortho);
+      const shift = focus.clone().sub(raycaster.ray.at(dist, new T.Vector3()));
+      ortho.position.add(shift);
+      controls.target.add(shift);
+      controls.update();
+      render();
+    },
     capture(): CameraPose {
       return {
         view: currentView,
@@ -773,6 +889,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
     dispose() {
+      clearHorizon();
       build.dispose();
       voxels?.dispose();
       flight.dispose();
@@ -815,3 +932,4 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     },
   };
 }
+export * from './capture';

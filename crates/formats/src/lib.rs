@@ -15,6 +15,15 @@ use std::{
 type Result<T> = std::result::Result<T, &'static str>;
 pub const LIMIT: usize = 16 * 1024 * 1024;
 
+/// Exact LE root from a verified SubChunk column. Ownership is shared when
+/// stitching districts, but none of these bytes are needed by surface scans.
+#[derive(Clone)]
+pub struct BedrockEntity {
+    pub kind: String,
+    pub raw: std::sync::Arc<[u8]>,
+    pub version: Option<i32>,
+}
+
 #[derive(Clone)]
 pub struct Volume {
     pub source: &'static str,
@@ -23,6 +32,16 @@ pub struct Volume {
     pub pages: BTreeSet<[i32; 3]>,
     /// Opaque block entities in imported blueprints cannot be changed or copied as bare blocks.
     pub entity_cells: BTreeSet<[i32; 3]>,
+    /// Lossless Java block entity payloads keyed by absolute world coordinate.
+    /// Never synthesize a bare shell if an entity has no supported payload.
+    pub java_entities: std::collections::BTreeMap<[i32; 3], std::sync::Arc<[u8]>>,
+    pub bedrock_entities: std::collections::BTreeMap<[i32; 3], BedrockEntity>,
+    /// Exact persistent state version by internal palette id. Zero means that
+    /// the source is ambiguous and cannot authorize a native-state copy.
+    pub bedrock_versions: std::collections::BTreeMap<u16, i32>,
+    /// The lightweight preview flattens layers and skips reserved markers.
+    /// Extraction must reject those exact positions unless they were excluded.
+    pub extraction_losses: SparseGrid<&'static str>,
     pub known_pages: BTreeSet<[i32; 3]>,
     pub min: [i32; 3],
     pub max: [i32; 3],
@@ -42,6 +61,10 @@ impl Volume {
             ids: HashMap::new(),
             pages: BTreeSet::new(),
             known_pages: BTreeSet::new(),
+            java_entities: Default::default(),
+            bedrock_entities: Default::default(),
+            bedrock_versions: Default::default(),
+            extraction_losses: SparseGrid::new(),
             entity_cells: BTreeSet::new(),
             min: [i32::MAX; 3],
             max: [i32::MIN; 3],
@@ -244,6 +267,47 @@ fn read_structure(
     Ok(world)
 }
 
+// The preview NBT reader intentionally skips scalar and array types. Decode
+// only chunks containing block entities through the bounded, typed codec too.
+fn java_entities(world: &mut Volume, bytes: &[u8], chunk: [i32; 2]) -> Result<()> {
+    use structure::{NbtRoot, NbtValue as N, read_be_root, write_be_root};
+    let root = read_be_root(bytes, Default::default()).map_err(|_| "无法保留 Java 区块实体数据")?;
+    let Some(N::List { items, .. }) = root.field("block_entities") else {
+        return Err("Java 方块实体列表无效");
+    };
+    for item in items {
+        let coord = |k| match item.field(k) {
+            Some(N::Int(n)) => Ok(*n),
+            _ => Err("方块实体坐标无效"),
+        };
+        let at = [coord("x")?, coord("y")?, coord("z")?];
+        if world_index::block_to_chunk([at[0], at[2]]) != chunk
+            || !world.entity_cells.insert(at)
+            || world.entity_cells.len() > 8192
+        {
+            return Err("方块实体坐标重复、越界或数量超限");
+        }
+        let (N::Compound(fields), Some(N::String(id))) = (item, item.field("id")) else {
+            continue;
+        };
+        let data = fields
+            .iter()
+            .filter(|(k, _)| !matches!(k.as_str(), "x" | "y" | "z" | "id"))
+            .cloned()
+            .collect();
+        let wrapped = NbtRoot {
+            name: String::new(),
+            entries: vec![
+                ("Id".into(), N::String(id.clone())),
+                ("Data".into(), N::Compound(data)),
+            ],
+        };
+        let raw = write_be_root(&wrapped).map_err(|_| "无法保留 Java 方块实体")?;
+        world.java_entities.insert(at, raw.into());
+    }
+    Ok(())
+}
+
 fn chunk(world: &mut Volume, bytes: &[u8], seen: &mut BTreeSet<[i32; 2]>) -> Result<()> {
     let root = nbt::root(bytes, false)?;
     let x = root.field("xPos")?.number()?;
@@ -252,6 +316,11 @@ fn chunk(world: &mut Volume, bytes: &[u8], seen: &mut BTreeSet<[i32; 2]>) -> Res
         return Err("重复区块坐标");
     }
     world.chunks += 1;
+    if let Some(list) = root.map()?.get("block_entities")
+        && !list.list()?.is_empty()
+    {
+        java_entities(world, bytes, [x, z])?;
+    }
     let sections = root
         .map()?
         .get("sections")
@@ -270,11 +339,17 @@ fn chunk(world: &mut Volume, bytes: &[u8], seen: &mut BTreeSet<[i32; 2]>) -> Res
             return Err("区块包含重复子区块");
         }
         world.known_pages.insert([x, y, z]);
-        let palette = world.palette(blocks.field("palette")?, true)?;
+        let entries = blocks.field("palette")?;
+        let palette = world.palette(entries, true)?;
+        let reserved = entries
+            .list()?
+            .iter()
+            .map(|item| Ok(item.field("Name")?.text()? == "minecraft:structure_void"))
+            .collect::<Result<Vec<_>>>()?;
         if palette.is_empty() || palette.len() > 4096 {
             return Err("无效的子区块调色板");
         }
-        if palette == [0] {
+        if palette == [0] && !reserved[0] {
             continue;
         }
         let bits = (palette.len() - 1)
@@ -301,6 +376,12 @@ fn chunk(world: &mut Volume, bytes: &[u8], seen: &mut BTreeSet<[i32; 2]>) -> Res
                 0
             };
             let id = *palette.get(index).ok_or("子区块调色板编号越界")?;
+            if reserved[index] {
+                let at = join([x, y, z], i as u16).ok_or("区块坐标越界")?;
+                world
+                    .extraction_losses
+                    .insert(at, "结构空位不能转换成显式空气");
+            }
             if id != 0 {
                 world.put(join([x, y, z], i as u16).ok_or("区块坐标越界")?, id)?;
             }

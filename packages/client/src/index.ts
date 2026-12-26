@@ -2,6 +2,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import fixture from '../../../contracts/bootstrap.example.json';
 export * from './voxels';
+export * from './world-plan';
 export * from './selection-mask';
 export * from './block-catalog';
 export * from './materials';
@@ -57,3 +58,5 @@ export function guardDesktopClose(canClose: () => boolean) {
 export async function exportSchematic(token: number, info: import('./blueprints').BlueprintInfo) {
   return (await import('./blueprints')).exportSchematic(token, info);
 }
+
+export { stateParts } from './archivox/exchange-common';

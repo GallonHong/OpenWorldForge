@@ -8,6 +8,57 @@ export interface WorldChunkRead {
   diagnostic?: string;
 }
 
+export interface SurfaceRegion {
+  region: [number, number];
+  /** Occupied header slots, including malformed records that need diagnostics. */
+  chunks: [number, number][];
+  fingerprint: string;
+  diagnostic?: string;
+}
+
+export async function inspectJavaRegion(
+  input: Input | undefined,
+  region: [number, number],
+  levelDigest: string,
+  digest: (bytes: Uint8Array) => Promise<string>,
+  signal: AbortSignal,
+): Promise<SurfaceRegion> {
+  const file = input?.file;
+  if (!input || !file || input.size !== file.size || input.stamp !== file.lastModified)
+    throw new SourceChanged(file?.name ?? 'region');
+  const chunks: [number, number][] = [];
+  const hashes: string[] = [];
+  let diagnostic: string | undefined;
+  // Keep hashes independent of directory and timestamps. Avoid materialising
+  // an entire region, and do not evict the active browser's header/record LRUs.
+  const stride = 4 * 1024 * 1024;
+  for (let start = 0; start < file.size; start += stride) {
+    const bytes = await sliceFile(file, start, Math.min(file.size, start + stride), signal);
+    if (start === 0 && bytes.length >= 8192) {
+      const { loc, overlap } = parseHeader(bytes.subarray(0, 8192));
+      for (let slot = 0; slot < 1024; slot++) {
+        const word = loc.getUint32(4 * slot);
+        if (!word) continue;
+        chunks.push([region[0] * 32 + (slot % 32), region[1] * 32 + Math.floor(slot / 32)]);
+        const offset = word >>> 8,
+          count = word & 255;
+        if (overlap.has(slot) || offset < 2 || !count || (offset + count) * 4096 > file.size)
+          diagnostic = '部分区块扇区越界或重叠';
+      }
+    }
+    hashes.push(await digest(bytes));
+    signal.throwIfAborted();
+  }
+  if (file.size < 8192) diagnostic = '区域表头不足 8 KiB';
+  const fingerprint = await digest(
+    new TextEncoder().encode(
+      JSON.stringify(['java-overworld-v1', levelDigest, region, file.size, hashes]),
+    ),
+  );
+  signal.throwIfAborted();
+  return { region, chunks, fingerprint, ...(diagnostic ? { diagnostic } : {}) };
+}
+
 interface Header {
   loc: DataView;
   overlap: Set<number>;

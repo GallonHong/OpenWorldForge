@@ -4,6 +4,7 @@
 //! byte buffers. Security blocks (`CommandBlock`, `StructureBlock`, `LootTable`, dangerous
 //! `clickEvent`, etc.) are hard-rejected and can never be bypassed with `allow_partial`.
 
+pub(crate) mod migration;
 use super::{Deserialize, Serialize};
 use owf_formats::structure::{
     NbtRoot, NbtValue, StructureLimits, read_be_root, read_le_root, write_be_root, write_le_root,

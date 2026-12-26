@@ -411,3 +411,149 @@
   user-select: text;
   overflow-wrap: anywhere;
 }
+
+.wb-extraction {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid var(--ui-edge);
+  padding: 6px 8px;
+  background: var(--ui-panel);
+  overflow: auto;
+  max-height: min(40vh, 280px);
+  flex-shrink: 0;
+}
+.wb-extraction > .wb-row,
+.wb-boxes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.wb-boxes {
+  padding-bottom: 7px;
+}
+.wb-boxes > .wb-row {
+  max-width: 100%;
+  border-left: 2px solid #ff887d;
+}
+.wb-points {
+  min-width: 0;
+  border-left: 2px solid #44c7ff;
+  padding-left: 6px;
+}
+.wb-boxes > .wb-row .wb-points {
+  border-left: 0;
+}
+.wb-points .wb-row + .wb-row {
+  margin-top: 3px;
+}
+.wb-points span {
+  min-width: 60px;
+}
+.wb-points label {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+}
+.wb-points input {
+  width: 86px;
+  min-width: 0;
+  height: var(--ui-row);
+  color: var(--ui-bright);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  background: var(--ui-field);
+  border: 1px solid var(--ui-rule);
+  padding: 0 4px;
+}
+.wb-extraction p {
+  margin: 6px 0;
+  color: var(--ui-muted);
+}
+.wb-extraction > .wb-row button {
+  padding: 0 8px;
+  height: var(--ui-row);
+  border-radius: 3px;
+  background: var(--ui-raised);
+  border: 1px solid var(--ui-rule);
+}
+.wb-extraction > .wb-row button:is(:hover, [aria-pressed='true'], .wb-extract-go) {
+  color: var(--ui-bright);
+  background: var(--ui-selected);
+}
+.wb-three:has(.wb-extraction) {
+  max-height: 75%;
+  overflow: auto;
+}
+@container (max-width: 500px) {
+  .wb-header:has(.ui-tool:nth-of-type(5)) {
+    flex-wrap: wrap;
+  }
+  .wb-points span {
+    min-width: 48px;
+  }
+}
+
+.wb-survey {
+  flex-wrap: wrap;
+  background: var(--ui-bar);
+  padding: 4px 8px;
+  border-top: 1px solid var(--ui-edge);
+  border-bottom: 1px solid var(--ui-edge);
+  color: var(--ui-muted);
+  gap: 5px;
+}
+.wb-survey select[aria-label='建筑热区'] {
+  width: 121px;
+}
+.wb-coverage {
+  display: flex;
+  align-items: center;
+  flex: 1 0 auto;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.wb-coverage progress {
+  min-width: 22px;
+  width: 42px;
+  flex: 1 1 90px;
+  max-width: 240px;
+  height: 5px;
+  accent-color: var(--ui-focus);
+}
+
+.wb-probe,
+.wb-transfer {
+  padding-top: 6px;
+  color: var(--ui-muted);
+}
+.wb-probe strong,
+.wb-transfer strong {
+  color: var(--ui-text);
+}
+.wb-probe select,
+.wb-transfer select {
+  max-width: min(250px, 100%);
+}
+.wb-district-size,
+.wb-extraction .wb-district-box {
+  color: var(--ui-text);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+.wb-extraction > .wb-row button:disabled {
+  color: var(--ui-muted);
+  background: var(--ui-panel);
+  cursor: not-allowed;
+}
+.wb-blockers {
+  padding: 5px 2px;
+  color: var(--ui-muted);
+  font-variant-numeric: tabular-nums;
+}
+.wb-blockers summary {
+  cursor: pointer;
+  color: var(--ui-error);
+}

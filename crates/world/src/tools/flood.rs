@@ -40,7 +40,7 @@ const OFFSETS_6: [[i32; 3]; 6] = [
     [0, 0, 1],
 ];
 
-fn for_each_neighbor(
+pub(crate) fn for_each_neighbor(
     at: [i32; 3],
     conn: Connectivity,
     mut f: impl FnMut([i32; 3]) -> Result<(), ToolError>,
