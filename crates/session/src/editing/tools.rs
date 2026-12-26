@@ -43,7 +43,7 @@ pub(super) fn known(world: &Volume, at: Point) -> Option<u16> {
 pub(super) fn read(world: &Volume, at: Point) -> Option<BlockState> {
     known(world, at).map(|id| world.states[id as usize].clone())
 }
-pub(super) fn brush(state: &BlockState) -> Brush {
+pub(crate) fn brush(state: &BlockState) -> Brush {
     Brush {
         id: state.id().into(),
         properties: state

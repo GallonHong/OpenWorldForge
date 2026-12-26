@@ -81,6 +81,27 @@ impl BedrockIndex {
                 section(world, key, data, &cancelled)?;
                 found = true;
             }
+            if let Some(loc) = self.entries.get(&key(130)) {
+                let mut data = cache.value(loc)?;
+                budget = budget
+                    .checked_sub(data.len())
+                    .ok_or("基岩窗口实体超出读取预算")?;
+                while !data.is_empty() {
+                    check(&cancelled)?;
+                    let root = root_prefix(&mut data, true)?;
+                    let pos = [
+                        root.field("x")?.number()?,
+                        root.field("y")?.number()?,
+                        root.field("z")?.number()?,
+                    ];
+                    if super::block_to_chunk([pos[0], pos[2]]) != at
+                        || !world.entity_cells.insert(pos)
+                        || world.entity_cells.len() > 8192
+                    {
+                        return Err("基岩方块实体坐标重复、越界或数量超限");
+                    }
+                }
+            }
             world.chunks += usize::from(found);
             Ok(found)
         })
@@ -138,8 +159,12 @@ fn section(
             }
             entries.push(entry);
         }
+        let reserved = entries
+            .iter()
+            .map(|entry| Ok(entry.field("name")?.text()? == "minecraft:structure_void"))
+            .collect::<Result<Vec<_>>>()?;
         let ids = world.palette(&Tag::List(entries), false)?;
-        if bits == 0 && ids == [0] {
+        if bits == 0 && ids == [0] && !reserved[0] {
             continue;
         }
         for i in 0..4096 {
@@ -151,7 +176,7 @@ fn section(
                 ((word >> ((i % per_word) * bits)) & ((1 << bits) - 1)) as usize
             };
             let id = *ids.get(index).ok_or("基岩调色板编号越界")?;
-            if id == 0 {
+            if id == 0 && !reserved[index] {
                 continue;
             }
             // Bedrock XZY: Y is fastest. This differs from OWF's page order.
@@ -160,6 +185,17 @@ fn section(
                 y * 16 + (i & 15) as i32,
                 z * 16 + ((i >> 4) & 15) as i32,
             ];
+            if reserved[index] {
+                world
+                    .extraction_losses
+                    .insert(at, "结构空位不能转换成显式空气");
+                continue;
+            }
+            if layer > 0 {
+                world
+                    .extraction_losses
+                    .insert(at, "基岩附加层尚不能无损提取");
+            }
             if layer > 0 && world.grid.get(at).is_some() {
                 world.secondary += 1
             } else {

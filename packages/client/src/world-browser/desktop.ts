@@ -2,7 +2,15 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { parsePreview, type VoxelPreview } from '../voxels';
 import { chunkKey, locateWorldCoord } from './coords';
 import { WorldTileCoordinator } from './tile-coordinator';
-import { openWorldSource, type WorldSource } from './source';
+import {
+  selectionSize,
+  validateExtraction,
+  type Extracted,
+  type ExtractionSelection,
+  type WorldExtraction,
+  type WindowBookmark,
+} from './extraction';
+import { digest, openWorldSource, type WorldSource } from './source';
 import type { ChunkTileStatus } from './types';
 
 type Coord = [number, number];
@@ -22,6 +30,7 @@ interface Reply {
   palette: string[];
   preview?: unknown;
   meshError?: string;
+  extraction?: { Ok: Extracted } | { Err: string };
 }
 export interface BrowserTile {
   chunkX: number;
@@ -80,9 +89,11 @@ export class DesktopWorld {
   private cache: WorldTileCoordinator;
   private tiles = new Map<string, BrowserTile>();
   private closed = false;
+  private published?: { view: BrowserView; generation: number };
   private constructor(
     readonly source: WorldSource,
     private opened: Opened,
+    private files: readonly File[],
   ) {
     this.cache = new WorldTileCoordinator(source.descriptor, tileBudget);
   }
@@ -109,7 +120,7 @@ export class DesktopWorld {
       ];
       db.clear(); // Rust now owns a bounded, immutable index.
     }
-    return new DesktopWorld(source, opened);
+    return new DesktopWorld(source, opened, Array.from(files));
   }
   close() {
     if (this.closed) return;
@@ -192,6 +203,97 @@ export class DesktopWorld {
     }
     const keys = new Set(this.cache.residentKeys());
     for (const key of this.tiles.keys()) if (!keys.has(key)) this.tiles.delete(key);
-    return { center: [x, z], tiles: [...this.tiles.values()], preview, meshError: reply.meshError };
+    const view: BrowserView = {
+      center: [x, z],
+      tiles: [...this.tiles.values()],
+      preview,
+      meshError: reply.meshError,
+    };
+    this.published = { view, generation };
+    return view;
+  }
+
+  private async verifyWindow([x, z]: Coord, signal: AbortSignal) {
+    if (this.closed) throw new Error('只读浏览已结束');
+    // Bypass both LRUs. File metadata alone is not evidence of unchanged chunks.
+    const fresh = await openWorldSource(this.files, signal);
+    const source = fresh.descriptor;
+    if (source.sourceId !== this.source.descriptor.sourceId)
+      throw new Error('来源快照已变化，请重新选择原存档');
+    const java = source.platform === 'java';
+    const chunks = java ? await fresh.readWindow(x, z, signal) : [];
+    const present = chunks.filter((r) => r.status !== 'ungenerated');
+    const records = present.map((r) => [r.chunk, r.record?.length ?? 0]);
+    const parts = present.map((r) => r.record ?? new Uint8Array());
+    const { chunkX, chunkZ } = locateWorldCoord(x, z);
+    const center = [chunkX, chunkZ];
+    const fingerprint = await digest(
+      frame(
+        {
+          version: 1,
+          center,
+          records,
+          dimension: source.dimension,
+          scope: java ? 'java' : 'bedrock',
+          content: java ? fresh.levelDigest : source.sourceId,
+        },
+        parts,
+      ),
+    );
+    signal.throwIfAborted();
+    return { fingerprint, records, parts, center };
+  }
+
+  async verifyBookmark(saved: WindowBookmark, signal: AbortSignal) {
+    const { fingerprint } = await this.verifyWindow(saved.center, signal);
+    if (this.closed || fingerprint !== saved.fingerprint)
+      throw new Error('原窗口内容不匹配，未恢复选区。请重新选择原始世界快照');
+  }
+
+  async extract(
+    view: BrowserView,
+    selection: ExtractionSelection,
+    signal: AbortSignal,
+    expected?: string,
+  ): Promise<WorldExtraction> {
+    selectionSize(selection);
+    const published = this.published;
+    const local = this.cache.getGeneration();
+    const current = () =>
+      !this.closed &&
+      published?.view === view &&
+      this.published === published &&
+      this.cache.getGeneration() === local;
+    if (!published || !current()) throw new Error('窗口已过期，请刷新后重新选择');
+    const { fingerprint, records, parts, center } = await this.verifyWindow(view.center, signal);
+    if (!current() || (expected && fingerprint !== expected))
+      throw new Error('原始来源或窗口已变化，请重新核对');
+    const generation = nextGeneration();
+    const bytes = frame(
+      {
+        token: this.opened.token,
+        generation,
+        center,
+        records,
+        mesh: false,
+        extract: {
+          bounds: selection.bounds,
+          subtract: selection.subtract,
+          generation: published.generation,
+        },
+      },
+      parts,
+    );
+    const reply = await request<Reply>('world_window', generation, bytes, signal);
+    if (
+      !current() ||
+      reply.token !== this.opened.token ||
+      reply.generation !== generation ||
+      !reply.extraction
+    )
+      throw new Error('单栋提取结果已过期');
+    if ('Err' in reply.extraction) throw new Error(reply.extraction.Err);
+    validateExtraction(reply.extraction.Ok, selection);
+    return { ...reply.extraction.Ok, source: { ...this.source.descriptor }, fingerprint };
   }
 }

@@ -199,6 +199,7 @@ impl Key {
             [47, height] => i16::from(*height as i8),
             [44] => 128,
             [118] => 129,
+            [49] => 130, // BlockEntity records: concatenated little-endian NBT roots.
             _ => return None,
         };
         Some(Self {

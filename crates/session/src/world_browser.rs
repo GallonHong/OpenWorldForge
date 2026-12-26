@@ -1,5 +1,6 @@
 //! Read-only file snapshots, wholly independent of the editable desktop workspace.
 //! Binary request: u32 LE JSON length, UTF-8 metadata, then ordered raw members.
+mod extraction;
 use crate::voxels::{Preview, render_cached};
 use owf_formats::{
     Volume,
@@ -34,6 +35,7 @@ struct Query {
     center: Coord,
     mesh: bool,
     records: Vec<(Coord, usize)>,
+    extract: Option<extraction::Request>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,13 +63,25 @@ pub struct Snapshot {
     pub tiles: Vec<Surface>,
     pub palette: Vec<String>,
     pub preview: Option<Preview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extraction: Option<std::result::Result<extraction::Extracted, String>>,
     pub mesh_error: Option<&'static str>,
+}
+
+// At most one bounded Java window is retained for an exact byte comparison.
+// Bedrock is already pinned to an immutable index by the active source token.
+struct Published {
+    generation: u64,
+    center: Coord,
+    records: Vec<(Coord, usize)>,
+    payload: Vec<u8>,
 }
 
 #[derive(Default)]
 struct State {
     generation: u64,
     cancelled: u64,
+    published: Option<Published>,
     active: Option<(u64, Option<Arc<BedrockIndex>>)>,
 }
 
@@ -133,6 +147,7 @@ impl Browser {
             .as_ref()
             .is_some_and(|(token, _)| *token == generation)
         {
+            s.published = None;
             s.active = None;
         }
         Ok(())
@@ -140,6 +155,7 @@ impl Browser {
     pub fn close(&self, token: u64) -> Result<()> {
         let mut s = self.lock()?;
         if s.active.as_ref().is_some_and(|(k, _)| *k == token) {
+            s.published = None;
             s.active = None;
             s.cancelled = s.cancelled.max(s.generation);
         }
@@ -203,6 +219,7 @@ impl Browser {
         if current.generation != generation || generation <= current.cancelled {
             return Err(CANCELLED);
         }
+        current.published = None;
         current.active = Some((generation, db));
         Ok(result)
     }
@@ -215,6 +232,7 @@ impl Browser {
                 center,
                 mesh,
                 records,
+                extract,
             },
             mut body,
         ) = frame(data, MAX_WINDOW)?;
@@ -223,6 +241,18 @@ impl Browser {
         }
         let db = self.begin(generation, Some(token))?;
         let cancelled = || self.stale(generation);
+        if let Some(req) = &extract
+            && (mesh
+                || !self.lock()?.published.as_ref().is_some_and(|v| {
+                    v.generation == req.generation
+                        && v.center == center
+                        && v.records == records
+                        && v.payload == body
+                }))
+        {
+            return Err("窗口或原始来源已变化，请刷新后重新提取");
+        }
+        let payload = body;
         let result = if let Some(index) = db {
             if !records.is_empty() || !body.is_empty() {
                 return Err("基岩窗口不接受 Java 记录");
@@ -230,7 +260,7 @@ impl Browser {
             index.window(center, cancelled)?
         } else {
             let mut inputs = Vec::new();
-            for (at, size) in records {
+            for &(at, size) in &records {
                 if cancelled() {
                     return Err(CANCELLED);
                 }
@@ -242,6 +272,7 @@ impl Browser {
             java_window(center, inputs, cancelled)?
         };
         let volume = result.volume;
+        let extraction = extract.map(|req| extraction::extract(&volume, req, cancelled));
         let mut tiles = Vec::with_capacity(9);
         for tile in result.tiles {
             if cancelled() {
@@ -269,10 +300,20 @@ impl Browser {
         } else {
             (None, None)
         };
-        if cancelled() {
+        let mut current = self.lock()?;
+        if current.generation != generation || generation <= current.cancelled {
             return Err(CANCELLED);
         }
+        if extraction.is_none() {
+            current.published = Some(Published {
+                generation,
+                center,
+                records,
+                payload: payload.to_vec(),
+            });
+        }
         Ok(Snapshot {
+            extraction,
             token,
             generation,
             tiles,

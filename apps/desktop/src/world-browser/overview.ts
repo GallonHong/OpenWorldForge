@@ -2,6 +2,7 @@ import {
   chunkKey,
   locateWorldCoord,
   type ChunkTileStatus,
+  type ExtractionSelection,
 } from '../../../../packages/client/src/world-browser';
 
 export type Pair = readonly [number, number];
@@ -80,6 +81,8 @@ export function drawOverview(
   regions: ReadonlySet<string>,
   tiles: readonly MapTile[],
   spawn: Pair,
+  marks?: ExtractionSelection,
+  rubber?: [Pair, Pair],
 ) {
   const w = canvas.clientWidth,
     h = canvas.clientHeight;
@@ -160,6 +163,23 @@ export function drawOverview(
     c.lineWidth = 2;
     c.strokeStyle = '#17191d';
     c.stroke();
+  }
+  if (marks) {
+    const frame = ([x, z]: Pair, [u, v]: Pair, color: string) => {
+      const left = px(Math.min(x, u)),
+        top = py(Math.min(z, v));
+      const width = (Math.abs(x - u) + 1) * scale,
+        height = (Math.abs(z - v) + 1) * scale;
+      c.fillStyle = color + '26';
+      c.strokeStyle = color;
+      c.lineWidth = 1.5;
+      c.fillRect(left, top, width, height);
+      c.strokeRect(left, top, width, height);
+    };
+    for (const [i, [a, b]] of [marks.bounds, ...marks.subtract].entries()) {
+      frame([a[0], a[2]], [b[0], b[2]], i ? '#ff887d' : '#44c7ff');
+    }
+    if (rubber) frame(...rubber, '#ffe68c');
   }
   // Leave the selected column visible under the reticle.
   c.beginPath();
