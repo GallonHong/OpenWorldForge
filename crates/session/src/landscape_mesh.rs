@@ -48,7 +48,13 @@ fn canopy(
                 return Ok(false);
             };
             let p = at(j, y);
-            if columns[j].reserved || columns[j].protected {
+            let c = columns[j];
+            if c.reserved
+                || c.protected
+                || c.road
+                || c.surface.and_then(Surface::water).is_some()
+                || (columns[root].forest && !c.forest)
+            {
                 return Ok(false);
             }
             if let Some(id) = world.grid.get(p) {
@@ -113,6 +119,7 @@ pub(crate) fn volume(
     let water = material(&mut world, "minecraft:water")?;
     let log = material(&mut world, "minecraft:oak_log")?;
     let leaves = material(&mut world, "minecraft:oak_leaves")?;
+    let mut overrides = std::collections::BTreeMap::new();
     let mut trunks = Vec::new();
     for (i, &s) in surfaces.iter().enumerate() {
         if i % 32 == 0 && cancelled() {
@@ -144,13 +151,31 @@ pub(crate) fn volume(
             world.put(at(i, y), stone)?;
         }
         world.put(at(i, ground - 1), if top == grass { dirt } else { stone })?;
-        world.put(at(i, ground), top)?;
         let c = columns[i];
+        // Surface paint never changes the substrate, water or tree decisions.
+        let painted = if let Some(id) = c.material
+            && !c.protected
+            && s.water().is_none()
+            && !c.leak
+        {
+            if !owf_world::materials::MATERIALS.contains(&id) {
+                return Err("规划地表材质不在允许的方块池内");
+            }
+            match overrides.entry(id) {
+                std::collections::btree_map::Entry::Occupied(e) => *e.get(),
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    *e.insert(material(&mut world, id)?)
+                }
+            }
+        } else {
+            top
+        };
+        world.put(at(i, ground), painted)?;
         if let Some(level) = s.water() {
             for y in ground + 1..=level {
                 world.put(at(i, y), water)?;
             }
-        } else if c.tree && !c.reserved && !c.protected && step <= 1 {
+        } else if c.tree && !c.reserved && !c.protected && !c.road && step <= 1 {
             let [x, _, z] = at(i, ground);
             let trunk = ground + 3 + ((x ^ z) & 1);
             for y in ground + 1..=trunk {
