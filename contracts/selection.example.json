@@ -1,0 +1,33 @@
+{
+  "activeBoxId": 4,
+  "ops": [
+    {
+      "id": 1,
+      "mode": "replace",
+      "min": [-4, 70, 0],
+      "max": [2, 71, 0],
+      "nonAirOnly": true
+    },
+    {
+      "id": 2,
+      "mode": "add",
+      "min": [3, 70, 0],
+      "max": [4, 70, 0],
+      "nonAirOnly": true
+    },
+    {
+      "id": 3,
+      "mode": "add",
+      "min": [4, 70, 0],
+      "max": [3, 70, 0],
+      "nonAirOnly": true
+    },
+    {
+      "id": 4,
+      "mode": "subtract",
+      "min": [0, 70, 0],
+      "max": [0, 70, 0],
+      "nonAirOnly": false
+    }
+  ]
+}

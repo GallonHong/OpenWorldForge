@@ -52,6 +52,7 @@ export type EditStatus = {
     preserved: XYZ[];
   };
   clipboard?: XYZ;
+  clipboard_cells?: number;
   destination?: [XYZ, XYZ];
   warning?: string;
   placement?: PlacementStats;
@@ -72,9 +73,10 @@ export type Orientation = {
   mirror: 'none' | 'x' | 'z';
   include_air: boolean;
 };
+type Source = Selection & { selection?: import('./selection-mask').SelectionSpec };
 export type SelectionTool =
   | { mode: 'paste'; target: XYZ; orientation: Orientation; empty: boolean }
-  | { mode: 'move'; source: Selection; delta: XYZ; orientation: Orientation }
+  | { mode: 'move'; source: Source; delta: XYZ; orientation: Orientation }
   | {
       mode: 'array';
       source: Selection;
@@ -101,22 +103,24 @@ export type SelectionTool =
       empty: boolean;
       allow_partial?: boolean;
     };
+type PaintStroke = Selection & {
+  brush: Brush;
+  filter?: Brush;
+  empty_only?: boolean;
+  pattern?: 'fill' | 'walls' | 'shell' | 'outline' | 'line';
+};
 export type EditAction =
+  | { action: 'masked'; stroke: PaintStroke; selection: import('./selection-mask').SelectionSpec }
   | { action: 'district'; op: DistrictRequest }
   | { action: 'road'; op: RoadSpec }
   | { action: 'cableRepair'; line: [XYZ, XYZ] }
-  | { action: 'copy'; source: Selection }
+  | { action: 'copy'; source: Source }
   | { action: 'tool'; tool: SelectionTool }
   | ({ action: 'protect' } & Selection)
   | { action: 'unlock' }
   | {
       action: 'preview';
-      stroke: Selection & {
-        brush: Brush;
-        filter?: Brush;
-        empty_only?: boolean;
-        pattern?: 'fill' | 'walls' | 'shell' | 'outline' | 'line';
-      };
+      stroke: PaintStroke;
     }
   | { action: 'instance'; op: InstanceOp }
   | { action: 'terrain'; op: TerrainAction }
@@ -268,7 +272,14 @@ export function parsePreview(raw: unknown): VoxelPreview {
       (status.clipboard !== undefined &&
         (!xyz(status.clipboard) ||
           status.clipboard.some((n) => n < 1) ||
-          status.clipboard.reduce((n, v) => n * v, 1) > 65536)) ||
+          (status.clipboard_cells === undefined &&
+            status.clipboard.reduce((n, v) => n * v, 1) > 65536))) ||
+      (status.clipboard_cells !== undefined &&
+        (!status.clipboard ||
+          !Number.isInteger(status.clipboard_cells) ||
+          status.clipboard_cells < 1 ||
+          status.clipboard_cells > 65536 ||
+          status.clipboard_cells > status.clipboard.reduce((n, v) => n * v, 1))) ||
       (status.destination !== undefined &&
         (!status.pending ||
           !Array.isArray(status.destination) ||

@@ -44,6 +44,23 @@ async fn voxel_preview(
 }
 
 #[tauri::command]
+async fn selection_probe(
+    workspace: tauri::State<'_, Workspace>,
+    token: u64,
+    selection: owf_session::editing::selection::Spec,
+) -> Result<owf_session::editing::selection::Measurement, String> {
+    let handle = workspace.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = handle.lock().map_err(|_| "工作区不可用")?;
+        guard
+            .as_ref()
+            .ok_or("请先打开方块场景")?
+            .selection_probe(token, &selection)
+    })
+    .await
+    .map_err(|_| "选区检查中断")?
+}
+#[tauri::command]
 async fn bridge_probe(
     workspace: tauri::State<'_, Workspace>,
     token: u64,
@@ -279,6 +296,7 @@ fn main() {
             bootstrap,
             voxel_preview,
             voxel_edit,
+            selection_probe,
             bridge_probe,
             save_copy,
             export_structure,

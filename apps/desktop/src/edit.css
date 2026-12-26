@@ -286,3 +286,51 @@
   gap: 2px;
   overflow-wrap: anywhere;
 }
+
+.selection-bar.floating {
+  display: flex;
+  flex-wrap: wrap;
+  position: absolute;
+  top: 50px;
+  left: 12px;
+  max-width: calc(100% - 24px);
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  z-index: 2;
+}
+.selection-bar label {
+  display: flex;
+  width: max-content;
+  padding-inline: 3px;
+  cursor: pointer;
+  gap: 3px;
+  align-items: center;
+  white-space: nowrap;
+}
+.selection-bar output {
+  padding: 0 5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-focus);
+}
+.mask-details {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+.mask-details details {
+  color: var(--ui-muted);
+  font-size: var(--ui-small);
+  max-height: 185px;
+  overflow: auto;
+}
+.mask-details summary {
+  cursor: pointer;
+}
+.mask-details .ms-list {
+  max-height: 110px;
+  overflow: auto;
+}
+.mask-details .edit-row label {
+  white-space: nowrap;
+}
