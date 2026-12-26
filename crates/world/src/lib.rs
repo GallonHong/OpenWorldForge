@@ -2,6 +2,7 @@
 pub mod block;
 pub mod bridges;
 pub mod district;
+pub mod district_evaluation;
 pub mod grid;
 pub mod instances;
 pub mod palette;
