@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ScanLine, X, Undo2, Check, MapPin, CopyPlus, Layers, PaintBucket } from 'lucide-react';
 import { blockColor } from '@owf/viewport';
 import { BlockIcon, materialName } from '../BlockArtwork';
@@ -243,7 +243,7 @@ function ReviewPanel({
     });
     return base;
   }, [doc, blocks, tiles, view, labels, role, scale, width, height, offsets, entrance, face]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const ctx = canvas.current?.getContext('2d');
     if (!ctx) return;
     ctx.clearRect(0, 0, projection.width, projection.height);

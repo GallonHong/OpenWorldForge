@@ -75,12 +75,19 @@ export async function verifyFacadeFlow(
   }
   await page.screenshot({ path: image });
   await review.getByRole('button', { name: '原貌', exact: true }).click();
+  const original = () => mask.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+  await expect(mask).toHaveAttribute('data-mode', 'original');
+  const pixels = await original();
   const before = await mask.screenshot();
   await review.getByRole('button', { name: '红砖', exact: true }).click();
   await expect(mask).toHaveAttribute('data-mode', 'preview');
-  expect((await mask.screenshot()).equals(before)).toBe(false);
+  await expect.poll(original).not.toBe(pixels);
+  await expect.poll(async () => (await mask.screenshot()).equals(before)).toBe(false);
   await review.getByRole('button', { name: '原貌', exact: true }).click();
-  expect((await mask.screenshot()).equals(before)).toBe(true);
+  await expect(mask).toHaveAttribute('data-mode', 'original');
+  await expect.poll(original).toBe(pixels);
+  // WebView2 can present the previous composited frame just after a canvas draw.
+  await expect.poll(async () => (await mask.screenshot()).equals(before)).toBe(true);
   await copy.click();
   await expect(review.getByRole('status')).toContainText('原件未改');
   await page.keyboard.press('Escape');
