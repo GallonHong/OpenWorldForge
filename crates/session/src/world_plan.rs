@@ -2,11 +2,17 @@
 use crate::editing::generation::Stop;
 use owf_world::{
     landscape::{self, LandscapeColumn, LandscapeKind, LandscapeLayer, LandscapeSample},
+    materials::MaterialGraph,
     regions::{Boundary, Region},
     terrain::river_valley,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
+
+#[cfg(test)]
+mod graph_tests;
+mod pages;
+pub use pages::PlanCache;
 
 pub const SIDE: usize = 128;
 pub const ORIGIN: [i32; 2] = [-64; 2];
@@ -27,6 +33,8 @@ enum Kind {
     Lake,
     Forest,
     Reserve,
+    Road,
+    Material,
 }
 
 #[derive(Deserialize)]
@@ -54,18 +62,57 @@ struct Area {
     level: i32,
     depth: u8,
     density: u8,
+    graph: Option<Graph>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Graph {
+    version: u8,
+    enabled: bool,
+    seed: u32,
+    min_slope: u8,
+    bypass: bool,
+    edges: Vec<[String; 2]>,
+    pool: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    id: String,
+    weight: u32,
+}
+
+struct Compiled {
+    region: Arc<Region>,
+    terrain: Option<LandscapeLayer>,
+    graph: Option<Arc<MaterialGraph>>,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Stats {
+    recomputed_pages: usize,
+    reused_pages: usize,
+    painted: usize,
+    trees: usize,
 }
 
 #[derive(Serialize)]
 pub struct Map {
     columns: Vec<Column>,
+    materials: Vec<Option<&'static str>>,
+    roads: Vec<bool>,
+    diagnostics: Vec<String>,
+    stats: Stats,
 }
 
 #[derive(Serialize)]
 struct Column(i32, Option<i32>, bool, bool, bool);
 
 impl Area {
-    fn compile(self, world: u32) -> Result<(Region, LandscapeLayer), String> {
+    fn compile(self, world: u32) -> Result<Compiled, String> {
         if self.name.trim().is_empty()
             || self.name.chars().count() > 48
             || self.name.chars().any(char::is_control)
@@ -96,17 +143,19 @@ impl Area {
             ));
         }
         let kind = match self.kind {
-            Kind::Mountain => LandscapeKind::Mountain {
+            Kind::Mountain => Some(LandscapeKind::Mountain {
                 height: self.height,
-            },
-            Kind::Lake => LandscapeKind::Lake {
+            }),
+            Kind::Lake => Some(LandscapeKind::Lake {
                 level: self.level,
                 depth: self.depth,
-            },
-            Kind::Forest => LandscapeKind::Forest {
+            }),
+            Kind::Forest => Some(LandscapeKind::Forest {
                 density: self.density,
-            },
-            Kind::Reserve => LandscapeKind::Reserve,
+            }),
+            Kind::Reserve => Some(LandscapeKind::Reserve),
+            Kind::Road => Some(LandscapeKind::Road),
+            Kind::Material => None,
         };
         let boundary = match self.boundary {
             Shape::Exact => Boundary::Exact,
@@ -128,17 +177,36 @@ impl Area {
                 self.name
             )
         })?;
-        Ok((region, LandscapeLayer { kind, seed }))
+        let graph = if let Some(g) = self.graph {
+            let pool: Vec<_> = g.pool.into_iter().map(|e| (e.id, e.weight)).collect();
+            let graph = MaterialGraph::compile(
+                g.version,
+                (u64::from(world) << 32) | u64::from(g.seed),
+                g.min_slope,
+                g.bypass,
+                &g.edges,
+                &pool,
+            )
+            .map_err(|e| format!("「{}」{e}", self.name))?;
+            g.enabled.then(|| Arc::new(graph))
+        } else {
+            None
+        };
+        Ok(Compiled {
+            region: Arc::new(region),
+            terrain: kind.map(|kind| LandscapeLayer { kind, seed }),
+            graph,
+        })
     }
 }
 
-fn solve(doc: Document, stop: &Stop) -> Result<Vec<LandscapeColumn>, String> {
+fn compile(doc: Document, stop: &Stop) -> Result<(Vec<Compiled>, Vec<String>), String> {
     if doc.version != 1 || doc.regions.len() > landscape::MAX_LAYERS {
         return Err("仅支持版本 1 的规划草稿，最多 12 个区域".into());
     }
     let mut ids = BTreeSet::new();
-    let mut masks = Vec::new();
-    let mut layers = Vec::new();
+    let mut areas = Vec::new();
+    let mut diagnostics = Vec::new();
     for area in doc.regions {
         if stop.stopped() {
             return Err(CANCELLED.into());
@@ -147,63 +215,83 @@ fn solve(doc: Document, stop: &Stop) -> Result<Vec<LandscapeColumn>, String> {
             return Err("规划区域编号重复".into());
         }
         let enabled = area.enabled;
-        let (region, layer) = area.compile(doc.seed)?;
+        let name = area.name.clone();
+        let compiled = area.compile(doc.seed)?;
         if enabled {
-            masks.push(region);
-            layers.push(layer);
+            if compiled.graph.as_ref().is_some_and(|g| g.is_empty()) {
+                diagnostics.push(format!("「{name}」材质池为空或总权重为零，保留原地表"));
+            }
+            areas.push(compiled);
         }
     }
-    landscape::evaluate(
-        ORIGIN,
-        [SIDE; 2],
-        &layers,
-        |at| Ok((Some(river_valley(u64::from(doc.seed), at)), false)),
-        |i, at| {
-            let sample = masks[i].sample(at);
-            LandscapeSample {
-                inside: sample.inside,
-                weight: sample.weight,
-                distance: sample.distance,
-            }
-        },
-        || stop.stopped(),
-    )
-    .map_err(|e| {
-        if stop.stopped() {
-            CANCELLED.into()
-        } else {
-            format!("无法生成规划地表 · {e}")
-        }
-    })
+    Ok((areas, diagnostics))
 }
 
 pub fn map(doc: Document, stop: &Stop) -> Result<Map, String> {
-    let columns = solve(doc, stop)?
-        .into_iter()
-        .map(|c| {
-            let surface = c.surface.ok_or("河谷地表数据不完整")?;
-            Ok::<_, String>(Column(
-                surface.ground(),
-                surface.water(),
-                c.tree,
-                c.reserved,
-                c.leak,
-            ))
-        })
-        .collect::<Result<_, _>>()?;
-    if stop.stopped() {
-        return Err(CANCELLED.into());
-    }
-    Ok(Map { columns })
+    PlanCache::default().map(doc, stop)
 }
 
 pub fn mesh(doc: Document, stop: &Stop) -> Result<crate::voxels::Preview, String> {
-    let cols = solve(doc, stop)?;
-    let preview = crate::landscape_mesh::preview(&cols, || stop.stopped())?;
-    if stop.stopped() {
-        return Err(CANCELLED.into());
+    PlanCache::default().mesh(doc, stop)
+}
+
+pub fn blueprint(doc: Document, stop: &Stop) -> Result<Blueprint, String> {
+    PlanCache::default().blueprint(doc, stop)
+}
+
+struct Solution {
+    cells: Vec<LandscapeColumn>,
+    diagnostics: Vec<String>,
+    stats: Stats,
+}
+
+impl PlanCache {
+    pub fn map(&self, doc: Document, stop: &Stop) -> Result<Map, String> {
+        let Solution {
+            cells,
+            diagnostics,
+            stats,
+        } = self.solve(doc, stop)?;
+        let materials = cells.iter().map(|c| c.material).collect();
+        let roads = cells.iter().map(|c| c.road).collect();
+        let columns = cells
+            .into_iter()
+            .map(|c| {
+                let surface = c.surface.ok_or("河谷地表数据不完整")?;
+                Ok::<_, String>(Column(
+                    surface.ground(),
+                    surface.water(),
+                    c.tree,
+                    c.reserved,
+                    c.leak,
+                ))
+            })
+            .collect::<Result<_, _>>()?;
+        if stop.stopped() {
+            return Err(CANCELLED.into());
+        }
+        Ok(Map {
+            columns,
+            materials,
+            roads,
+            diagnostics,
+            stats,
+        })
     }
-    Ok(preview)
+
+    pub fn mesh(&self, doc: Document, stop: &Stop) -> Result<crate::voxels::Preview, String> {
+        let cols = self.solve(doc, stop)?.cells;
+        let preview = crate::landscape_mesh::preview(&cols, || stop.stopped())?;
+        if stop.stopped() {
+            return Err(CANCELLED.into());
+        }
+        Ok(preview)
+    }
+
+    pub fn blueprint(&self, doc: Document, stop: &Stop) -> Result<Blueprint, String> {
+        let columns = self.solve(doc, stop)?.cells;
+        transfer(&columns, stop)
+    }
 }
 
 /// A compact, read-only transfer to the existing Archivox Sponge encoder.
@@ -216,12 +304,11 @@ pub struct Blueprint {
     runs: Vec<[u16; 5]>,
 }
 
-pub fn blueprint(doc: Document, stop: &Stop) -> Result<Blueprint, String> {
-    let columns = solve(doc, stop)?;
+fn transfer(columns: &[LandscapeColumn], stop: &Stop) -> Result<Blueprint, String> {
     if columns.iter().any(|col| col.leak) {
         return Err("湖岸有外泄风险或水位冲突，请调整水位或范围再创建副本".into());
     }
-    let source = crate::landscape_mesh::volume(&columns, || stop.stopped())?;
+    let source = crate::landscape_mesh::volume(columns, || stop.stopped())?;
     let height = (source.max[1] - source.min[1] + 1) as usize;
     if height * SIDE * SIDE > 1_000_000 {
         return Err(format!(
@@ -255,6 +342,9 @@ pub fn blueprint(doc: Document, stop: &Stop) -> Result<Blueprint, String> {
                 }
             }
         }
+    }
+    if stop.stopped() {
+        return Err(CANCELLED.into());
     }
     Ok(Blueprint {
         height,

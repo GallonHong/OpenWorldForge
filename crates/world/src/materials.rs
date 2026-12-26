@@ -59,7 +59,7 @@ pub struct MaterialGraph {
 // Like district_evaluation::validate_graph, only registered ports are legal.
 // Here range may feed palette directly, in which case slope is disconnected.
 fn ports(edges: &[[String; 2]]) -> Result<bool, String> {
-    if edges.len() > 12 {
+    if edges.len() > 16 {
         return Err("output · 连线数量超过上限".into());
     }
     let node = |id: &str| {
