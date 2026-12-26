@@ -1,0 +1,34 @@
+.linked-instances {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 4px 0;
+  border: 1px solid var(--ui-rule);
+  padding: 6px;
+  gap: 6px;
+  min-width: 0;
+}
+.linked-instances legend {
+  color: var(--ui-text);
+  padding-inline: 4px;
+}
+.linked-instances .edit-row > :is(input, select) {
+  min-width: 0;
+  flex: 1;
+}
+.linked-instances .edit-row input {
+  background: var(--ui-field);
+  border: 1px solid var(--ui-rule);
+  color: var(--ui-text);
+  padding: 4px;
+}
+.linked-instances .ui-panel {
+  height: auto;
+  max-height: 220px;
+}
+.linked-instances .ui-panel h2 {
+  cursor: default;
+}
+.linked-instances small {
+  color: var(--ui-muted);
+  overflow-wrap: anywhere;
+}

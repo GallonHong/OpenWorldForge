@@ -34,6 +34,14 @@
 
 导出时 `schematic_delta({token})` 仅返回已提交的净修改，结构与[样本](../contracts/schematic-delta.example.json)一致，writes 是 [世界 x, y, z, 本次调色板索引]。客户端用原始蓝图应用差异并重新解码核对，`save_schematic` 接收 8 字节小端令牌和压缩内容，Rust 再检查会话与预览状态，仅在预设目录独占创建新文件。语义回读由客户端完成，Rust 不维护第二套 Sponge 编解码器。
 
+## P1-17 关联实例
+
+`voxel_edit` 新增 `action: "instance"`。`op.kind` 为 place、mark、lock、upgrade 或 detach。使用现有令牌和历史，不另开写入入口。`edit.instances` 只列已确认的实例，含工程内 ID、library_id、精确版本、变换、边界和带稳定 ID 的构件。`edit.instance_preview` 提供升级目标、原版本、新版本、实际变化格数和保留坐标。纯版本升级也需要确认，此时 pending 为 1，界面显示实际变化 0 格。
+
+素材库按精确版本解包为原有缓存。library_id 和 version 表示库引用，asset_id 和 asset_version 表示本次会话中的不可变缓存，两组不可混用。place 依据 target、anchor 和 orientation 在已知空位预览。upgrade 校验旧版本、固定占地和目标引用，以转向后的方块状态做三方比较。令牌失效、失联、缓存移除或冲突不得发布，冲突回传首个手改坐标。mark、lock、detach 为可撤销的元数据动作，detach 不删方块。历史步保留恢复所需基线和实际补丁，旧工程没有关联步仍可读取。
+
+[完整请求与回归](../crates/session/tests/linked.rs) · [桌面样本](../tests/desktop.spec.ts) · [使用范围](EDITING.md)
+
 ## 空间和状态
 
 - 坐标使用整数三元组 `[x, y, z]`，单位为方块。X 向东，Y 向上，Z 向南。包围盒的 min 和 max 都计入选区。范围倒置时拒绝请求。

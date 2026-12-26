@@ -431,6 +431,52 @@ test('invalid or unavailable local preferences keep a usable workspace', async (
   await expect(page.getByRole('searchbox')).toBeVisible();
 });
 
+test('library drawer reserves space above the footer and resizes without hiding the viewport', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  const toggle = page.getByRole('button', { name: '素材库', exact: true });
+  const drawer = page.getByLabel('本地素材库');
+  const handle = drawer.getByRole('separator', { name: '素材库高度' });
+  const height = () => drawer.evaluate((el) => el.clientHeight);
+  const checkLayout = async () => {
+    await expect(drawer.getByText(/素材库为空/)).toBeInViewport({ ratio: 0.95 });
+    await expect(toggle).toBeInViewport({ ratio: 1 });
+    const rect = (await drawer.boundingBox())!;
+    const footer = (await page.locator('footer').boundingBox())!;
+    const canvas = (await page.locator('canvas').boundingBox())!;
+    expect(rect.y + rect.height).toBeLessThanOrEqual(footer.y + 1);
+    expect(canvas.height).toBeGreaterThan(130);
+    expect(canvas.y + canvas.height).toBeLessThanOrEqual(rect.y + 1);
+  };
+  await toggle.click();
+  await checkLayout();
+  const initial = await height();
+  const grip = (await handle.boundingBox())!;
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(600, grip.y - 90, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(height).toBeGreaterThan(initial + 80);
+  const expanded = await height();
+  await toggle.click();
+  await expect(drawer).toHaveCount(0);
+  await toggle.click();
+  expect(await height()).toBe(expanded);
+  await page.setViewportSize({ width: 780, height: 520 });
+  await checkLayout();
+  await handle.press('Home');
+  const minimum = await height();
+  await handle.press('ArrowUp');
+  await expect.poll(height).toBeGreaterThan(minimum);
+  await handle.press('End');
+  await checkLayout();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await handle.dblclick();
+  await expect.poll(height).toBe(initial);
+});
+
 test('local asset library persists across reload, isolates bad files, and handles IME/Esc layers', async ({
   page,
 }) => {
@@ -526,4 +572,109 @@ test('local asset library persists across reload, isolates bad files, and handle
   await expect(cards).toContainText('钟表店');
   await expect(cards).toContainText('v2');
   await expect(drawer.getByRole('group', { name: '标签筛选' })).toContainText('商业');
+});
+
+test('terrain mode supports brush drag preview, Esc cancel, apply/undo/redo, layers and compact layout', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (e) => {
+    if (e.type() === 'error') errors.push(e.text());
+  });
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  await page.getByRole('button', { name: '体素示例', exact: true }).click();
+  await expect(page.getByRole('button', { name: '地形', exact: true })).toBeVisible();
+
+  // Toggle terrain mode via keyboard shortcut KeyT and confirm mode panel.
+  await page.keyboard.press('t');
+  const panel = page.getByRole('region', { name: '地形图层与雕刻' });
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText('网页模拟地形');
+  await expect(panel).toContainText('r0');
+
+  // Perform a real pointer drag on the 3D canvas to produce ONE pending candidate.
+  const canvas = page.locator('canvas');
+  const box = (await canvas.boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.48, box.y + box.height * 0.52);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.56, box.y + box.height * 0.48, { steps: 6 });
+  await page.mouse.up();
+
+  await expect(panel.getByRole('region', { name: '地形候选预览' })).toBeVisible();
+  // Esc cancels preview without bumping revision.
+  await page.keyboard.press('Escape');
+  await expect(panel.getByRole('region', { name: '地形候选预览' })).toHaveCount(0);
+  await expect(panel).toContainText('r0');
+
+  // Drag again and commit via Apply button, then Undo & Redo.
+  await page.mouse.move(box.x + box.width * 0.48, box.y + box.height * 0.52);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.54, box.y + box.height * 0.5, { steps: 5 });
+  await page.mouse.up();
+  await panel.getByRole('button', { name: '应用', exact: true }).click();
+  await expect(panel).toContainText('r1');
+  await expect(panel.getByRole('list', { name: '地形图层列表' }).locator('li')).toHaveCount(1);
+
+  await panel.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(panel.getByRole('list', { name: '地形图层列表' })).toHaveCount(0);
+  await panel.getByRole('button', { name: '重做', exact: true }).click();
+  await expect(panel.getByRole('list', { name: '地形图层列表' }).locator('li')).toHaveCount(1);
+
+  // Add a named Chinese ridge object, create a second layer, distinguish hide vs disable, lock & reorder.
+  const nameInput = panel.getByLabel('图层或山脊名称');
+  await nameInput.fill('北坡主山脊');
+  await panel.getByRole('button', { name: '新建山脊', exact: true }).click();
+  await panel.getByRole('button', { name: '应用', exact: true }).click();
+  await expect(panel.getByRole('list', { name: '山脊对象列表' }).locator('li')).toHaveCount(1);
+
+  await panel.getByRole('button', { name: '隐藏 抬高笔触', exact: true }).click();
+  await panel.getByRole('button', { name: '应用', exact: true }).click();
+  await expect(panel).toContainText('临时隐藏');
+
+  await panel.getByRole('button', { name: '锁定 北坡主山脊', exact: true }).click();
+  await expect(
+    panel.getByRole('button', { name: '西移32格 北坡主山脊', exact: true }),
+  ).toBeDisabled();
+
+  // Undo lock keeps the ridge in the list and re-enables west-shift; redo restores the lock.
+  await panel.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(panel.getByRole('list', { name: '山脊对象列表' }).locator('li')).toHaveCount(1);
+  await expect(
+    panel.getByRole('button', { name: '西移32格 北坡主山脊', exact: true }),
+  ).toBeEnabled();
+  await panel.getByRole('button', { name: '重做', exact: true }).click();
+  await expect(
+    panel.getByRole('button', { name: '西移32格 北坡主山脊', exact: true }),
+  ).toBeDisabled();
+  await panel.getByRole('button', { name: '解锁 北坡主山脊', exact: true }).click();
+  await expect(
+    panel.getByRole('button', { name: '西移32格 北坡主山脊', exact: true }),
+  ).toBeEnabled();
+
+  // Select the existing ridge, adjust control points/radius/strength, and apply custom displacement.
+  await panel.getByRole('button', { name: '编辑参数 北坡主山脊', exact: true }).click();
+  const paramRegion = panel.getByRole('region', { name: '已选地形参数' });
+  await expect(paramRegion).toBeVisible();
+  await paramRegion.getByLabel('起点 X').fill('-6');
+  await paramRegion.getByLabel('终点 X').fill('10');
+  await paramRegion.getByLabel('参数半径').fill('4.5');
+  await paramRegion.getByLabel('参数强度').fill('0.85');
+  await paramRegion.getByRole('button', { name: '更新参数', exact: true }).click();
+  await panel.getByRole('button', { name: '应用', exact: true }).click();
+  await paramRegion.getByLabel('位移 ΔX').fill('-10');
+  await paramRegion.getByLabel('位移 ΔZ').fill('4');
+  await paramRegion.getByRole('button', { name: '应用位移', exact: true }).click();
+  await panel.getByRole('button', { name: '应用', exact: true }).click();
+  await expect(paramRegion.getByLabel('起点 X')).toHaveValue('-16');
+  await expect(paramRegion.getByLabel('起点 Z')).toHaveValue('2');
+
+  // Verify responsive compact viewport 780x520 stays usable with no errors.
+  await page.setViewportSize({ width: 780, height: 520 });
+  await expect(panel).toBeVisible();
+  await expect(paramRegion).toBeVisible();
+  await expect(canvas).toBeVisible();
+  expect(errors).toEqual([]);
 });
