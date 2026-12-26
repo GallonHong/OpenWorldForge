@@ -10,10 +10,19 @@ pub const MAX_LAYERS: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LandscapeKind {
-    Mountain { height: u8 },
-    Lake { level: i32, depth: u8 },
-    Forest { density: u8 },
+    Mountain {
+        height: u8,
+    },
+    Lake {
+        level: i32,
+        depth: u8,
+    },
+    Forest {
+        density: u8,
+    },
     Reserve,
+    /// Planning constraint only. Roads do not flatten terrain or lay paving.
+    Road,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +48,12 @@ pub struct LandscapeColumn {
     /// This is a local warning, not a simulation of fluid propagation.
     pub leak: bool,
     pub protected: bool,
+    pub road: bool,
+    pub forest: bool,
+    /// Maximum final ground step, including the one-column apron.
+    pub step: Option<u32>,
+    /// Optional ground-only override selected from the registered material graph.
+    pub material: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -69,7 +84,8 @@ fn validate(size: [usize; 2], layers: &[LandscapeLayer]) -> Result<(), ToolError
                 depth: 1..=32,
             }
             | LandscapeKind::Forest { density: 0..=100 }
-            | LandscapeKind::Reserve => {}
+            | LandscapeKind::Reserve
+            | LandscapeKind::Road => {}
             _ => return Err(invalid("landscape layer parameter outside range")),
         }
     }
@@ -128,6 +144,7 @@ fn plan(
                 excavation = excavation.max(f64::from(depth - 1) * shore);
             }
             LandscapeKind::Forest { density } if density > 0 && weight > 0.0 => {
+                result.column.forest = true;
                 let key = (u64::from(x as u32) << 32) | u64::from(z as u32);
                 let rank = splitmix64(seed ^ key);
                 let draw = (splitmix64(rank) >> 11) as f64 / (1u64 << 53) as f64;
@@ -140,6 +157,7 @@ fn plan(
             }
             LandscapeKind::Forest { .. } => {}
             LandscapeKind::Reserve => result.column.reserved = true,
+            LandscapeKind::Road => result.column.road = true,
         }
     }
     // Finalize in dependency order even if the UI lists a forest before a lake.
@@ -216,6 +234,7 @@ pub fn evaluate(
             lake,
             tree_candidate,
         } = plans[i];
+        column.step = cell.max_step;
         if let Some(level) = lake {
             column.leak = [i - 1, i + 1, i - pitch, i + pitch].into_iter().any(|j| {
                 let neighbour = plans[j];
@@ -227,6 +246,7 @@ pub fn evaluate(
             // One stable winner per local neighbourhood, even across tile seams.
             // Reserve masks only hide winners without relocating nearby trees.
             column.tree = !column.reserved
+                && !column.road
                 && cell.max_step.is_some_and(|step| step <= 1)
                 && [i - pitch, i, i + pitch].into_iter().all(|row| {
                     (row - 1..=row + 1).all(|j| {

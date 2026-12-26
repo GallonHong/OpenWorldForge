@@ -28,7 +28,7 @@ const MAX_VERTICES: usize = 256;
 type Point = [i64; 2];
 type Ring = Vec<Point>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Region {
     outer: Ring,
     holes: Vec<Ring>,
@@ -233,6 +233,23 @@ impl Region {
             min,
             max,
         })
+    }
+
+    /// Conservative page dependency test against the actual displaced outline.
+    /// Bounds are inclusive column coordinates, sampled at each column's centre.
+    pub fn intersects_columns(&self, min: [i32; 2], max: [i32; 2]) -> bool {
+        (0..2).all(|i| {
+            i64::from(min[i]) * UNIT + UNIT / 2 <= self.max[i]
+                && i64::from(max[i]) * UNIT + UNIT / 2 >= self.min[i]
+        })
+    }
+
+    /// Explicit clearings also exclude crowns from overlapping forest layers.
+    pub fn contains_hole(&self, at: [i32; 2]) -> bool {
+        let p = at.map(|v| i64::from(v) * UNIT + UNIT / 2);
+        self.holes
+            .iter()
+            .any(|hole| contains(hole, p) || distance_sq(hole, p) == 0.0)
     }
 
     /// Query any world column without allocating or depending on tile order.
