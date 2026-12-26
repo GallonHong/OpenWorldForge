@@ -85,6 +85,7 @@ import '@owf/ui/styles.css';
 import { Compass, type CompassHandle } from './Compass';
 import { Outliner, Inspector } from './ScenePanels';
 import { RoadPanel } from './RoadPanel';
+import { DistrictPanel } from './DistrictPanel';
 import { BlockPanel, WorldPanel, type LoadedWorld } from './WorldPanels';
 import { Workspace, useWorkspace } from './Workspace';
 import { EditPanel, ConfirmEdit, targetBox, adjacentBlock, type EditCommands } from './EditPanel';
@@ -465,7 +466,10 @@ function App() {
     });
     setBlock(null);
     if (
-      (action.action === 'tool' || action.action === 'instance' || action.action === 'road') &&
+      (action.action === 'tool' ||
+        action.action === 'instance' ||
+        action.action === 'road' ||
+        action.action === 'district') &&
       data.edit?.destination
     ) {
       restoreSelection.current = { box: boxTarget, hit: block };
@@ -821,6 +825,20 @@ function App() {
                 ? [{ label: '打开世界或结构…', run: () => files.current?.click(), disabled: busy }]
                 : []),
               { label: '体素示例 · 石门遗址', run: demo, disabled: !ready || busy },
+              ...(desktop
+                ? [
+                    {
+                      label: '街区示例 · 河湾镇',
+                      run: () =>
+                        void openWorld(
+                          import('../../../packages/client/src/riverbend').then((m) =>
+                            m.riverbendInput(),
+                          ),
+                        ),
+                      disabled: busy || !ready || !!pending,
+                    },
+                  ]
+                : []),
               { label: '返回松林小屋', run: returnHome, disabled: !world || busy },
               { label: '聚焦所选', shortcut: 'F', run: () => focus(selected), disabled: !canFocus },
               { label: '仅显示所选', run: isolate, disabled: selected === 'scene' },
@@ -1150,6 +1168,14 @@ function App() {
                           hit={block?.at}
                           min={world.data.min}
                           max={world.data.max}
+                          run={run}
+                        />
+                      )}
+                      {desktop && (
+                        <DistrictPanel
+                          key={`district-${sessionKey}`}
+                          data={world.data}
+                          busy={busy}
                           run={run}
                         />
                       )}

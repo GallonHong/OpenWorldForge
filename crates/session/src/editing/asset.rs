@@ -587,6 +587,7 @@ impl Editor {
         self.token = token;
         result.edit = Some(Status {
             road: road::report(&self.history, None),
+            district: district::report(&self.history, None),
             clipboard: self.clipboard.as_ref().map(|c| c.size),
             destination: None,
             warning: None,

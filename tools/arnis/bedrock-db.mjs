@@ -521,6 +521,25 @@ export async function decodeBedrockLevelDb(dbBuffers, nbtify, options = {}) {
   }
 
   const live = resolveLatestRecords(allRecords);
+  // A block entity record is a sequence of little-endian roots (overworld
+  // key type 0x31). An empty value is an empty list, not a damaged tag.
+  if (options.onBlockEntity) {
+    for (const { userKey, value } of live.values()) {
+      if (userKey.length !== 9 || userKey[8] !== 0x31) continue;
+      let offset = 0;
+      while (offset < value.length) {
+        const { slice, nextOffset } = sliceNextLeNbtCompound(value, offset);
+        const parsed = await nbtify.read(new Uint8Array(slice), {
+          endian: 'little',
+          compression: null,
+          bedrockLevel: false,
+          strict: true,
+        });
+        options.onBlockEntity(parsed?.data ?? parsed);
+        offset = nextOffset;
+      }
+    }
+  }
   const subchunks = [];
   const otherDimensions = new Set();
   const chunkSet = new Set();

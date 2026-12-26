@@ -4,6 +4,7 @@ pub use asset::{AssetMeta, PlacementStats};
 mod bridge;
 pub mod building;
 pub mod crossing;
+pub mod district;
 mod entity;
 pub mod linked;
 pub mod road;
@@ -245,6 +246,8 @@ impl History {
 #[derive(Serialize)]
 pub struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub district: Option<district::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub road: Option<road::Report>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub instances: Vec<linked::Info>,
@@ -289,6 +292,9 @@ pub enum Action {
     Unlock,
     Preview {
         stroke: Stroke,
+    },
+    District {
+        op: Box<district::Request>,
     },
     CableRepair {
         line: [[i32; 3]; 2],
@@ -535,6 +541,17 @@ impl Editor {
                 }
                 pending = Some(Step::Brush(stroke));
             }
+            Action::District { op } => {
+                let e = self.plan_district(*op)?;
+                warning = Some(format!(
+                    "街区 · {} 格 · {} 页 · 去重 {} 格",
+                    e.district_patch.writes.len(),
+                    e.report.pages.len(),
+                    e.report.duplicates
+                ));
+                destination = Some(e.report.bounds);
+                pending = Some(Step::District(Box::new(e)));
+            }
             Action::CableRepair { line } => {
                 let plan = self.cable_repairs(line)?;
                 warning = Some(format!("仅补空缺索段 · {} 格", plan.writes.len()));
@@ -770,6 +787,7 @@ impl Editor {
             assets: self.list_assets(),
             instances: linked::summaries(&next),
             road: road::report(&next, pending.as_ref()),
+            district: district::report(&next, pending.as_ref()),
             instance_preview: match &pending {
                 Some(Step::Linked(e)) => e.summary.clone(),
                 _ => None,

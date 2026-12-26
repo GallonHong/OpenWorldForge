@@ -1615,3 +1615,79 @@ test('P1-19 bridge measures the live channel, refuses a dry level, blends landin
     if ((await readFile(file)).equals(bytes)) await unlink(file);
   });
 });
+
+test('P1-20 Riverbend reconciles manual and node changes, preserves inventories and reopens both histories', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('riverbend'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const save = async (label: string) => {
+      await b(label).click();
+      const file = await page.locator('.saved-path').innerText();
+      await b('关闭').click();
+      return { file, bytes: await readFile(file) };
+    };
+    await b('场景').click();
+    await page.getByRole('menuitem', { name: '街区示例 · 河湾镇' }).click();
+    await b('街区联动').click();
+    const before = await save('导出蓝图');
+    await f('街区修改上限').fill('226');
+    await b('预览街区').click();
+    await expect(page.getByText(/街区净变化超过预算/)).toBeVisible();
+    await expect(b('撤销')).toBeDisabled();
+    await f('街区修改上限').fill('4096');
+    for (const [order, button] of [
+      ['forward', '预览街区'],
+      ['reverse', '运行道路节点'],
+      ['whole', '预览街区'],
+    ] as const) {
+      await f('分区顺序').selectOption(order);
+      await b(button).click();
+      await expect(page.getByText('d627119383735367', { exact: true })).toBeVisible();
+      await expect(page.getByText('4 页（去重 11 格）', { exact: true })).toBeVisible();
+      if (order !== 'whole') {
+        await b('取消预览').click();
+        await expect(b('撤销')).toBeDisabled();
+      }
+    }
+    await b('应用修改').click();
+    await expect(page.getByText(/已应用 · 227 格 · d627119383735367/)).toBeVisible();
+    const project = await save('另存工程');
+    await b('返回小屋').click();
+    await f('选择世界文件').setInputFiles(project.file);
+    await b('街区联动').click();
+    await expect(page.getByText(/已应用 · 227 格 · d627119383735367/)).toBeVisible();
+    await b('撤销').click();
+    await b('重做').click();
+    const after = await save('导出蓝图');
+    const docs = await Promise.all([before, after].map((a) => decodeSchematic(a.bytes)));
+    const index = (doc: (typeof docs)[number]) =>
+      new Map(
+        doc.blocks.map((c) => [
+          [c.x + doc.offset[0], c.y + doc.offset[1], c.z + doc.offset[2]].join(','),
+          c,
+        ]),
+      );
+    const a = index(docs[0]!),
+      z = index(docs[1]!);
+    expect(a.size).toBe(z.size);
+    const changes = [...z].filter(([k, c]) => a.get(k)?.state !== c.state);
+    expect(changes).toHaveLength(227);
+    expect(
+      changes.every(([k, c]) => k.split(',')[1] === '68' && c.state === 'minecraft:gray_concrete'),
+    ).toBe(true);
+    const inv = '-16,65,-10';
+    expect(a.get(inv)?.entity?.length).toBeGreaterThan(10);
+    expect(z.get(inv)?.entity).toEqual(a.get(inv)?.entity);
+    for (const k of ['18,65,-18', '-16,66,-9', '-5,69,-8', '5,69,8'])
+      expect(z.get(k)).toEqual(a.get(k));
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await b('返回小屋').click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    for (const it of [before, after, project])
+      if ((await readFile(it.file)).equals(it.bytes)) await unlink(it.file);
+  });
+});

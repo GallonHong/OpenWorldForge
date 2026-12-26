@@ -11,9 +11,10 @@ import {
 
 export interface PartitionDiffPanelProps {
   preview: DistrictPreview | null;
+  riverbend?: boolean;
 }
 
-export function PartitionDiffPanel({ preview }: PartitionDiffPanelProps) {
+export function PartitionDiffPanel({ preview, riverbend = true }: PartitionDiffPanelProps) {
   return (
     <Foldout label="分区差异与保护对象（规范页序）">
       {preview ? (
@@ -49,16 +50,18 @@ export function PartitionDiffPanel({ preview }: PartitionDiffPanelProps) {
         <p className="ds-meta">尚无待应用预览，点击上方按钮生成跨分区候选。</p>
       )}
 
-      <div className="ds-protected">
-        <div>
-          <ShieldCheck size={14} aria-hidden="true" /> 保留对象零改动守卫
+      {riverbend && (
+        <div className="ds-protected">
+          <div>
+            <ShieldCheck size={14} aria-hidden="true" /> 保留对象零改动守卫
+          </div>
+          <p className="ds-meta">
+            手工树 ({PROTECTED_TREE_COORD.join(',')}) · 商铺库存 ({SHOP_INVENTORY_COORD.join(',')})
+            · 修改橱窗 ({SHOP_MODIFIED_WINDOW_COORD.join(',')}) · 锁定煤气灯 (
+            {LOCKED_LAMP_NORTH_COORD.join(',')})
+          </p>
         </div>
-        <p className="ds-meta">
-          手工树 ({PROTECTED_TREE_COORD.join(',')}) · 商铺库存 ({SHOP_INVENTORY_COORD.join(',')}) ·
-          修改橱窗 ({SHOP_MODIFIED_WINDOW_COORD.join(',')}) · 锁定煤气灯 (
-          {LOCKED_LAMP_NORTH_COORD.join(',')})
-        </p>
-      </div>
+      )}
     </Foldout>
   );
 }
