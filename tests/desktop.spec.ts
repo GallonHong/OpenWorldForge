@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { resolve, basename, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { readFile, unlink, rmdir } from 'node:fs/promises';
+import { readFile, unlink, rmdir, writeFile } from 'node:fs/promises';
 import { structureFixture, regionFixture } from './voxel-inputs';
 import { createSchematic, decodeSchematic, encodeSchematic } from '../packages/client/src/archivox';
 import { textureArchive } from './material-inputs';
@@ -2496,5 +2496,106 @@ test('P1-28 an actual district replans, restores old ownership and reopens', asy
     await leave();
     for (const o of [last, out]) if ((await readFile(o.file)).equals(o.bytes)) await unlink(o.file);
     expect(problems).toEqual([]);
+  });
+});
+
+test('P1-29 region sketch, native surfaces, LOD and separate Java copy', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(150000);
+  await withDesktop(info.outputPath('planning'), async (page) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const open = async () => {
+      await button('场景').click();
+      await page.getByRole('menuitem', { name: '世界规划…' }).click();
+      await expect(button('三维预览')).toBeEnabled();
+    };
+    const region = page.getByLabel('区域名称', { exact: true });
+    const plan = page.getByRole('dialog', { name: '世界规划', exact: true });
+    const scene = page.getByRole('dialog', { name: '三维规划预览', exact: true });
+    await open();
+    await expect(region).toHaveValue('北部山脉');
+    await region.fill('北岭');
+    await region.press('Enter');
+    await expect(region).toHaveValue('北岭');
+    await expect(button('三维预览')).toBeEnabled();
+    await button('保存草稿').click();
+    await plan.getByRole('button', { name: '关闭', exact: true }).click();
+    await expect(plan).toHaveCount(0);
+    await open();
+    await expect(region).toHaveValue('北岭');
+    const map = page.getByLabel('河谷规划图', { exact: true });
+    const box = (await map.boundingBox())!;
+    await button('城镇预留').click();
+    for (const [u, v] of [
+      [0.69, 0.65],
+      [0.82, 0.65],
+      [0.82, 0.79],
+      [0.69, 0.79],
+      [0.69, 0.65],
+    ] as const)
+      await page.mouse.click(box.x + box.width * u, box.y + box.height * v);
+    await expect(region).not.toHaveValue('北岭');
+    await expect(button('三维预览')).toBeEnabled();
+    await plan.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect(region).toHaveValue('北岭');
+    await expect(button('三维预览')).toBeEnabled();
+    await page.screenshot({ path: info.outputPath('plan.png') });
+    await button('三维预览').click();
+    await expect(scene).toBeVisible({ timeout: 30000 });
+    const stats = scene.getByLabel('远景细节统计');
+    const count = async () =>
+      ((await stats.innerText()).replaceAll(',', '').match(/\d+/g) ?? []).map(Number);
+    await expect.poll(async () => (await count())[0]).toBeGreaterThan(0);
+    const far = await count();
+    console.log('Native planning LOD pages and triangles', far);
+    expect(far[2]).toBeLessThan(far[3]!);
+    await page.screenshot({ path: info.outputPath('plan-3d.png') });
+    const auto = scene.getByRole('button', { name: '自动 LOD' });
+    await auto.click();
+    await expect.poll(count).toEqual([0, far[1], far[3], far[3]]);
+    await auto.click();
+    await expect.poll(count).toEqual(far);
+    await scene.locator('canvas').hover();
+    await page.mouse.wheel(0, -1750);
+    await expect.poll(async () => (await count())[0]).toBe(0);
+    await scene.getByRole('button', { name: '复位视角' }).click();
+    await expect.poll(count).toEqual(far);
+    await scene.getByRole('button', { name: '保存草稿并打开副本' }).click();
+    await expect(scene).toHaveCount(0, { timeout: 60000 });
+    await expect(plan).toHaveCount(0);
+    await expect(page.getByText('河谷规划.schem', { exact: false }).first()).toBeVisible();
+    await page.getByLabel('切换视角').selectOption('top');
+    const canvas = page.locator('canvas');
+    await canvas.click();
+    await expect(page.locator('.state-title')).toContainText('minecraft:');
+    const material = await page.locator('.state-title').innerText();
+    await button('视图').click();
+    const toggle = page.getByRole('menuitemcheckbox', { name: '远景自动 LOD' });
+    await toggle.click();
+    await canvas.click();
+    await expect(page.locator('.state-title')).toHaveText(material);
+    await expect(button('另存工程')).toBeEnabled();
+    await button('导出蓝图').click();
+    const path = await page.locator('.saved-path').innerText({ timeout: 45000 });
+    expect(path).toMatch(/OpenWorldForge[\\/]Exports[\\/]blueprint-\d+\.schem$/);
+    const bytes = await readFile(path);
+    await button('关闭').click();
+    const schematic = await decodeSchematic(new Uint8Array(bytes));
+    expect(schematic.offset[0]).toBe(-64);
+    expect(schematic.offset[2]).toBe(-64);
+    expect(schematic.size.width).toBe(128);
+    expect(schematic.size.length).toBe(128);
+    expect(schematic.blocks.some((b) => b.state.startsWith('minecraft:water'))).toBe(true);
+    expect(schematic.blocks.some((b) => b.state.startsWith('minecraft:oak_leaves'))).toBe(true);
+    await writeFile(info.outputPath('river-valley.schem'), bytes, { flag: 'wx' });
+    console.log(
+      'Sponge planning copy dimensions and blocks',
+      schematic.size,
+      schematic.blocks.length,
+    );
+    if ((await readFile(path)).equals(bytes)) await unlink(path);
+    expect(errors).toEqual([]);
   });
 });

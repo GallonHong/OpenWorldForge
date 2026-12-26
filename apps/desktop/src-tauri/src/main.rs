@@ -4,6 +4,7 @@ mod generation;
 mod planning;
 mod resources;
 mod world_browser;
+mod world_plan;
 use owf_session::editing::{Action, Editor};
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
@@ -491,10 +492,15 @@ fn main() {
         .manage(Workspace::default())
         .manage(owf_session::editing::generation::Clock::default())
         .manage(owf_session::world_browser::Browser::default())
+        .manage(world_plan::Planner::default())
         .invoke_handler(tauri::generate_handler![
             bootstrap,
             construction::rotate_build_material,
             generation::district_report,
+            world_plan::world_plan_map,
+            world_plan::world_plan_mesh,
+            world_plan::world_plan_copy,
+            world_plan::world_plan_cancel,
             generation::district_cancel,
             construction::project_java,
             construction::project_bedrock,

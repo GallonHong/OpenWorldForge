@@ -116,6 +116,8 @@ import { FreeBuildWorkbench, StructureExportForm } from './free-build';
 import { useBuild } from './free-build/useBuild';
 import { outputProjectStructure } from '../../../packages/client/src/free-build/output';
 import { WorldBrowser } from './world-browser';
+import { WorldPlanStudio, saveWorldPlan } from './world-planning/WorldPlanStudio';
+import { worldPlanInput, type PlanDocument } from '@owf/client';
 import { PlanningPanel } from './PlanningPanel';
 import { DistrictRuntime } from './district-graph';
 import './style.css';
@@ -128,6 +130,7 @@ type DialogName =
   | '新建工程'
   | '导出新结构'
   | '浏览完整世界'
+  | '世界规划'
   | '选址与智能放置'
   | '街区生成图';
 const modes = [
@@ -207,6 +210,8 @@ function App() {
   const [connection, setConnection] = useState<Connection>();
   const [error, setError] = useState<string>();
   const [grid, setGrid] = useState(true);
+  const [autoLod, setAutoLod] = useState(true);
+  const [planDirty, setPlanDirty] = useState(false);
   const [lighting, light] = useState<'lit' | 'unlit'>('lit');
   const [wire, setWire] = useState(false);
   const [view, setView] = useState<View>('iso');
@@ -245,7 +250,7 @@ function App() {
   const ready = !!connection && !error;
   const desktop = connection?.source === 'desktop';
   const closeGuard = useRef({ busy, changed: false });
-  closeGuard.current = { busy, changed: !!edit?.dirty || !!pending };
+  closeGuard.current = { busy, changed: !!edit?.dirty || !!pending || planDirty };
   useEffect(() => {
     if (!desktop) return;
     const listen = guardDesktopClose(() => {
@@ -255,7 +260,7 @@ function App() {
       }
       return (
         !closeGuard.current.changed ||
-        window.confirm('当前工程有未保存的修改或预览。放弃修改并关闭？')
+        window.confirm('当前工程有未保存的修改、草稿或预览。放弃修改并关闭？')
       );
     });
     void listen.catch(() => setLoadError('无法开启关闭提醒，请及时另存工程。'));
@@ -290,7 +295,9 @@ function App() {
       selectedSummary.totalCells !==
         activeBox.min.reduce((p, v, i) => p * (activeBox.max[i]! - v + 1), 1));
   const [libraryNote, setLibraryNote] = useState('');
-  function openStudio(name: '浏览完整世界' | '选址与智能放置' | '导出新结构' | '街区生成图') {
+  function openStudio(
+    name: '浏览完整世界' | '世界规划' | '选址与智能放置' | '导出新结构' | '街区生成图',
+  ) {
     if (busy || pending || selection.checking) return;
     viewer.current?.cancelBuildStroke();
     setLoadError('');
@@ -792,6 +799,20 @@ function App() {
       true,
     );
   }
+  async function openPlanCopy(doc: PlanDocument) {
+    if (busy || pending || !mayLeave()) return;
+    setBusy(true);
+    try {
+      const input = await worldPlanInput(doc);
+      saveWorldPlan(doc);
+      const data = await loadPreview(input);
+      switchWorld({ input, data });
+      setDialog(undefined);
+      setNotice('已打开独立的河谷规划蓝图 · 可编辑并另存');
+    } finally {
+      setBusy(false);
+    }
+  }
   async function openWorld(
     request: Promise<VoxelInput> | VoxelInput,
     slice?: Slice,
@@ -877,6 +898,9 @@ function App() {
   useEffect(() => {
     viewer.current?.showGrid(grid);
   }, [grid]);
+  useEffect(() => {
+    viewer.current?.setLod(autoLod);
+  }, [autoLod]);
   useEffect(() => {
     viewer.current?.setDisplay(display);
   }, [display]);
@@ -1075,6 +1099,11 @@ function App() {
               ...(desktop
                 ? [
                     { label: '新建工程…', run: newDialog, disabled: busy || !!pending },
+                    {
+                      label: '世界规划…',
+                      run: () => openStudio('世界规划'),
+                      disabled: busy || !!pending,
+                    },
                     { label: '打开世界或结构…', run: () => files.current?.click(), disabled: busy },
                     {
                       label: '浏览完整世界…',
@@ -1141,6 +1170,12 @@ function App() {
                 shortcut: 'L',
                 run: toggleWire,
                 disabled: !ready,
+              },
+              {
+                label: '远景自动 LOD',
+                checked: autoLod,
+                run: () => setAutoLod((value) => !value),
+                disabled: !ready || wire,
               },
               { label: '复位视角', shortcut: 'Home', run: () => orient('iso'), disabled: !ready },
               {
@@ -1863,7 +1898,13 @@ function App() {
           <code className="saved-path">{saved}</code>
         </Dialog>
       )}
-      {dialog === '浏览完整世界' ? (
+      {dialog === '世界规划' ? (
+        <WorldPlanStudio
+          onClose={() => setDialog(undefined)}
+          onCopy={openPlanCopy}
+          onDirty={setPlanDirty}
+        />
+      ) : dialog === '浏览完整世界' ? (
         <Dialog title={dialog} onClose={() => setDialog(undefined)}>
           <div className="world-window">
             <WorldBrowser onClose={() => setDialog(undefined)} />

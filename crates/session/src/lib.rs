@@ -3,9 +3,11 @@ use serde::Serialize;
 pub mod block_eligibility;
 pub mod build_strokes;
 pub mod editing;
+mod landscape_mesh;
 pub mod project_origin;
 pub mod voxels;
 pub mod world_browser;
+pub mod world_plan;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

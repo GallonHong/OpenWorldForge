@@ -138,7 +138,7 @@ impl HeightTile {
 
 // A small deterministic example source, independent of any tile size.
 // Integer lattice points are hashed using the same mixer as weighted brushes.
-fn field(seed: u64, x: i32, z: i32, period: i32) -> f64 {
+pub(crate) fn field(seed: u64, x: i32, z: i32, period: i32) -> f64 {
     let px = x.div_euclid(period);
     let pz = z.div_euclid(period);
     let fade = |n: i32| {

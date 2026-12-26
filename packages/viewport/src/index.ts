@@ -1,4 +1,6 @@
 import * as T from 'three';
+import type { LodStats } from './lod';
+export type { LodStats } from './lod';
 import type { Workplane } from './workplane';
 export type { Workplane } from './workplane';
 import { maskOverlay } from './mask-overlay';
@@ -39,6 +41,7 @@ export type TerrainStrokeEvent = {
 };
 
 type Options = BuildEvents & {
+  onLodChange?: (stats: LodStats) => void;
   onSelection: (selection: Selection | null, gesture?: SelectionGesture, hit?: BlockHit) => void;
   onSelectionDrag?: (selection: Selection | null, gesture?: SelectionGesture) => void;
   onBlock: (hit: BlockHit | null) => void;
@@ -462,7 +465,30 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   canvas.addEventListener('pointerup', pick);
 
   const axes = [new T.Vector3(1, 0, 0), new T.Vector3(0, 1, 0), new T.Vector3(0, 0, 1)];
+  let lodEnabled = true;
+  const noWorld: LodStats = { total: 0, simplified: 0, fullTriangles: 0, visibleTriangles: 0 };
+  let lodStats = noWorld;
+  const invalidateShadows = () => {
+    renderer.shadowMap.needsUpdate = true;
+  };
   const render = () => {
+    camera.updateMatrixWorld();
+    const stats =
+      voxels?.updateLod(
+        camera,
+        canvas.clientHeight,
+        lodEnabled && display !== 'wire',
+        invalidateShadows,
+      ) ?? noWorld;
+    if (
+      stats.total !== lodStats.total ||
+      stats.simplified !== lodStats.simplified ||
+      stats.fullTriangles !== lodStats.fullTriangles ||
+      stats.visibleTriangles !== lodStats.visibleTriangles
+    ) {
+      lodStats = stats;
+      options.onLodChange?.({ ...stats });
+    }
     renderer.render(scene, camera);
     options.onRotate(
       axes.map((axis) => axis.clone().transformDirection(camera.matrixWorldInverse)),
@@ -574,6 +600,12 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   sizes.observe(canvas);
   return {
     details: model.details,
+    setLod(enabled: boolean) {
+      if (lodEnabled === enabled) return;
+      lodEnabled = enabled;
+      render();
+    },
+    lodStats: (): LodStats => ({ ...lodStats }),
     pickBlockAt(clientX: number, clientY: number) {
       if (!voxels || previewing) return null;
       if (!cast({ clientX, clientY })) return null;

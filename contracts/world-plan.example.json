@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "seed": 1898,
+  "regions": [
+    {
+      "id": 1,
+      "name": "北部山脉",
+      "kind": "mountain",
+      "outer": [
+        [-61, -43],
+        [-51, -57],
+        [-24, -59],
+        [8, -49],
+        [35, -55],
+        [56, -38],
+        [42, -26],
+        [8, -24],
+        [-21, -22],
+        [-40, -12]
+      ],
+      "holes": [],
+      "enabled": true,
+      "boundary": "natural",
+      "deviation": 4,
+      "feather": 14,
+      "seed": 1899,
+      "height": 28,
+      "level": 65,
+      "depth": 7,
+      "density": 36
+    },
+    {
+      "id": 2,
+      "name": "山脚湖泊",
+      "kind": "lake",
+      "outer": [
+        [-61, 1],
+        [-52, -8],
+        [-39, -9],
+        [-31, 0],
+        [-33, 11],
+        [-43, 17],
+        [-57, 14]
+      ],
+      "holes": [],
+      "enabled": true,
+      "boundary": "bounded",
+      "deviation": 3,
+      "feather": 5,
+      "seed": 1900,
+      "height": 32,
+      "level": 80,
+      "depth": 7,
+      "density": 36
+    },
+    {
+      "id": 3,
+      "name": "西岸原始森林",
+      "kind": "forest",
+      "outer": [
+        [-62, -28],
+        [-42, -32],
+        [-20, -14],
+        [-15, 12],
+        [-24, 46],
+        [-51, 54],
+        [-61, 35]
+      ],
+      "holes": [],
+      "enabled": true,
+      "boundary": "natural",
+      "deviation": 3,
+      "feather": 7,
+      "seed": 1901,
+      "height": 32,
+      "level": 65,
+      "depth": 7,
+      "density": 76
+    },
+    {
+      "id": 4,
+      "name": "南岸城镇预留区",
+      "kind": "reserve",
+      "outer": [
+        [-43, 23],
+        [-18, 23],
+        [-18, 38],
+        [-43, 38]
+      ],
+      "holes": [],
+      "enabled": true,
+      "boundary": "exact",
+      "deviation": 0,
+      "feather": 0,
+      "seed": 1902,
+      "height": 32,
+      "level": 65,
+      "depth": 7,
+      "density": 36
+    }
+  ]
+}
