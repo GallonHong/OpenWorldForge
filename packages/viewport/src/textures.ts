@@ -74,6 +74,40 @@ export function directFace(
   const candidates: string[] = [];
   let tint: FaceTexture['tint'];
   let turns: FaceTexture['turns'] = 0;
+  // Legacy Bedrock families store the variant in the native state, not in the ID.
+  if (
+    vanilla &&
+    raw === 'planks' &&
+    typeof state.properties.wood_type === 'string' &&
+    /^[a-z_]+$/.test(state.properties.wood_type)
+  ) {
+    const wood = state.properties.wood_type;
+    candidates.push(java ? wood + '_planks' : 'planks_' + wood);
+  }
+  if (
+    vanilla &&
+    typeof state.properties.color === 'string' &&
+    /^[a-z_]+$/.test(state.properties.color)
+  ) {
+    const color = state.properties.color;
+    const names: Record<string, string> = {
+      concrete: 'concrete',
+      concrete_powder: 'concrete_powder',
+      stained_glass: 'glass',
+      stained_glass_pane: 'glass',
+      stained_hardened_clay: 'hardened_clay',
+    };
+    if (Object.hasOwn(names, raw))
+      candidates.push(
+        java
+          ? (color === 'silver' ? 'light_gray' : color) +
+              '_' +
+              (raw === 'stained_hardened_clay' ? 'terracotta' : raw)
+          : names[raw] + '_' + color,
+      );
+  }
+  if (vanilla && !java && raw.endsWith('_wool'))
+    candidates.push('wool_colored_' + raw.slice(0, -5).replace('light_gray', 'silver'));
   if (vanilla && id === 'grass_block') {
     const grass = java ? 'grass_block' : 'grass';
     candidates.push(face === 2 ? 'dirt' : grass + (face === 3 ? '_top' : '_side'));
@@ -139,6 +173,31 @@ export async function decodeTile(bytes: Uint8Array) {
   }
 }
 
+/** Shared priority and corrupt-resource fallback order for the viewport and material grid. */
+export function* faceCandidates(
+  packs: readonly PackSource[],
+  state: StateKey,
+  idx: FaceIndex,
+  mapped: FaceTexture | undefined,
+) {
+  const owner = mapped && packs.find((p) => p.key === mapped.pack);
+  let useLower = false;
+  for (const pack of packs) {
+    // A lower pack's model can reference a higher pack's PNG. Follow the
+    // resolved path even when the PNG name differs from the block ID.
+    if (pack === owner) useLower = true;
+    const sameEdition = owner && owner.edition === pack.edition;
+    const face =
+      mapped && sameEdition && pack.paths.has(mapped.path)
+        ? { ...mapped, pack: pack.key }
+        : sameEdition && !useLower
+          ? undefined
+          : directFace(pack, state, idx);
+    if (!face) continue;
+    yield { pack, face };
+  }
+}
+
 export async function buildTextures(
   world: VoxelPreview,
   packs: readonly PackSource[],
@@ -170,21 +229,8 @@ export async function buildTextures(
     const idx = (key % 6) as FaceIndex;
     report.total += area;
     const mapped = await resolver.resolve(state, idx);
-    const owner = mapped && packs.find((p) => p.key === mapped.pack);
-    let useLower = false;
-    for (const pack of packs) {
+    for (const { pack, face } of faceCandidates(packs, state, idx, mapped)) {
       signal.throwIfAborted();
-      // A lower pack's model can reference a higher pack's PNG. Follow the
-      // resolved path even when the PNG name differs from the block ID.
-      if (pack === owner) useLower = true;
-      const sameEdition = owner && owner.edition === pack.edition;
-      const face =
-        mapped && sameEdition && pack.paths.has(mapped.path)
-          ? { ...mapped, pack: pack.key }
-          : sameEdition && !useLower
-            ? undefined
-            : directFace(pack, state, idx);
-      if (!face) continue;
       const address = pack.key + '/' + face.path;
       if (!slots.has(address) && report.layers * stride < pixels.length) {
         try {

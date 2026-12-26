@@ -1,0 +1,57 @@
+.ui-dialog:has(.planning-panel) {
+  width: min(1020px, 96vw);
+  max-width: none;
+  max-height: 96dvh;
+  overflow: hidden;
+}
+.ui-dialog .ui-dialog-content:has(.planning-panel) {
+  padding: 0;
+  max-height: none;
+  overflow: hidden;
+}
+.planning-panel {
+  display: flex;
+  flex-direction: column;
+  height: min(670px, calc(96dvh - 48px));
+  font-size: 12px;
+}
+.planning-panel :is(.su-panel, .pr-panel) {
+  height: auto;
+  min-height: 0;
+  flex: 1;
+}
+.planning-bar,
+.planning-source {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.planning-bar {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--ui-rule);
+  background: var(--ui-bar);
+}
+.planning-source {
+  padding-left: 10px;
+  border-left: 1px solid var(--ui-rule);
+  margin-left: 6px;
+}
+.planning-source button {
+  height: 26px;
+  padding: 0 8px;
+  color: var(--ui-muted);
+}
+.planning-source button[aria-pressed='true'] {
+  background: var(--ui-raised);
+  color: var(--ui-bright);
+}
+.planning-bar > span {
+  margin-left: auto;
+  color: var(--ui-muted);
+}
+@media (max-height: 620px) {
+  .planning-bar {
+    padding: 3px 7px;
+    --ui-row: 24px;
+  }
+}

@@ -162,7 +162,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub fn root(data: &[u8], little: bool) -> Result<Tag<'_>> {
+pub(super) fn root_prefix<'a>(data: &mut &'a [u8], little: bool) -> Result<Tag<'a>> {
     let mut reader = Reader {
         data,
         little,
@@ -173,7 +173,13 @@ pub fn root(data: &[u8], little: bool) -> Result<Tag<'_>> {
     }
     reader.string()?;
     let result = reader.read(10, 0)?;
-    if !reader.data.is_empty() {
+    *data = reader.data;
+    Ok(result)
+}
+
+pub fn root(mut data: &[u8], little: bool) -> Result<Tag<'_>> {
+    let result = root_prefix(&mut data, little)?;
+    if !data.is_empty() {
         return Err("NBT 结尾存在多余数据");
     }
     Ok(result)

@@ -1,10 +1,21 @@
 .edit-panel {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   padding: 9px 10px;
   border-bottom: 1px solid var(--ui-rule);
   display: grid;
   gap: 6px;
   font-size: 12px;
   background: #202328;
+}
+.edit-panel > *,
+.edit-panel .edit-row {
+  min-width: 0;
+}
+.edit-panel select {
+  width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
 }
 .edit-panel select,
 .corner input {

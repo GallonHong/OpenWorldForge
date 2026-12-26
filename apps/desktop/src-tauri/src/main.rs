@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod construction;
+mod generation;
+mod planning;
 mod resources;
+mod world_browser;
 use owf_session::editing::{Action, Editor};
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
@@ -10,6 +14,47 @@ fn bootstrap() -> owf_session::Bootstrap {
     owf_session::bootstrap()
 }
 
+#[tauri::command]
+async fn create_project(
+    app: tauri::AppHandle,
+    workspace: tauri::State<'_, Workspace>,
+    token: Option<u64>,
+    folder: Option<String>,
+    intent: owf_session::project_origin::ProjectCreateIntent,
+) -> Result<owf_session::voxels::Preview, String> {
+    let handle = workspace.inner().clone();
+    let dir = output_dir(&app, "Projects")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let prior = handle
+            .lock()
+            .map_err(|_| "工作区不可用")?
+            .as_ref()
+            .map(Editor::token);
+        if token.is_some() && token != prior {
+            return Err("工程已经切换，请重新新建".to_owned());
+        }
+        let (editor, view) = Editor::create_project(intent)?;
+        let checked = project_dir(&dir, folder.as_deref(), true)?;
+        // A read-only file attribute isn't a reliable permission test on Windows.
+        let probe = checked.join(format!(
+            ".owf-create-{}-{}.tmp",
+            std::process::id(),
+            editor.token()
+        ));
+        let file = std::fs::File::create_new(&probe)
+            .map_err(|_| "无法在工程目录创建文件，请检查权限或选择其他子目录")?;
+        drop(file);
+        std::fs::remove_file(probe).map_err(|_| "工程目录的试写文件无法清理")?;
+        let mut guard = handle.lock().map_err(|_| "工作区不可用")?;
+        if guard.as_ref().map(Editor::token) != prior {
+            return Err("原工作区已变化，新建操作未替换当前工程".into());
+        }
+        *guard = Some(editor);
+        Ok(view)
+    })
+    .await
+    .map_err(|_| "新建工程中断")?
+}
 #[tauri::command]
 async fn voxel_preview(
     workspace: tauri::State<'_, Workspace>,
@@ -43,6 +88,55 @@ async fn voxel_preview(
     .map_err(str::to_owned)
 }
 
+#[tauri::command]
+fn block_snapshot() -> tauri::ipc::Response {
+    tauri::ipc::Response::new(owf_session::editing::materials::SNAPSHOT.to_vec())
+}
+#[tauri::command]
+async fn block_capabilities(
+    workspace: tauri::State<'_, Workspace>,
+    token: u64,
+) -> Result<owf_session::editing::materials::Catalog, String> {
+    let handle = workspace.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = handle.lock().map_err(|_| "工作区不可用")?;
+        guard
+            .as_ref()
+            .ok_or("请先打开工程")?
+            .material_catalog(token)
+            .map_err(str::to_owned)
+    })
+    .await
+    .map_err(|_| "目录加载中断")?
+}
+#[tauri::command]
+fn block_probe(
+    workspace: tauri::State<'_, Workspace>,
+    token: u64,
+    material: owf_session::block_eligibility::Material,
+) -> Result<owf_session::editing::materials::Capability, String> {
+    workspace
+        .lock()
+        .map_err(|_| "工作区不可用")?
+        .as_ref()
+        .ok_or("请先打开工程")?
+        .material_probe(token, &material)
+        .map_err(str::to_owned)
+}
+#[tauri::command]
+fn block_sample(
+    workspace: tauri::State<'_, Workspace>,
+    token: u64,
+    at: [i32; 3],
+) -> Result<owf_session::block_eligibility::Material, String> {
+    workspace
+        .lock()
+        .map_err(|_| "工作区不可用")?
+        .as_ref()
+        .ok_or("请先打开工程")?
+        .sample_material(token, at)
+        .map_err(str::to_owned)
+}
 #[tauri::command]
 async fn selection_probe(
     workspace: tauri::State<'_, Workspace>,
@@ -81,13 +175,14 @@ async fn voxel_edit(
     workspace: tauri::State<'_, Workspace>,
     token: u64,
     action: Action,
+    material: Option<owf_session::block_eligibility::Material>,
 ) -> Result<owf_session::voxels::Preview, String> {
     let handle = workspace.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut guard = handle.lock().map_err(|_| "工作区不可用")?;
         let editor = guard.as_mut().ok_or("请先打开方块场景")?;
         editor
-            .run(token, action)
+            .run_interactive(token, action, material)
             .map_err(|error| match editor.instance_conflict() {
                 Some([x, y, z]) => format!("{error}（{x}, {y}, {z}）"),
                 None => error.to_owned(),
@@ -110,8 +205,15 @@ fn write_new(
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "系统时间错误")?
         .as_millis();
-    let path = dir.join(format!("{stem}-{stamp}.{extension}"));
-    let mut file = std::fs::File::create_new(&path).map_err(|_| "无法新建副本")?;
+    let mut unique = 0u32;
+    let (path, mut file) = loop {
+        let path = dir.join(format!("{stem}-{}.{extension}", stamp + u128::from(unique)));
+        match std::fs::File::create_new(&path) {
+            Ok(file) => break (path, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && unique < 128 => unique += 1,
+            Err(_) => return Err("无法新建副本，请检查文档目录的权限与剩余空间".into()),
+        }
+    };
     if file.write_all(bytes).and_then(|_| file.sync_all()).is_err() {
         drop(file);
         let _ = std::fs::remove_file(&path);
@@ -127,18 +229,107 @@ fn output_dir(app: &tauri::AppHandle, subdir: &str) -> Result<std::path::PathBuf
         .join("OpenWorldForge")
         .join(subdir))
 }
+fn project_dir(
+    root: &std::path::Path,
+    folder: Option<&str>,
+    create: bool,
+) -> Result<std::path::PathBuf, String> {
+    if create {
+        std::fs::create_dir_all(root).map_err(|_| "不能创建工程目录")?;
+    }
+    let Some(name) = folder.filter(|s| !s.is_empty()) else {
+        return Ok(root.to_path_buf());
+    };
+    owf_session::project_origin::validate_name(name)
+        .map_err(|_| "工程子目录只接受一个合法文件夹名")?;
+    let output = root.join(name);
+    if create
+        && let Err(e) = std::fs::create_dir(&output)
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err("无法创建指定的工程子目录".into());
+    }
+    let info = std::fs::symlink_metadata(&output).map_err(|_| "无法读取工程目录信息")?;
+    if !info.is_dir()
+        || info.is_symlink()
+        || output
+            .canonicalize()
+            .map_err(|_| "工程目录不可用")?
+            .parent()
+            != Some(
+                root.canonicalize()
+                    .map_err(|_| "工程根目录不可用")?
+                    .as_path(),
+            )
+    {
+        return Err("工程子目录不能是链接或指向工程根目录之外".into());
+    }
+    Ok(output)
+}
+#[tauri::command]
+async fn read_recent_project(
+    app: tauri::AppHandle,
+    folder: String,
+    file: String,
+) -> Result<tauri::ipc::Response, String> {
+    let root = output_dir(&app, "Projects")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Read;
+        let (stem, stamp) = file
+            .strip_suffix(".owfedit")
+            .and_then(|s| s.rsplit_once('-'))
+            .ok_or("工程副本名无效")?;
+        owf_session::project_origin::validate_name(stem)?;
+        if stamp.is_empty() || stamp.len() > 20 || !stamp.bytes().all(|c| c.is_ascii_digit()) {
+            return Err("工程副本标识无效".to_owned());
+        }
+        let dir = project_dir(&root, Some(&folder), false)?;
+        let path = dir.join(file);
+        let info =
+            std::fs::symlink_metadata(&path).map_err(|_| "找不到最近工程，请重新选择文件")?;
+        if !info.is_file()
+            || info.is_symlink()
+            || path.canonicalize().map_err(|_| "工程不可用")?.parent()
+                != Some(dir.canonicalize().map_err(|_| "工程目录不可用")?.as_path())
+        {
+            return Err("最近工程必须为原目录中的常规文件".into());
+        }
+        let mut data = Vec::new();
+        const LIMIT: u64 = 18 * 1024 * 1024 + 8;
+        std::fs::File::open(path)
+            .map_err(|_| "工程副本不可读")?
+            .take(LIMIT + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| "读取工程副本失败")?;
+        if data.len() as u64 > LIMIT
+            || !data.starts_with(b"OWE1")
+            || data.get(8..12) != Some(b"OWP1")
+        {
+            return Err("该文件不是支持的新建工程副本，请重新打开".into());
+        }
+        Ok(tauri::ipc::Response::new(data))
+    })
+    .await
+    .map_err(|_| "打开工程中断")?
+}
 #[tauri::command]
 async fn save_copy(
     app: tauri::AppHandle,
     workspace: tauri::State<'_, Workspace>,
     token: u64,
+    folder: Option<String>,
 ) -> Result<String, String> {
     let handle = workspace.inner().clone();
     let dir = output_dir(&app, "Projects")?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut guard = handle.lock().map_err(|_| "工作区不可用")?;
         let editor = guard.as_mut().ok_or("请先打开方块场景")?;
-        let path = write_new(&dir, "world", "owfedit", &editor.export(token)?)?;
+        let stem = editor
+            .project()
+            .map_or("world", |p| p.display_name.as_str());
+        let bytes = editor.export(token)?;
+        let dir = project_dir(&dir, folder.as_deref(), true)?;
+        let path = write_new(&dir, stem, "owfedit", &bytes)?;
         editor.mark_saved();
         Ok(path)
     })
@@ -204,11 +395,17 @@ async fn save_schematic(
     let dir = output_dir(&app, "Exports")?;
     tauri::async_runtime::spawn_blocking(move || {
         let guard = handle.lock().map_err(|_| "工作区不可用")?;
-        let extension = guard.as_ref().ok_or("没有蓝图")?.check_schematic(token)?;
+        let editor = guard.as_ref().ok_or("没有蓝图")?;
+        let (name, extension) = if let Some(project) = editor.project() {
+            editor.check_project_format(token, "java")?;
+            (project.display_name.as_str(), "schem")
+        } else {
+            ("blueprint", editor.check_schematic(token)?)
+        };
         if extension != "nbt" && bytes[0] == 10 {
             return Err("此蓝图须使用 Gzip 压缩".into());
         }
-        write_new(&dir, "blueprint", extension, &bytes)
+        write_new(&dir, name, extension, &bytes)
     })
     .await
     .map_err(|_| "蓝图写入中断")?
@@ -292,10 +489,29 @@ async fn clear_assets(
 fn main() {
     tauri::Builder::default()
         .manage(Workspace::default())
+        .manage(owf_session::editing::generation::Clock::default())
+        .manage(owf_session::world_browser::Browser::default())
         .invoke_handler(tauri::generate_handler![
             bootstrap,
+            construction::rotate_build_material,
+            generation::district_report,
+            generation::district_cancel,
+            construction::project_java,
+            construction::project_bedrock,
+            planning::suitability_report,
+            planning::placement_report,
+            world_browser::world_open,
+            world_browser::world_window,
+            world_browser::world_cancel,
+            world_browser::world_close,
             voxel_preview,
+            create_project,
+            read_recent_project,
             voxel_edit,
+            block_snapshot,
+            block_capabilities,
+            block_probe,
+            block_sample,
             selection_probe,
             bridge_probe,
             save_copy,

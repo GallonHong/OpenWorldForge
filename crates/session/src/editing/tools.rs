@@ -33,6 +33,9 @@ pub(super) fn known(world: &Volume, at: Point) -> Option<u16> {
     let loaded = match world.source {
         "demo" => (-64..64).contains(&x) && (-64..64).contains(&z) && (0..128).contains(&y),
         "java" => world.known_pages.contains(&split(at).0),
+        project_origin::JAVA_SOURCE | project_origin::BEDROCK_SOURCE => {
+            project_origin::contains(world, at)
+        }
         _ => existing.is_some(),
     };
     loaded.then_some(existing.unwrap_or(0))
@@ -107,6 +110,9 @@ pub(super) fn known_allowing_managed(
     let loaded = match world.source {
         "demo" => (-64..64).contains(&x) && (-64..64).contains(&z) && (0..128).contains(&y),
         "java" => world.known_pages.contains(&split(at).0),
+        project_origin::JAVA_SOURCE | project_origin::BEDROCK_SOURCE => {
+            project_origin::contains(world, at)
+        }
         _ => existing.is_some(),
     };
     loaded.then_some(existing.unwrap_or(0))
@@ -879,6 +885,7 @@ pub(super) enum Step {
     Linked(Box<linked::Event>),
     Road(Box<road::Event>),
     District(Box<district::Event>),
+    Generation(Box<generation::Event>),
 }
 impl Step {
     pub(super) fn size(&self) -> Result<usize> {
@@ -889,6 +896,7 @@ impl Step {
             Self::Linked(event) => event.size(),
             Self::Road(event) => event.size(),
             Self::District(e) => e.size(),
+            Self::Generation(e) => e.size(),
         }
     }
     pub(super) fn apply(&self, world: &mut Volume) -> Result<Effect> {
@@ -899,6 +907,7 @@ impl Step {
             Self::Linked(event) => event.apply(world),
             Self::Road(event) => event.apply(world),
             Self::District(e) => e.district_patch.apply(world),
+            Self::Generation(e) => e.apply(world),
         }
     }
     pub(super) fn terrain_doc(&self) -> Option<&terrain::TerrainDocument> {

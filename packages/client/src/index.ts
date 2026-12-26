@@ -3,6 +3,8 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import fixture from '../../../contracts/bootstrap.example.json';
 export * from './voxels';
 export * from './selection-mask';
+export * from './block-catalog';
+export * from './materials';
 export * from './terrain';
 export { countMaterials, materialsCsv } from './archivox/material-counts';
 export * from './assets';

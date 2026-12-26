@@ -14,7 +14,7 @@
 
 ## 工程与交付
 
-先读 README、docs/ARCHITECTURE.md、docs/CONTRACTS.md 和 docs/ROADMAP.md。启动与验证见 docs/DEVELOPMENT.md。当前为 P1-09 Java 蓝图交换。Sponge 读写已接入 Archivox，先查 THIRD_PARTY.md 和 packages/client/src/archivox，操作与边界见 docs/EDITING.md，输入范围见 docs/VOXEL_PREVIEW.md 与 docs/RESOURCE_PACKS.md。按当前任务的范围工作。
+先读 README、docs/ARCHITECTURE.md、docs/CONTRACTS.md 和 docs/ROADMAP.md。启动与验证见 docs/DEVELOPMENT.md。进度以 .agents/ACTIVE.md 和 docs/ROADMAP.md 为准。Sponge 读写已接入 Archivox，先查 THIRD_PARTY.md 和 packages/client/src/archivox，操作与边界见 docs/EDITING.md，输入范围见 docs/VOXEL_PREVIEW.md 与 docs/RESOURCE_PACKS.md。按当前任务的范围工作。
 
 界面任务先读 docs/UI_GUIDELINES.md。优先复用 packages/ui 的变量与基础组件，保持工具栏、菜单、快捷键和三维视口的状态一致。
 
@@ -24,3 +24,7 @@
 - 保留源资产。将编辑候选、提交、工程保存和导出分开处理。默认不覆盖原始世界或导入文件。
 - 禁止在仓库中记录本地账号、凭据、私人聊天、私人存档和未获授权的素材。
 - 交付时说明改动、验证方法、失败结果和未验证部分。优先运行 `pnpm check`，视口变更补跑 `pnpm test:e2e`，桌面集成变更需重新 `pnpm build` 并执行 `pnpm test:desktop`。
+
+在用户使用中的 Windows 电脑上，自动检查保持后台静默。桌面测试走 [独立测试桌面](docs/DEVELOPMENT.md)与 `pnpm test:desktop`，浏览器组件测试用无头模式。创建测试桌面失败时不要自动改在主屏或副屏弹窗。用户主动打开编辑器不受影响。
+
+人工指定多轮统一验收时，先按依赖合到独立集成分支，各模块做对应专项，最终候选统一做一次完整回归。按失败范围重验，不逐轮重复相同构建。保留每轮来源与结果，按实际候选提交核对 GitHub 作业后再合入主线。

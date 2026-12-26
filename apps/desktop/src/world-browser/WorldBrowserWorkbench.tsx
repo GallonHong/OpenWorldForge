@@ -1,0 +1,513 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bookmark,
+  BookmarkPlus,
+  Box,
+  Compass,
+  Home,
+  LocateFixed,
+  LockKeyhole,
+  Map as MapIcon,
+  Minus,
+  Plus,
+  RefreshCw,
+  Square,
+  X,
+} from 'lucide-react';
+import { ToolButton } from '@owf/ui';
+import {
+  chunkKey,
+  type WorldBookmark,
+  type WorldSourceDescriptor,
+} from '../../../../packages/client/src/world-browser';
+import {
+  boundary,
+  clamp,
+  drawOverview,
+  legend,
+  readPoint,
+  type MapTile,
+  type Pair,
+} from './overview';
+import './world-browser.css';
+
+export type { MapTile } from './overview';
+type Mode = 'map' | '3d';
+export interface WorldBrowserWorkbenchProps {
+  source: WorldSourceDescriptor;
+  regions: readonly Pair[];
+  dimensions: readonly string[];
+  spawn: Pair;
+  center: Pair;
+  tiles: readonly MapTile[];
+  mode: Mode;
+  busy: boolean;
+  error?: string;
+  progress?: string;
+  onJump: (x: number, z: number, mode: Mode) => void;
+  onMode: (mode: Mode) => void;
+  onCancel: () => void;
+  onClose: () => void;
+}
+const names: Record<string, string> = { overworld: '主世界', nether: '下界', end: '末地' };
+const platforms = { java: 'Java', bedrock_dir: '基岩版目录', mcworld: '基岩版 .mcworld' };
+const coordinate = (v: string) =>
+  /^-?\d+$/.test(v.trim()) && Math.abs(Number(v)) <= boundary ? Number(v) || 0 : NaN;
+
+function Coordinates({ center, onJump }: Pick<WorldBrowserWorkbenchProps, 'center' | 'onJump'>) {
+  const [x, setX] = useState(String(center[0])),
+    [z, setZ] = useState(String(center[1]));
+  const validX = Number.isFinite(coordinate(x)),
+    validZ = Number.isFinite(coordinate(z));
+  const composing = useRef(false);
+  function jump(mode: Mode) {
+    if (validX && validZ && !composing.current) onJump(coordinate(x), coordinate(z), mode);
+  }
+  return (
+    <>
+      <form
+        className="wb-coords"
+        onSubmit={(e) => {
+          e.preventDefault();
+          jump('3d');
+        }}
+        onCompositionStart={() => {
+          composing.current = true;
+        }}
+        onCompositionEnd={() => {
+          composing.current = false;
+        }}
+      >
+        <label>
+          X
+          <input
+            inputMode="numeric"
+            aria-label="世界 X"
+            value={x}
+            aria-invalid={!validX}
+            onChange={(e) => setX(e.target.value)}
+          />
+        </label>
+        <label>
+          Z
+          <input
+            inputMode="numeric"
+            aria-label="世界 Z"
+            value={z}
+            aria-invalid={!validZ}
+            onChange={(e) => setZ(e.target.value)}
+          />
+        </label>
+        <ToolButton
+          label="定位"
+          icon={LocateFixed}
+          disabled={!validX || !validZ}
+          onClick={() => jump('map')}
+        />
+        <button type="submit" disabled={!validX || !validZ}>
+          进入三维
+        </button>
+      </form>
+      {(!validX || !validZ) && (
+        <div className="wb-error" role="alert">
+          X 和 Z 须为 −29,999,984 至 29,999,984 之间的整数。
+        </div>
+      )}
+    </>
+  );
+}
+
+function TerrainMap({
+  center,
+  spawn,
+  regions,
+  tiles,
+  scale,
+  onZoom,
+  onJump,
+}: Pick<WorldBrowserWorkbenchProps, 'center' | 'spawn' | 'tiles' | 'onJump'> & {
+  regions: ReadonlySet<string>;
+  scale: number;
+  onZoom: (delta: number) => void;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const drag = useRef<{ id: number; x: number; z: number; anchor: Pair } | null>(null);
+  const [pan, setPan] = useState<Pair | null>(null);
+  const [hover, setHover] = useState<Pair | null>(null);
+  const view = pan ?? center;
+  const lookup = useMemo(
+    () => new Map(tiles.map((t) => [chunkKey(t.chunkX, t.chunkZ), t])),
+    [tiles],
+  );
+  useEffect(() => setHover(null), [scale, center[0], center[1]]);
+  const pointer = hover ?? view;
+  const info = readPoint(pointer, lookup, regions);
+  const repaint = useRef<() => void>(() => {});
+  useLayoutEffect(() => {
+    repaint.current = () => drawOverview(canvas.current!, view, scale, regions, tiles, spawn);
+    repaint.current();
+  }, [view, scale, regions, tiles, spawn]);
+  useEffect(() => {
+    const resize = new ResizeObserver(() => repaint.current());
+    resize.observe(canvas.current!);
+    return () => resize.disconnect();
+  }, []);
+  useEffect(() => {
+    const cancel = () => {
+      drag.current = null;
+      setPan(null);
+      setHover(null);
+    };
+    window.addEventListener('blur', cancel);
+    return () => window.removeEventListener('blur', cancel);
+  }, []);
+  useEffect(() => {
+    const el = canvas.current!;
+    function wheel(e: WheelEvent) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!drag.current && e.deltaY) onZoom(e.deltaY < 0 ? 1 : -1);
+    }
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => el.removeEventListener('wheel', wheel);
+  }, [onZoom]);
+  function point(clientX: number, clientY: number): Pair {
+    const rect = canvas.current!.getBoundingClientRect();
+    return [
+      clamp(view[0] + (clientX - rect.left - rect.width / 2) / scale),
+      clamp(view[1] + (clientY - rect.top - rect.height / 2) / scale),
+    ];
+  }
+  function offset(clientX: number, clientY: number): Pair {
+    const d = drag.current!;
+    return [
+      clamp(d.anchor[0] + (d.x - clientX) / scale),
+      clamp(d.anchor[1] + (d.z - clientY) / scale),
+    ];
+  }
+  function reset() {
+    drag.current = null;
+    setPan(null);
+    setHover(null);
+  }
+  return (
+    <>
+      <div className="wb-map">
+        <canvas
+          ref={canvas}
+          aria-label="主世界地图"
+          tabIndex={0}
+          onPointerDown={(e) => {
+            if (drag.current || !e.isPrimary || e.button !== 0) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            drag.current = { id: e.pointerId, x: e.clientX, z: e.clientY, anchor: center };
+          }}
+          onPointerMove={(e) => {
+            const d = drag.current;
+            if (!d) setHover(point(e.clientX, e.clientY));
+            else if (d.id === e.pointerId) {
+              setHover(null);
+              setPan(offset(e.clientX, e.clientY));
+            }
+          }}
+          onPointerUp={(e) => {
+            if (drag.current?.id !== e.pointerId) return;
+            const next = offset(e.clientX, e.clientY);
+            const moved = Math.hypot(e.clientX - drag.current.x, e.clientY - drag.current.z) > 3;
+            reset();
+            if (moved) onJump(...next, 'map');
+          }}
+          onPointerCancel={reset}
+          onLostPointerCapture={reset}
+          onPointerLeave={() => setHover(null)}
+          onDoubleClick={(e) => onJump(...point(e.clientX, e.clientY), '3d')}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+            const step = Math.max(1, Math.round(48 / scale));
+            const shifts: Record<string, Pair> = {
+              ArrowLeft: [-step, 0],
+              ArrowRight: [step, 0],
+              ArrowUp: [0, -step],
+              ArrowDown: [0, step],
+            };
+            const shift = shifts[e.key];
+            if (shift) onJump(clamp(center[0] + shift[0]), clamp(center[1] + shift[1]), 'map');
+            else if (e.key === 'Enter') onJump(...center, '3d');
+            else if (e.key === '+' || e.key === '=') onZoom(1);
+            else if (e.key === '-') onZoom(-1);
+            else if (e.key === 'Escape' && drag.current) reset();
+            else return;
+            e.stopPropagation();
+            e.preventDefault();
+          }}
+        />
+        <div className="wb-zoom">
+          <ToolButton
+            compact
+            label="放大地图"
+            icon={Plus}
+            onClick={() => onZoom(1)}
+            disabled={scale >= 16}
+          />
+          <ToolButton
+            compact
+            label="缩小地图"
+            icon={Minus}
+            onClick={() => onZoom(-1)}
+            disabled={scale <= 1 / 32}
+          />
+        </div>
+        {!regions.size && !tiles.length && <span className="wb-empty">未发现可浏览的区域</span>}
+        <div className="wb-scale">
+          <span />
+          {64 / scale} 格
+        </div>
+        <span className="wb-help">拖动平移 · 滚轮缩放 · 双击进入三维</span>
+        {info.diagnostic && (
+          <div className="wb-error wb-diagnostic" title={info.diagnostic}>
+            {info.diagnostic}
+          </div>
+        )}
+      </div>
+      <div className="wb-readout">
+        <strong>
+          X {pointer[0]}　Z {pointer[1]}
+        </strong>
+        <span>{info.label}</span>
+        <span>
+          区块 {info.chunkX}, {info.chunkZ}
+        </span>
+        <span>
+          区域 {info.regionX}, {info.regionZ}
+        </span>
+      </div>
+    </>
+  );
+}
+
+export function WorldBrowserWorkbench(props: WorldBrowserWorkbenchProps) {
+  return <WorldBrowser key={props.source.sourceId} {...props} />;
+}
+function WorldBrowser({
+  source,
+  regions,
+  dimensions,
+  spawn,
+  center,
+  tiles,
+  mode,
+  busy,
+  error,
+  progress,
+  onJump,
+  onMode,
+  onCancel,
+  onClose,
+}: WorldBrowserWorkbenchProps) {
+  const [zoom, setZoom] = useState(3);
+  const changeZoom = useCallback(
+    (delta: number) => setZoom((z) => Math.max(-5, Math.min(4, z + delta))),
+    [],
+  );
+  const [bookmarks, setBookmarks] = useState<WorldBookmark[]>([]);
+  const [jumpOpen, setJumpOpen] = useState(false);
+  const isMap = mode === 'map';
+  useEffect(() => setJumpOpen(false), [center]);
+  const regionSet = useMemo(() => new Set(regions.map((r) => chunkKey(...r))), [regions]);
+  const place = chunkKey(...center);
+  const saved = bookmarks.some((b) => b.id === place);
+  const label = source.displayName + ' · ' + platforms[source.platform] + ' ' + source.version;
+  function toggleBookmark() {
+    setBookmarks(
+      saved
+        ? bookmarks.filter((b) => b.id !== place)
+        : [
+            ...bookmarks,
+            {
+              id: place,
+              label: 'X ' + center[0] + '　Z ' + center[1],
+              worldX: center[0],
+              worldZ: center[1],
+            },
+          ],
+    );
+  }
+  return (
+    <section
+      className={'wb-panel ' + (isMap ? 'wb-overview' : 'wb-three')}
+      aria-label="只读世界浏览"
+    >
+      <div className="wb-row wb-header">
+        <ToolButton
+          icon={MapIcon}
+          label="地图"
+          active={isMap}
+          onClick={() => {
+            setJumpOpen(false);
+            onMode('map');
+          }}
+        />
+        <ToolButton icon={Box} label="三维" active={!isMap} onClick={() => onMode('3d')} />
+        <span className="wb-locked">
+          <LockKeyhole aria-hidden="true" />
+          只读
+        </span>
+        {isMap ? (
+          <span className="wb-name" title={label}>
+            {label}
+          </span>
+        ) : (
+          <span className="wb-name" title={label}>
+            X {center[0]} · Z {center[1]}
+          </span>
+        )}
+        {isMap ? (
+          <select
+            className="wb-dimensions"
+            aria-label="世界维度"
+            value="overworld"
+            onChange={() => {}}
+          >
+            <option value="overworld">主世界</option>
+            {dimensions
+              .filter((d) => d !== 'overworld')
+              .map((d) => (
+                <option key={d} disabled value={d}>
+                  {names[d] ?? d} · 暂不支持
+                </option>
+              ))}
+          </select>
+        ) : (
+          <ToolButton
+            label="坐标跳转"
+            icon={LocateFixed}
+            compact
+            active={jumpOpen}
+            onClick={() => setJumpOpen(!jumpOpen)}
+          />
+        )}
+        {busy && <ToolButton compact label="取消加载" icon={Square} onClick={onCancel} />}
+        <ToolButton compact label="退出浏览" icon={X} onClick={onClose} />
+      </div>
+      {(isMap || jumpOpen) && (
+        <div className="wb-navigation">
+          <Coordinates key={place} center={center} onJump={onJump} />
+          {isMap && (
+            <div className="wb-row wb-actions">
+              <ToolButton
+                label="返回出生点"
+                icon={Home}
+                compact
+                title={'出生点 ' + spawn.join(', ')}
+                onClick={() => onJump(...spawn, 'map')}
+              />
+              <ToolButton
+                label="刷新地图"
+                icon={RefreshCw}
+                compact
+                disabled={busy}
+                onClick={() => onJump(...center, 'map')}
+              />
+              <ToolButton
+                label={saved ? '删除书签' : '保存书签'}
+                icon={BookmarkPlus}
+                compact
+                active={saved}
+                onClick={toggleBookmark}
+              />
+              <label className="wb-select">
+                <Bookmark aria-hidden="true" />
+                <select
+                  aria-label="坐标书签"
+                  value=""
+                  disabled={!bookmarks.length}
+                  onChange={(e) => {
+                    const b = bookmarks.find((item) => item.id === e.target.value);
+                    if (b) onJump(b.worldX, b.worldZ, 'map');
+                  }}
+                >
+                  <option value="" disabled>
+                    书签 {bookmarks.length}
+                  </option>
+                  {bookmarks.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <RegionJump regions={regions} onJump={onJump} />
+            </div>
+          )}
+        </div>
+      )}
+      {(busy || progress) && (
+        <div className="wb-progress" role="status">
+          {progress || '正在读取世界…'}
+        </div>
+      )}
+      {error && (
+        <div className="wb-error" role="alert" title={error}>
+          {error}
+        </div>
+      )}
+      {isMap && (
+        <>
+          <TerrainMap
+            center={center}
+            spawn={spawn}
+            tiles={tiles}
+            regions={regionSet}
+            scale={2 ** zoom}
+            onZoom={changeZoom}
+            onJump={onJump}
+          />
+          <div className="wb-legend" aria-label="地图图例">
+            {Object.entries(legend).map(([key, [name, color]]) => (
+              <span key={key}>
+                <i style={{ background: color }} />
+                {name}
+              </span>
+            ))}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function RegionJump({ regions, onJump }: Pick<WorldBrowserWorkbenchProps, 'regions' | 'onJump'>) {
+  const [page, setPage] = useState(0);
+  const size = 64;
+  const start = Math.min(page, Math.max(0, Math.ceil(regions.length / size) - 1)) * size;
+  return (
+    <label className="wb-select">
+      <Compass aria-hidden="true" />
+      <select
+        aria-label="已发现区域"
+        value=""
+        disabled={!regions.length}
+        onChange={(e) => {
+          const key = e.target.value;
+          if (key === 'next' || key === 'prev') {
+            setPage(start / size + (key === 'next' ? 1 : -1));
+            return;
+          }
+          const r = regions[Number(key)];
+          if (r) onJump(clamp(r[0] * 512 + 256), clamp(r[1] * 512 + 256), 'map');
+        }}
+      >
+        <option disabled value="">
+          区域 {regions.length}
+        </option>
+        {start > 0 && <option value="prev">上一页</option>}
+        {regions.slice(start, start + size).map(([x, z], i) => (
+          <option key={start + i} value={start + i}>
+            区域 {x}, {z}
+          </option>
+        ))}
+        {start + size < regions.length && <option value="next">下一页</option>}
+      </select>
+    </label>
+  );
+}

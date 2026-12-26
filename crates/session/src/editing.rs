@@ -1,12 +1,18 @@
 //! Single-user working copy. Each mutation is validated and meshed before it replaces the live state.
 mod asset;
 pub use asset::{AssetMeta, PlacementStats};
-mod bridge;
+pub(crate) mod bridge;
 pub mod building;
+pub mod construction;
 pub mod crossing;
 pub mod district;
 mod entity;
+pub mod generation;
 pub mod linked;
+pub mod materials;
+pub mod planning;
+use crate::block_eligibility::Material;
+use crate::project_origin::{self, ProjectCreateIntent};
 pub mod road;
 pub use entity::{EntitySummary, ItemSummary};
 mod schematic;
@@ -213,6 +219,9 @@ impl Stroke {
     }
 }
 fn write_cell(world: &mut Volume, at: [i32; 3], target: u16) -> Result<()> {
+    if project_origin::is_project(world) && !project_origin::contains(world, at) {
+        return Err("超出新建工程可写范围");
+    }
     if target == 0 {
         if let Some(old) = world.grid.insert(at, 0).filter(|&v| v != 0) {
             world.counts[old as usize] -= 1;
@@ -225,6 +234,8 @@ fn write_cell(world: &mut Volume, at: [i32; 3], target: u16) -> Result<()> {
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct History {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hotbar: materials::Slots,
     #[serde(default)]
     protected: Option<[[i32; 3]; 2]>,
     #[serde(default)]
@@ -238,6 +249,7 @@ impl History {
         if let Some([a, b]) = self.protected {
             Box3i::new(a, b).map_err(|_| "保护区无效")?;
         }
+        materials::validate_slots(&self.hotbar)?;
         self.terrain.validate()?;
         linked::validate_history(self)?;
         if self.steps.len() > MAX_STEPS || self.cursor > self.steps.len() {
@@ -256,6 +268,14 @@ impl History {
 
 #[derive(Serialize)]
 pub struct Status {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectCreateIntent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built: Option<usize>,
+    #[serde(rename = "graphSettings", skip_serializing_if = "Option::is_none")]
+    pub graph_settings: Option<generation::Settings>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hotbar: materials::Slots,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub district: Option<district::Report>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -292,6 +312,13 @@ pub enum Action {
     // Only the Rust validator may construct this patch. IPC cannot deserialize it.
     #[serde(skip)]
     Building(Box<building::Prepared>),
+    Build {
+        stroke: Box<crate::build_strokes::StrokeRequest>,
+    },
+    Hotbar {
+        index: usize,
+        record: Option<Material>,
+    },
     Copy {
         source: Region,
     },
@@ -309,6 +336,16 @@ pub enum Action {
     Masked {
         selection: selection::Spec,
         stroke: Stroke,
+    },
+    #[serde(rename = "graph_preview")]
+    GraphPreview {
+        #[serde(flatten)]
+        request: Box<generation::PreviewRequest>,
+    },
+    #[serde(rename = "placement_preview")]
+    PlacementPreview {
+        #[serde(flatten)]
+        request: Box<planning::PreviewRequest>,
     },
     District {
         op: Box<district::Request>,
@@ -335,7 +372,11 @@ pub enum Action {
     },
 }
 pub struct Editor {
+    graph: generation::Runtime,
+    project: Option<ProjectCreateIntent>,
     source: Vec<u8>,
+    material_origin: materials::Origin,
+    pending_paint: bool,
     data_version: i32,
     base: Volume,
     current: Volume,
@@ -357,8 +398,18 @@ pub struct Editor {
     saved: u32,
 }
 impl Editor {
+    pub fn project(&self) -> Option<&ProjectCreateIntent> {
+        self.project.as_ref()
+    }
+    pub fn create_project(intent: ProjectCreateIntent) -> Result<(Self, Preview)> {
+        Self::open(project_origin::encode_source(&intent)?, i32::MIN, i32::MAX)
+    }
+    pub fn token(&self) -> u64 {
+        self.token
+    }
     pub fn open(input: Vec<u8>, low: i32, high: i32) -> Result<(Self, Preview)> {
         let (blueprint, input, data_version, java_entities) = schematic::unpack(input)?;
+        let new_project = project_origin::is_source(&input);
         let (source, history) = if input.starts_with(MAGIC) {
             let header = input.get(4..8).ok_or("工程头不完整")?;
             let size = u32::from_le_bytes(header.try_into().unwrap()) as usize;
@@ -374,6 +425,14 @@ impl Editor {
         } else {
             (input, History::default())
         };
+        let project = project_origin::is_source(&source)
+            .then(|| project_origin::decode_source(&source))
+            .transpose()?;
+        let data_version = if project.as_ref().is_some_and(|p| p.platform == "java") {
+            3465
+        } else {
+            data_version
+        };
         let base = if let Some(view) = blueprint {
             let valid = match view.source {
                 "nbt" => {
@@ -387,13 +446,23 @@ impl Editor {
                 return Err("无效的 Java 蓝图源文件");
             }
             view
+        } else if let Some(ref p) = project {
+            project_origin::build_volume(p, || false)?
         } else if source == [0] {
             voxels::demo()?
         } else {
             owf_formats::decode(&source)?
         };
+        let mut material_origin = materials::Origin::default();
         let base_entities = if base.source == "bedrock" {
-            structure::extract_bedrock_entities(&source)
+            if let Ok(input) =
+                owf_formats::structure::BedrockStructure::from_bytes(&source, Default::default())
+            {
+                material_origin = materials::Origin::from_bedrock(&input);
+                structure::extract_bedrock_entities(&input)
+            } else {
+                BTreeMap::new()
+            }
         } else {
             java_entities
         };
@@ -419,6 +488,9 @@ impl Editor {
             effects.push(eff);
         }
         let mut editor = Self {
+            graph: generation::Runtime::default(),
+            material_origin,
+            pending_paint: false,
             current,
             base_entities,
             live_entities,
@@ -428,7 +500,12 @@ impl Editor {
             preview_effect: Effect::default(),
             source,
             base,
-            saved: history.revision,
+            project,
+            saved: if new_project {
+                u32::MAX
+            } else {
+                history.revision
+            },
             history,
             pending: None,
             pending_asset: None,
@@ -448,6 +525,23 @@ impl Editor {
         self.instance_conflict
     }
     pub fn run(&mut self, token: u64, action: Action) -> Result<Preview> {
+        self.run_checked(token, action, None, false)
+    }
+    pub fn run_interactive(
+        &mut self,
+        token: u64,
+        action: Action,
+        material: Option<Material>,
+    ) -> Result<Preview> {
+        self.run_checked(token, action, material, true)
+    }
+    fn run_checked(
+        &mut self,
+        token: u64,
+        action: Action,
+        material: Option<Material>,
+        interactive: bool,
+    ) -> Result<Preview> {
         self.instance_conflict = None;
         if token != self.token {
             return Err("工作区已变化，请重新选择");
@@ -468,7 +562,60 @@ impl Editor {
             return Err("请先应用或取消当前预览");
         }
         let cancel = matches!(action, Action::Cancel);
+        let brush = match &action {
+            Action::Preview { stroke } | Action::Masked { stroke, .. } => Some(&stroke.brush),
+            Action::Tool {
+                tool: Tool::Flood { brush, .. },
+            } => Some(brush),
+            _ => None,
+        };
+        if let Some(brush) = brush {
+            self.authorize_brush(brush, material.as_ref())?;
+        } else if material.is_some() {
+            return Err("选材只能用于笔刷或填充操作");
+        }
+        let building = matches!(action, Action::Build { .. });
+        let guard_paint = building
+            || (brush.is_some() && interactive)
+            || (self.pending_paint && matches!(action, Action::Commit));
         match action {
+            Action::Hotbar { index, record } => {
+                if index >= 9 {
+                    return Err("快捷栏槽位必须在 1 至 9 之间");
+                }
+                if let Some(m) = &record {
+                    self.capability(m).require()?;
+                }
+                if next.hotbar.is_empty() {
+                    next.hotbar.resize(9, None);
+                }
+                next.hotbar[index] = record;
+                if next.hotbar.iter().all(Option::is_none) {
+                    next.hotbar.clear();
+                }
+                materials::validate_slots(&next.hotbar)?;
+            }
+            Action::Build { stroke } => {
+                pending = Some(Step::Patch(self.build_patch(&stroke)?));
+                // One mouse release, one revision. The common path below still
+                // checks the entire history, the patch and the mesh before publishing.
+                commit = true;
+            }
+            Action::GraphPreview { request } => {
+                let event = self.graph_step(*request)?;
+                warning = Some(format!(
+                    "街区生成 · {} 格 · 手工格与桥下空间保留",
+                    event.size()?
+                ));
+                destination = Some(event.bounds());
+                pending = Some(Step::Generation(Box::new(event)));
+            }
+            Action::PlacementPreview { request } => {
+                let (patch, bounds, key) = self.plan_warehouse_preview(&request)?;
+                destination = Some(bounds);
+                next_pending_asset = Some(key);
+                pending = Some(Step::Patch(patch));
+            }
             Action::Building(prepared) => {
                 pending = Some(Step::Patch(prepared.0));
             }
@@ -542,6 +689,12 @@ impl Editor {
                 };
             }
             Action::Protect { min, max } => {
+                if self.project.is_some()
+                    && (!project_origin::contains(&world, min)
+                        || !project_origin::contains(&world, max))
+                {
+                    return Err("保护区超出新建工程可写范围");
+                }
                 if next.protected.is_some() {
                     return Err("请先解除已有保护区");
                 }
@@ -730,6 +883,9 @@ impl Editor {
         if let Some(s) = &pending {
             effect = s.apply(&mut world)?;
         }
+        if guard_paint {
+            self.guard_material_cells(&effect.cells)?;
+        }
         let changed = effect.changed;
         if pending.is_some() && changed == 0 && !matches!(&pending, Some(Step::Linked(_))) {
             return Err("没有匹配的变化");
@@ -748,6 +904,7 @@ impl Editor {
             }
         }
         if next.cursor != self.history.cursor
+            || next.hotbar != self.history.hotbar
             || next.protected != self.history.protected
             || next.terrain != self.history.terrain
         {
@@ -760,6 +917,7 @@ impl Editor {
             if rebuild_all { &[] } else { &self.cache },
             &effect.invalidate,
             !rebuild_all
+                || (self.project.is_some() && world.max[1] >= low && world.min[1] <= high)
                 || (matches!(world.source, "bedrock" | "schem" | "nbt" | "litematic")
                     && world.pages.is_empty()
                     && world.max[1] >= low
@@ -801,6 +959,10 @@ impl Editor {
             self.clipboard = Some(snapshot);
         }
         result.edit = Some(Status {
+            project: self.project.clone(),
+            built: building.then_some(changed),
+            graph_settings: generation::settings(&next),
+            hotbar: next.hotbar.clone(),
             clipboard: self.clipboard.as_ref().map(|c| c.size),
             clipboard_cells: self.clipboard.as_ref().map(Snapshot::len),
             destination,
@@ -828,6 +990,7 @@ impl Editor {
             dirty: next.revision != self.saved,
         });
         self.history = next;
+        self.pending_paint = guard_paint && pending.is_some();
         self.pending = pending;
         self.pending_asset = next_pending_asset;
         self.token = token;

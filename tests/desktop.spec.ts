@@ -3,11 +3,13 @@ import { chromium, expect, test, type Page } from '@playwright/test';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { resolve } from 'node:path';
-import { readFile, unlink } from 'node:fs/promises';
+import { resolve, basename, dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { readFile, unlink, rmdir } from 'node:fs/promises';
 import { structureFixture, regionFixture } from './voxel-inputs';
 import { createSchematic, decodeSchematic, encodeSchematic } from '../packages/client/src/archivox';
 import { textureArchive } from './material-inputs';
+import { writeWorldFixture } from './world-browser-fixtures';
 
 // Select a fresh loopback port per launch. WebView2 does not consistently
 // publish DevToolsActivePort on hosted Windows runners.
@@ -21,12 +23,30 @@ async function testPort() {
   return address.port;
 }
 
-async function withDesktop(profile: string, check: (page: Page, pid: number) => Promise<void>) {
+async function withDesktop(
+  profile: string,
+  check: (page: Page, requestClose: () => void) => Promise<void>,
+) {
   const port = await testPort();
   const endpoint = 'http://127.0.0.1:' + port;
+  // A GitHub-hosted job already has a disposable Windows VM. Local and
+  // self-hosted runs must never fall back to a foreground application.
+  const hosted =
+    process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted';
   const child = spawn(
-    resolve(process.env.CARGO_TARGET_DIR ?? 'target', 'release/openworldforge.exe'),
-    [],
+    hosted
+      ? resolve(process.env.CARGO_TARGET_DIR ?? 'target', 'release/openworldforge.exe')
+      : 'powershell.exe',
+    hosted
+      ? []
+      : [
+          '-NoProfile',
+          '-NonInteractive',
+          '-WindowStyle',
+          'Hidden',
+          '-File',
+          resolve('tools/desktop-tests/isolated-window.ps1'),
+        ],
     {
       env: {
         ...process.env,
@@ -34,11 +54,29 @@ async function withDesktop(profile: string, check: (page: Page, pid: number) => 
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
           '--remote-debugging-port=' +
           port +
-          (process.env.CI ? ' --enable-unsafe-swiftshader' : ''),
+          (hosted
+            ? ' --enable-unsafe-swiftshader'
+            : ' --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling' +
+              ' --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader'),
       },
       windowsHide: true,
     },
   );
+  const requestClose = () => {
+    if (hosted) {
+      const sent = execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `(Get-Process -Id ${child.pid}).CloseMainWindow()`,
+        ],
+        { windowsHide: true },
+      );
+      expect(sent.toString().trim()).toBe('True');
+    } else child.stdin.write('close\n');
+  };
   let startupError: Error | undefined;
   child.stderr.on('data', (chunk) => process.stderr.write(chunk));
   child.stdout.resume();
@@ -66,29 +104,31 @@ async function withDesktop(profile: string, check: (page: Page, pid: number) => 
     try {
       const context = browser.contexts()[0]!;
       const page = context.pages()[0] ?? (await context.waitForEvent('page'));
+      page.on('console', (entry) => {
+        if (entry.type() === 'error') console.error('WebView2:', entry.text().slice(0, 300));
+      });
       await expect(page.locator('[data-source=desktop]')).toHaveText('Rust 引擎已连接');
       await expect(page.getByText('浏览器模拟数据')).toHaveCount(0);
       await expect(page.locator('canvas')).toBeVisible();
-      await check(page, child.pid!);
+      await check(page, requestClose);
+      // Keep the renderer attached until the native close handler has answered.
+      // Close only this test window normally so WebView2 can flush its profile.
+      if (child.pid && child.exitCode === null) {
+        requestClose();
+        await expect.poll(() => child.exitCode, { timeout: 8000 }).not.toBeNull();
+        expect(child.exitCode).toBe(0);
+      }
     } finally {
-      await browser.close();
-    }
-    // Close only this test window normally so WebView2 can flush its profile.
-    if (child.pid && child.exitCode === null) {
-      execFileSync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          `(Get-Process -Id ${child.pid}).CloseMainWindow()`,
-        ],
-        { windowsHide: true },
-      );
-      await expect.poll(() => child.exitCode, { timeout: 8000 }).not.toBeNull();
+      if (browser.isConnected()) await browser.close();
     }
   } finally {
-    if (child.exitCode === null) child.kill();
+    // EOF also cleans up the exact child owned by the launcher if an assertion threw.
+    if (child.pid && child.exitCode === null) {
+      const closed = once(child, 'close');
+      if (hosted) child.kill();
+      else child.stdin.end();
+      await closed;
+    }
   }
 }
 
@@ -297,7 +337,7 @@ test('draw a box, preview, cancel, commit, undo, redo and reopen an independent 
 test('edit imported Bedrock and negative Y Java cells, enforce protection and known bounds', async ({}, info) => {
   test.skip(process.platform !== 'win32', 'Windows desktop only');
   test.setTimeout(100000);
-  await withDesktop(info.outputPath('native-edits'), async (page, pid) => {
+  await withDesktop(info.outputPath('native-edits'), async (page, requestClose) => {
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     const input = page.locator('input[aria-label="选择世界文件"]');
     const open = (name: string, buffer: Buffer) =>
@@ -331,11 +371,7 @@ test('edit imported Bedrock and negative Y Java cells, enforce protection and kn
     await page.getByLabel('切换视角').selectOption('perspective');
     await page.screenshot({ path: info.outputPath('glass.png') });
     const closing = page.waitForEvent('dialog');
-    execFileSync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).CloseMainWindow()`],
-      { windowsHide: true },
-    );
+    requestClose();
     const prompt = await closing;
     expect(prompt.message()).toContain('放弃修改并关闭');
     await prompt.dismiss();
@@ -1354,6 +1390,8 @@ test.describe('P1-16 terrain acceptance', () => {
       await openTerrain(page);
       await drag(page);
       await page.keyboard.press('Escape');
+      // The revision stays r0 during a preview. Wait for its actual cancellation.
+      await expect(panel(page).getByRole('region', { name: '地形候选预览' })).toHaveCount(0);
       await expect(panel(page)).toContainText('r0');
       await drag(page);
       await op(page, '应用').click();
@@ -1815,5 +1853,648 @@ test('P1-21 stone gate additive selection, subtraction, drag cancel and sparse h
     await b('返回小屋').click();
     await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
     expect(errors).toEqual([]);
+  });
+});
+
+test('P1-22 offline catalog and typed slots survive project reload and resampling', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('catalog'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const search = f('搜索方块（中英文或 ID）');
+    const cards = page.locator('.bc-card');
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await b('场景').click();
+    await page.getByRole('menuitem', { name: '体素示例 · 石门遗址' }).click();
+    await expect(b('方块库')).toBeEnabled();
+    await b('方块库').click();
+    await expect(page.getByText('目录 1003 ID', { exact: true })).toBeVisible();
+    for (const query of [
+      '云杉木板',
+      'spruce planks',
+      'minecraft:spruce_planks',
+      '深板岩砖',
+      '蓝色羊毛',
+    ]) {
+      await search.fill(query);
+      await expect(cards.first()).toBeVisible();
+    }
+    await search.fill('minecraft:oak_stairs');
+    await expect(cards).toHaveCount(1);
+    await cards.click();
+    await f('facing').selectOption('east');
+    await b('收藏此方块').click();
+    await f('目标快捷槽').selectOption('8');
+    await b('放入槽 9').click();
+    await expect(page.getByRole('button', { name: /调用槽 9 .*橡木楼梯/ })).toBeVisible();
+    await page.screenshot({ path: info.outputPath('catalog.png') });
+    await b('使用此方块').click();
+    await b('另存工程').click();
+    const path = await page.locator('.saved-path').innerText();
+    const bytes = await readFile(path);
+    await b('关闭').click();
+    await b('返回小屋').click();
+    await f('选择世界文件').setInputFiles(path);
+    await expect(page.getByText('工作副本 · r1')).toBeVisible();
+    await b('方块库').click();
+    await page.getByRole('button', { name: /调用槽 9 .*橡木楼梯/ }).click();
+    await expect(f('facing')).toHaveValue('east');
+    await expect(b('取消收藏')).toBeVisible();
+    await b('使用此方块').click();
+    await f('切换视角').selectOption('top');
+    await page.locator('canvas').click();
+    await b('预览').click();
+    await b('应用修改').click();
+    await expect(page.getByText('未保存 · r2')).toBeVisible();
+    await page.locator('canvas').click();
+    await expect(page.locator('.state-title')).toContainText('oak_stairs');
+    await b('吸取方块').click();
+    await expect(page.getByText(/已吸取 minecraft:oak_stairs/)).toBeVisible();
+    await expect
+      .poll(() =>
+        page
+          .locator('.edit-panel')
+          .filter({ has: f('编辑材质') })
+          .evaluate((el) => el.scrollWidth - el.clientWidth),
+      )
+      .toBe(0);
+    await b('方块库').click();
+    await expect(f('facing')).toHaveValue('east');
+    await search.fill('minecraft:chest');
+    await f('显示全部').check();
+    await cards.filter({ hasText: '箱' }).first().click();
+    await expect(b('使用此方块')).toBeDisabled();
+    await expect(page.locator('.bc-verdict')).toContainText('仅可查看');
+    await b('关闭').click();
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await b('返回小屋').click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    if ((await readFile(path)).equals(bytes)) await unlink(path);
+    expect(errors).toEqual([]);
+  });
+});
+
+test('P1-22 Bedrock material writes its native palette row and reads it back', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('native-catalog'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const search = f('搜索方块（中英文或 ID）');
+    const input = f('选择世界文件');
+    await input.setInputFiles({
+      name: 'native.mcstructure',
+      mimeType: 'application/octet-stream',
+      buffer: structureFixture(18087969, 'glass'),
+    });
+    await expect(b('方块库')).toBeEnabled();
+    await b('方块库').click();
+    await expect(page.getByText('目录 696 ID', { exact: true })).toBeVisible();
+    await search.fill('云杉木板');
+    const row = page.locator('.bc-card').filter({ hasText: '云杉木板' });
+    await row.first().click();
+    await expect(f('wood_type')).toHaveValue('spruce');
+    await expect(page.locator('.bc-verdict')).toContainText('可导出');
+    await b('使用此方块').click();
+    await f('切换视角').selectOption('top');
+    await page.locator('canvas').click();
+    await b('预览').click();
+    await b('应用修改').click();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    await b('导出结构').click();
+    await expect(page.getByText(/已回读验证 · 1 格净修改/)).toBeVisible();
+    const file = await page.locator('.saved-path').innerText(),
+      output = await readFile(file);
+    expect(output.includes(Buffer.from('minecraft:planks'))).toBe(true);
+    expect(output.includes(Buffer.from('spruce'))).toBe(true);
+    await b('关闭').click();
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await b('返回小屋').click();
+    await input.setInputFiles(file);
+    await expect(page.getByText('工作副本 · r0')).toBeVisible();
+    await f('切换视角').selectOption('top');
+    await page.locator('canvas').click();
+    await expect(page.locator('.state-title')).toContainText('minecraft:planks');
+    await b('吸取方块').click();
+    await expect(page.getByText(/已吸取 minecraft:planks/)).toBeVisible();
+    await b('方块库').click();
+    await expect(f('wood_type')).toHaveValue('spruce');
+    await b('关闭').click();
+    await b('返回小屋').click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    if ((await readFile(file)).equals(output)) await unlink(file);
+  });
+});
+
+test('P1-22 pack changes refresh thumbnails without changing the active material', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('catalog-packs'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await b('场景').click();
+    await page.getByRole('menuitem', { name: '体素示例 · 石门遗址' }).click();
+    await expect(b('方块库')).toBeEnabled();
+    await b('资源包').click();
+    await expect(b('导入资源包')).toBeEnabled();
+    const enabled = page.locator('.pack-check[aria-pressed=true]');
+    while (await enabled.count()) await enabled.first().click();
+    await b('完成').click();
+    await b('方块库').click();
+    const search = f('搜索方块（中英文或 ID）');
+    await search.fill('蓝色羊毛');
+    const card = page.locator('.bc-card').filter({ hasText: 'blue_wool' }).first();
+    await expect(card.locator('svg title').first()).toContainText('缺少贴图');
+    await card.click();
+    await b('使用此方块').click();
+    await b('资源包').click();
+    await f('选择资源包文件').setInputFiles({
+      name: 'blue-test.zip',
+      mimeType: 'application/zip',
+      buffer: textureArchive('assets/minecraft/textures/block/blue_wool.png', 2),
+    });
+    await expect(b('停用 blue-test.zip')).toBeVisible();
+    await b('完成').click();
+    await page.setViewportSize({ width: 780, height: 520 });
+    await b('方块库').click();
+    await expect(page.locator('.bc-inspector svg title').first()).toContainText('blue-test.zip/');
+    await expect(page.locator('.bc-inspector')).toContainText('minecraft:blue_wool');
+    await expect(b('使用此方块')).toBeInViewport();
+    await page.screenshot({ path: info.outputPath('small-pack.png') });
+    await b('关闭').click();
+    await b('资源包').click();
+    await b('停用 blue-test.zip').click();
+    await b('完成').click();
+    await b('方块库').click();
+    await expect(page.locator('.bc-inspector svg title').first()).toContainText('缺少贴图');
+    await expect(page.locator('.bc-inspector')).toContainText('minecraft:blue_wool');
+    await expect(b('使用此方块')).toBeEnabled();
+    await b('关闭').click();
+    await expect(b('撤销')).toBeDisabled();
+  });
+});
+
+test('P1-23 empty project survives a last deletion and a named save', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('origin'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const canvas = page.locator('canvas');
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(e.message));
+    const save = async (name = '另存工程') => {
+      await b(name).click();
+      const file = await page.locator('.saved-path').innerText();
+      const bytes = await readFile(file);
+      await b('关闭').click();
+      return { file, bytes };
+    };
+    const leave = async () => {
+      page.once('dialog', async (d) => {
+        await d.accept();
+      });
+      await b('返回小屋').click();
+      await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    };
+    const selectTop = async () => {
+      await f('切换视角').selectOption('top');
+    };
+    await page.setViewportSize({ width: 780, height: 520 });
+    await b('新建工程').click();
+    await f('工程名称').fill('..');
+    await expect(b('创建工程')).toBeDisabled();
+    await f('工程名称').fill('河湾空白试用');
+    await f('工程子目录').fill('../escape');
+    await expect(b('创建工程')).toBeDisabled();
+    await f('工程子目录').fill('');
+    await f('最小角 X').fill('2147483617');
+    await expect(b('创建工程')).toBeDisabled();
+    await f('最小角 X').fill('-16');
+    await expect(page.getByText(/从 \[-16, 60, -16\] 到 \[15, 75, 15\]/)).toBeVisible();
+    await expect(b('创建工程')).toBeInViewport();
+    await page.screenshot({ path: info.outputPath('create-small.png') });
+    await b('创建工程').click();
+    await expect(page.getByText('Java · 自建工程')).toBeVisible();
+    await expect(page.getByText('0 个方块', { exact: true })).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const blank = await save();
+    expect(blank.file).toMatch(/河湾空白试用-\d+\.owfedit$/);
+    expect(blank.bytes.subarray(8, 12).toString()).toBe('OWP1');
+    await b('返回小屋').click();
+    await f('选择世界文件').setInputFiles(blank.file);
+    await expect(page.getByText('工作副本 · r0')).toBeVisible();
+    await selectTop();
+    await canvas.click();
+    await expect(f('起点Y')).toHaveValue('64');
+    await page.screenshot({ path: info.outputPath('plane.png') });
+    await f('编辑材质').selectOption({ label: '玻璃' });
+    await b('预览').click();
+    await b('应用修改').click();
+    await expect(page.getByText('1 个方块', { exact: true })).toBeVisible();
+    await canvas.click();
+    await expect(page.locator('.state-title')).toContainText('minecraft:glass');
+    await b('预览删除').click();
+    await b('应用修改').click();
+    await expect(page.getByText('0 个方块', { exact: true })).toBeVisible();
+    await canvas.click();
+    await expect(f('起点Y')).toHaveValue('64');
+    const after = await save();
+    expect(after.file).not.toBe(blank.file);
+    await b('返回小屋').click();
+    await b('新建工程').click();
+    await b('河湾空白试用').click();
+    await expect(page.getByText('工作副本 · r2')).toBeVisible();
+    await b('撤销').click();
+    await expect(page.getByText('1 个方块', { exact: true })).toBeVisible();
+    await b('新建工程').click();
+    await b('取消').click();
+    await expect(page.getByText('1 个方块', { exact: true })).toBeVisible();
+    await leave();
+    for (const o of [blank, after])
+      if ((await readFile(o.file)).equals(o.bytes)) await unlink(o.file);
+    expect(problems).toEqual([]);
+  });
+});
+
+test('P1-23 flat Bedrock layers and Java bench start with real bounds', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('flat'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const canvas = page.locator('canvas');
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(e.message));
+    const save = async (name = '另存工程') => {
+      await b(name).click();
+      const file = await page.locator('.saved-path').innerText();
+      const bytes = await readFile(file);
+      await b('关闭').click();
+      return { file, bytes };
+    };
+    const leave = async () => {
+      page.once('dialog', async (d) => {
+        await d.accept();
+      });
+      await b('返回小屋').click();
+      await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    };
+    const selectTop = async () => {
+      await f('切换视角').selectOption('top');
+    };
+    await page.keyboard.press('Control+n');
+    await b('超平坦').click();
+    await f('工程名称').fill('基岩平地试用');
+    await f('平台').selectOption('bedrock');
+    await f('地表厚度').fill('2');
+    const folder = '地形试用-' + randomUUID();
+    await f('工程子目录').fill(folder);
+    await b('创建工程').click();
+    await expect(page.getByText('基岩版 · 自建工程')).toBeVisible();
+    await expect(page.getByText('8,192 个方块', { exact: true })).toBeVisible();
+    await selectTop();
+    await canvas.click();
+    await expect(f('起点Y')).toHaveValue('63');
+    await expect(page.locator('.state-title')).toContainText('minecraft:grass');
+    await b('方块库').click();
+    await expect(page.getByText('目录 696 ID')).toBeVisible();
+    await b('关闭').click();
+    const flat = await save();
+    expect(basename(dirname(flat.file))).toBe(folder);
+    expect(basename(flat.file)).toMatch(/^基岩平地试用-\d+\.owfedit$/);
+    await b('返回小屋').click();
+    await f('选择世界文件').setInputFiles(flat.file);
+    await expect(page.getByText('8,192 个方块', { exact: true })).toBeVisible();
+    await b('新建工程').click();
+    await expect(f('工程子目录')).toHaveValue(folder);
+    await b('建筑工作台').click();
+    await b('创建工程').click();
+    await expect(page.getByText('Java · 自建工程')).toBeVisible();
+    if ((await readFile(flat.file)).equals(flat.bytes)) await unlink(flat.file);
+    await b('新建工程').click();
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await b(folder + '/基岩平地试用').click();
+    await expect(
+      page.getByRole('dialog').getByText('找不到最近工程，请重新选择文件'),
+    ).toBeVisible();
+    await b('取消').click();
+    await expect(page.getByText('Java · 自建工程')).toBeVisible();
+    await leave();
+    // Only the empty, randomly named directory created for this test can be removed.
+    if (basename(dirname(flat.file)) === folder) await rmdir(dirname(flat.file));
+    expect(problems).toEqual([]);
+  });
+});
+
+test('P1-24 a repeated stroke is one edit and verified construction export keeps undo', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('construct'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const canvas = page.locator('canvas');
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(e.message));
+    const save = async (name = '另存工程') => {
+      await b(name).click();
+      const file = await page.locator('.saved-path').innerText();
+      const bytes = await readFile(file);
+      await b('关闭').click();
+      return { file, bytes };
+    };
+    const leave = async () => {
+      page.once('dialog', async (d) => {
+        await d.accept();
+      });
+      await b('返回小屋').click();
+      await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    };
+    const selectTop = async () => {
+      await f('切换视角').selectOption('top');
+    };
+    await b('新建工程').click();
+    await f('工程名称').fill('拖铺回归');
+    await b('创建工程').click();
+    await expect(page.getByText('Java · 自建工程')).toBeVisible();
+    await selectTop();
+    await b('建造').click();
+    await expect(page.getByLabel('自由建造')).toBeVisible();
+    const rect = (await canvas.boundingBox())!;
+    const step = Math.min(
+      rect.height / ((26.8 * Math.sqrt(2049)) / 23),
+      rect.width / ((33.2 * Math.sqrt(2049)) / 23),
+    );
+    const move = async (x: number) =>
+      page.mouse.move(
+        rect.x + rect.width / 2 + step * (x + 0.5),
+        rect.y + rect.height / 2 + step * 0.5,
+      );
+    const line = async (cancel = false) => {
+      await move(-2);
+      await page.mouse.down();
+      await move(2);
+      await move(-2);
+      await move(2);
+      if (cancel) await page.keyboard.press('Escape');
+      await page.mouse.up();
+    };
+    await move(-2);
+    await expect(page.locator('.fb-status')).toContainText('-2, 64, 0');
+    await line(true);
+    await expect(page.getByText('未保存 · r0')).toBeVisible();
+    await line();
+    await expect(page.getByText('5 个方块', { exact: true })).toBeVisible();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    await expect(b('应用修改')).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath('row.png') });
+    await b('导出新结构').click();
+    const row = await save('确认导出');
+    const doc = await decodeSchematic(new Uint8Array(row.bytes));
+    expect(doc.blocks).toHaveLength(5);
+    expect(doc.offset).toEqual([-16, 60, -16]);
+    if ((await readFile(row.file)).equals(row.bytes)) await unlink(row.file);
+    await page.keyboard.press('Control+z');
+    await expect(page.getByText('0 个方块', { exact: true })).toBeVisible();
+    await page.keyboard.press('Control+y');
+    await expect(page.getByText('5 个方块', { exact: true })).toBeVisible();
+    await move(0);
+    await page.mouse.click(
+      rect.x + rect.width / 2 + 0.5 * step,
+      rect.y + rect.height / 2 + 0.5 * step,
+      { button: 'middle' },
+    );
+    await expect(page.getByText(/已吸取 minecraft:cobblestone/)).toBeVisible();
+    await page.keyboard.down('Shift');
+    await line();
+    await page.keyboard.up('Shift');
+    await expect(page.getByText('0 个方块', { exact: true })).toBeVisible();
+    await page.keyboard.press('b');
+    await expect(page.getByRole('group', { name: '选区布尔模式' })).toBeVisible();
+    await page.keyboard.press('q');
+    await expect(page.getByLabel('自由建造')).toHaveCount(0);
+    await leave();
+    expect(problems).toEqual([]);
+  });
+});
+
+test('P1-25 read-only region jumps and corrupt archives leave the project unchanged', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('browse'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(e.message));
+    const leave = async () => {
+      page.once('dialog', async (d) => {
+        await d.accept();
+      });
+      await b('返回小屋').click();
+      await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    };
+    const root = info.outputPath('fixture-world');
+    await writeWorldFixture(root, 1024);
+    const path = resolve(root, 'region/r.-1.-1.mca');
+    const before = await readFile(path);
+    await b('新建工程').click();
+    await b('创建工程').click();
+    await expect(page.getByText('未保存 · r0')).toBeVisible();
+    await b('浏览完整世界').click();
+    await page.locator('[data-world-folder]').setInputFiles(root);
+    await expect(f('主世界地图')).toBeVisible({ timeout: 15000 });
+    await f('世界 X').fill('-1');
+    await f('世界 Z').fill('-1');
+    await b('进入三维').click();
+    await expect(f('只读世界三维视口')).toHaveAttribute('data-ready', 'true', { timeout: 15000 });
+    await expect(page.locator('[data-world-pick]')).toContainText('X -1 · Y 64 · Z -1');
+    await expect(page.locator('[data-world-pick]')).toContainText('minecraft:gold_block');
+    await b('坐标跳转').click();
+    await f('世界 X').fill('511');
+    await f('世界 Z').fill('511');
+    await b('进入三维').click();
+    await expect(page.locator('[data-world-pick]')).toContainText('minecraft:emerald_block');
+    await b('退出浏览').click();
+    await expect(page.getByText('未保存 · r0')).toBeVisible();
+    await b('浏览完整世界').click();
+    await page.locator('[data-mcworld]').setInputFiles({
+      name: 'damaged.mcworld',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from('broken'),
+    });
+    await expect(page.getByRole('dialog').getByRole('alert')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByText('未保存 · r0')).toBeVisible();
+    expect((await readFile(path)).equals(before)).toBe(true);
+    await leave();
+    expect(problems).toEqual([]);
+  });
+});
+
+test('P1-26 and P1-27 recalculate sites, place a warehouse and undo after reopening', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('warehouse'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(e.message));
+    const save = async (name = '另存工程') => {
+      await b(name).click();
+      const file = await page.locator('.saved-path').innerText();
+      const bytes = await readFile(file);
+      await b('关闭').click();
+      return { file, bytes };
+    };
+    const leave = async () => {
+      page.once('dialog', async (d) => {
+        await d.accept();
+      });
+      await b('返回小屋').click();
+      await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    };
+    await b('新建工程').click();
+    await b('超平坦').click();
+    await f('工程名称').fill('河谷仓库');
+    await b('创建工程').click();
+    await expect(page.getByText('Java · 自建工程')).toBeVisible();
+    await b('选址与智能放置').click();
+    const p = page.getByRole('dialog');
+    await expect(f('接路权重 D')).toBeVisible();
+    await expect(p.locator('.su-inspector')).toBeVisible();
+    await page.screenshot({ path: info.outputPath('suitability.png') });
+    await b('手算对照').click();
+    for (const w of ['3', '8', '6']) {
+      await f('接路权重 D').fill(w);
+      await expect(f('接路权重 D')).toHaveValue(w);
+      await b('重新评分').click();
+      await expect(p.getByText(/接路 D \d+ 格 × /).first()).toBeVisible();
+      await expect(p.locator('.su-inspector')).toContainText('× ' + w);
+      const inspected = p.locator('.su-inspector');
+      await expect(inspected).toContainText(w === '8' ? '推荐首选 B' : '推荐首选 A');
+      await expect(inspected).toContainText('涉及保护区');
+    }
+    await b('仓库接路').click();
+    await b('示例仓库').click();
+    await b('使用中心区域').click();
+    await b('指定道路').click();
+
+    await b('计算方案').click();
+    await expect(b('预览方案')).toBeEnabled({ timeout: 17000 });
+    await page.screenshot({ path: info.outputPath('plan.png') });
+    await b('预览方案').click();
+    await expect(b('应用修改')).toBeVisible();
+    await b('应用修改').click();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    const saved = await save();
+    await b('返回小屋').click();
+    await f('选择世界文件').setInputFiles(saved.file);
+    await expect(page.getByText('工作副本 · r1')).toBeVisible();
+    await b('撤销').click();
+    await expect(page.getByText('未保存 · r2')).toBeVisible();
+    await leave();
+    if ((await readFile(saved.file)).equals(saved.bytes)) await unlink(saved.file);
+    expect(problems).toEqual([]);
+  });
+});
+
+test('P1-28 an actual district replans, restores old ownership and reopens', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('graph'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(e.message));
+    const save = async (name = '另存工程') => {
+      await b(name).click();
+      const file = await page.locator('.saved-path').innerText();
+      const bytes = await readFile(file);
+      await b('关闭').click();
+      return { file, bytes };
+    };
+    const leave = async () => {
+      page.once('dialog', async (d) => {
+        await d.accept();
+      });
+      await b('返回小屋').click();
+      await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    };
+    await b('场景').click();
+    await page.getByRole('menuitem', { name: '街区示例 · 河湾街区' }).click();
+    const d = page.getByRole('dialog');
+    await expect(b('运行生成图')).toBeEnabled({ timeout: 15000 });
+    const calc = async (n: number) => {
+      await b('运行生成图').click();
+      await expect(d).toContainText('变化 ' + n + ' 格', { timeout: 15000 });
+      await expect(b('预览变化')).toBeEnabled();
+    };
+    const change = async () => {
+      await b('预览变化').click();
+      await expect(b('应用修改')).toBeVisible({ timeout: 15000 });
+      await b('应用修改').click();
+      await expect(b('应用修改')).toHaveCount(0);
+    };
+    await f('缩短引道').check();
+    await b('运行生成图').click();
+    await expect(d).toContainText('北侧引道不足');
+    await expect(b('预览变化')).toBeDisabled();
+    await f('缩短引道').uncheck();
+    await calc(2112);
+    await expect(d).toContainText('A-south');
+    await expect(d).toContainText('[7, 7, 7, 7, 9, 9, 9, 9, 9]');
+    await page.screenshot({ path: info.outputPath('graph.png') });
+    await b('三方差异').click();
+    await page.screenshot({ path: info.outputPath('changes.png') });
+    await b('预览变化').click();
+    await expect(b('应用修改')).toBeVisible();
+    await b('取消预览').click();
+    await expect(page.getByText('工作副本 · r0')).toBeVisible();
+    await b('街区生成图').click();
+    await calc(2112);
+    await change();
+    await expect(page.getByText('未保存 · r1')).toBeVisible();
+    await page.screenshot({ path: info.outputPath('built.png') });
+    await b('街区生成图').click();
+    await b('仅改铺装配色').click();
+    await calc(530);
+    await change();
+    await expect(page.getByText('未保存 · r2')).toBeVisible();
+    await b('街区生成图').click();
+    await expect(b('仅改铺装配色')).toHaveAttribute('aria-pressed', 'true');
+    await b('道路东移 +12').click();
+    await b('山脊西移 -32').click();
+    await calc(2955);
+    await expect(d).toContainText('恢复旧范围 1449 格');
+    await change();
+    await expect(page.getByText('未保存 · r3')).toBeVisible();
+    await page.screenshot({ path: info.outputPath('reroute.png') });
+    const last = await save();
+    const out = await save('导出蓝图');
+    await b('返回小屋').click();
+    await f('选择世界文件').setInputFiles(last.file);
+    await expect(page.getByText('工作副本 · r3')).toBeVisible();
+    await b('街区生成图').click();
+    await expect(b('道路东移 +12')).toHaveAttribute('aria-pressed', 'true');
+    await b('运行生成图').click();
+    await expect(d).toContainText('变化 0 格');
+    await expect(b('预览变化')).toBeDisabled();
+    await b('关闭').click();
+    await b('撤销').click();
+    await expect(page.getByText('未保存 · r4')).toBeVisible();
+    await b('重做').click();
+    await expect(page.getByText('未保存 · r5')).toBeVisible();
+    await leave();
+    for (const o of [last, out]) if ((await readFile(o.file)).equals(o.bytes)) await unlink(o.file);
+    expect(problems).toEqual([]);
   });
 });

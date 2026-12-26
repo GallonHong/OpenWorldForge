@@ -1,0 +1,234 @@
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { FolderOpen, FileArchive, Map as MapIcon } from 'lucide-react';
+import { ToolButton } from '@owf/ui';
+import { blockColor } from '@owf/viewport';
+import {
+  DesktopWorld,
+  tileBudget,
+  type BrowserView,
+  type BrowserTile,
+} from '../../../../packages/client/src/world-browser/desktop';
+import { sourceLimits } from '../../../../packages/client/src/world-browser';
+import { WorldBrowserWorkbench } from './WorldBrowserWorkbench';
+import { WorldScene } from './WorldScene';
+import { legend, clamp, type MapTile } from './overview';
+
+type Mode = 'map' | '3d';
+type Loaded = { session: DesktopWorld; view: BrowserView; mode: Mode };
+const raster = new WeakMap<BrowserTile, MapTile>();
+function mapTile(tile: BrowserTile) {
+  const saved = raster.get(tile);
+  if (saved) return saved;
+  const colors = tile.blocks.map((id) =>
+    id === 'minecraft:air'
+      ? ''
+      : /^minecraft:(flowing_)?water$/.test(id)
+        ? legend.water[1]
+        : '#' + blockColor(id).toString(16).padStart(6, '0'),
+  );
+  const result = { ...tile, colors };
+  raster.set(tile, result);
+  return result;
+}
+
+function BrowserStats({ session }: { session: DesktopWorld }) {
+  const stats = session.stats();
+  const warnings = session.source.warnings.join(' · ');
+  return (
+    <div className="wb-stats wb-row" data-world-stats={JSON.stringify(stats)}>
+      <span>
+        地图缓存 {stats.tiles} / {tileBudget} 块 · 峰值 {stats.tilePeak} · 回收{' '}
+        {stats.tileEvictions}
+      </span>
+      {session.source.descriptor.platform === 'java' ? (
+        <span>
+          区域表 {stats.headers} / {sourceLimits.headers} · 记录 {stats.records} /{' '}
+          {sourceLimits.records} · {(stats.bytes / 1048576).toFixed(2)} / 16 MiB
+        </span>
+      ) : (
+        <span>基岩索引约 {(stats.indexBytes / 1048576).toFixed(2)} MiB</span>
+      )}
+      {warnings && (
+        <span className="wb-warning" title={warnings}>
+          {warnings}
+        </span>
+      )}
+    </div>
+  );
+}
+
+export function WorldBrowser({ onClose }: { onClose: () => void }) {
+  const folder = useRef<HTMLInputElement>(null),
+    archive = useRef<HTMLInputElement>(null);
+  const active = useRef<DesktopWorld | null>(null);
+  const pending = useRef<AbortController | null>(null);
+  const [loaded, setLoaded] = useState<Loaded>();
+  const [progress, setProgress] = useState('');
+  const [error, setError] = useState('');
+  const tiles = useMemo(() => loaded?.view.tiles.map(mapTile) ?? [], [loaded?.view]);
+  useEffect(
+    () => () => {
+      pending.current?.abort();
+      active.current?.close();
+    },
+    [],
+  );
+  function cancel() {
+    pending.current?.abort();
+    pending.current = null;
+    setProgress('');
+  }
+  function exit() {
+    cancel();
+    active.current?.close();
+    active.current = null;
+    onClose();
+  }
+  async function load(files: File[] | null, x = 0, z = 0, mode: Mode = 'map') {
+    cancel();
+    const controller = new AbortController();
+    const signal = controller.signal;
+    pending.current = controller;
+    setError('');
+    let opened: DesktopWorld | undefined;
+    try {
+      if (files) {
+        opened = await DesktopWorld.open(files, signal, (text) => {
+          if (!signal.aborted) setProgress(text);
+        });
+        signal.throwIfAborted();
+        [x, z] = opened.source.spawn.map(clamp) as [number, number];
+      }
+      const session = opened ?? active.current;
+      if (!session) throw new Error('请选择一个世界目录或世界归档');
+      setProgress(`读取 X ${x} · Z ${z} 附近的 3 × 3 区块…`);
+      const view = await session.jump(x, z, mode === '3d', signal);
+      signal.throwIfAborted();
+      if (opened) {
+        active.current = opened;
+        opened = undefined;
+      }
+      const tile = view.tiles.find(
+        (t) => t.chunkX === Math.floor(x / 16) && t.chunkZ === Math.floor(z / 16),
+      );
+      if (mode === '3d' && !view.preview) {
+        setError(
+          view.meshError ??
+            tile?.diagnostic ??
+            (tile?.status === 'ungenerated'
+              ? '该处尚未生成区块，请从地图选择其他位置'
+              : '当前范围没有可显示的方块'),
+        );
+        mode = 'map';
+      } else if (tile?.diagnostic) setError(tile.diagnostic);
+      setLoaded({ session, view, mode });
+    } catch (e) {
+      opened?.close();
+      if (!signal.aborted) setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (pending.current === controller) {
+        pending.current = null;
+        setProgress('');
+      }
+    }
+  }
+  function choose(e: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.currentTarget.files ?? []);
+    e.currentTarget.value = '';
+    if (files.length) void load(files);
+  }
+  if (!loaded)
+    return (
+      <section className="wb-host wb-start" aria-label="打开完整世界">
+        <div className="wb-intro">
+          <MapIcon size={32} aria-hidden="true" />
+          <h2>只读浏览世界</h2>
+          <p>
+            选择包含 level.dat 的 Java 或基岩存档目录，也可打开基岩版
+            .mcworld。请先关闭游戏，避免读取到正在写入的区块。
+          </p>
+          <div className="wb-row">
+            <input
+              type="file"
+              data-world-folder=""
+              hidden
+              multiple
+              ref={(node) => {
+                folder.current = node;
+                node?.setAttribute('webkitdirectory', '');
+              }}
+              onChange={choose}
+            />
+            <input
+              type="file"
+              data-mcworld=""
+              hidden
+              accept=".mcworld"
+              ref={archive}
+              onChange={choose}
+            />
+            <ToolButton
+              icon={FolderOpen}
+              label="选择世界目录"
+              disabled={!!progress}
+              onClick={() => folder.current?.click()}
+            />
+            <ToolButton
+              icon={FileArchive}
+              label="打开 .mcworld"
+              disabled={!!progress}
+              onClick={() => archive.current?.click()}
+            />
+            <button type="button" onClick={progress ? cancel : exit}>
+              {progress ? '取消加载' : '返回'}
+            </button>
+          </div>
+          <p className="wb-limit">
+            仅读取主世界。归档上限 128 MiB，基岩数据库快照上限 64 MiB。不会改动存档或当前工程。
+          </p>
+          {progress && (
+            <div className="wb-progress" role="status">
+              {progress}
+            </div>
+          )}
+          {error && (
+            <div className="wb-error" role="alert">
+              {error}
+            </div>
+          )}
+        </div>
+      </section>
+    );
+  const { session, mode, view } = loaded;
+  const { descriptor, regions, dimensions, spawn } = session.source;
+  return (
+    <div className="wb-host">
+      <div className="wb-content">
+        {mode === '3d' && <WorldScene view={view} busy={!!progress} />}
+        <WorldBrowserWorkbench
+          source={descriptor}
+          regions={regions}
+          dimensions={dimensions}
+          spawn={spawn}
+          center={view.center}
+          tiles={tiles}
+          mode={mode}
+          busy={!!progress}
+          progress={progress}
+          error={error}
+          onCancel={cancel}
+          onClose={exit}
+          onJump={(x, z, next) => void load(null, x, z, next)}
+          onMode={(next) => {
+            if (next === 'map') {
+              cancel();
+              setError('');
+              setLoaded({ ...loaded, mode: 'map' });
+            } else void load(null, ...view.center, '3d');
+          }}
+        />
+      </div>
+      <BrowserStats session={session} />
+    </div>
+  );
+}

@@ -1,17 +1,15 @@
-# P1-22 · 离线方块库、状态与选材
+# P1-28 · 街区生成、道路改线与局部重算
 
 ```text
-Round: P1-22
-Next: P1-23
-Parallel: P1-23 P1-24 P1-25 P1-26 P1-27 P1-28
+Round: P1-28
 Revision: 2
-State: ACTIVE
-gemini: feature/p1-22-block-catalog
-codex: feature/p1-22-block-eligibility
+State: DONE
+gemini: feature/p1-28-district-graph
+codex: feature/p1-28-district-evaluation
 ```
 
-替换固定材质列表，在同一面板完成搜索、取样、调状态和九槽收藏。 按 [PRD 007](../docs/prd/007-projects-and-building.md) F03 验收。
+[Codex 集成](./reports/codex/P1-28.md) · [Gemini 交付](./reports/gemini/P1-28.md) · [Windows 验收](../docs/qa/P1-28-CODEX.md) · [契约](./contracts/P1-28.md)。
 
-[Codex](./tasks/P1-22-codex.md) · [Gemini](./tasks/P1-22-gemini.md) · [样本](./contracts/P1-22.md) · [交付约定](./contracts/P1-21-28.md) · [协作约定](./WORKFLOW.md)
+本轮随 [P1-22 至 P1-28](../docs/qa/P1-22-28-WINDOWS.md) 一并集成。保留原分工标识供追溯，正式代码位于统一集成提交。
 
-以最新主线 ACTIVE.md 的显式授权为准。可独立验证本轮输入，正式集成按轮次推进。
+已完成当前授权队列。未分配下一轮任务。

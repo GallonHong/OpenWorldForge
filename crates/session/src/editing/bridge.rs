@@ -34,16 +34,16 @@ pub struct BedrockMapped {
 }
 
 #[derive(Debug, Clone)]
-struct JavaPropSpec {
-    name: String,
-    default: String,
-    values: Vec<String>,
+pub(crate) struct JavaPropSpec {
+    pub(crate) name: String,
+    pub(crate) default: String,
+    pub(crate) values: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
-struct JavaBlockSpec {
+pub(crate) struct JavaBlockSpec {
     first_id: usize,
-    fields: Vec<JavaPropSpec>,
+    pub(crate) fields: Vec<JavaPropSpec>,
 }
 
 #[derive(Debug, Clone)]
@@ -54,10 +54,11 @@ struct RevCandidate {
     lossy: Option<&'static str>,
 }
 
-struct BridgeTables {
+pub(crate) struct BridgeTables {
     bedrock_version: i32,
-    java: BTreeMap<String, JavaBlockSpec>,
-    bedrock_palette: Vec<(String, Vec<(String, NbtValue)>)>,
+    pub(crate) java: BTreeMap<String, JavaBlockSpec>,
+    pub(crate) bedrock_palette: Vec<(String, Vec<(String, NbtValue)>)>,
+    pub(crate) bedrock_rows: BTreeMap<String, Vec<usize>>,
     java_to_bedrock: Vec<i32>,
     reverse: BTreeMap<String, Vec<RevCandidate>>,
 }
@@ -148,6 +149,7 @@ fn load_tables() -> BridgeTables {
     }
 
     let mut bedrock_palette = Vec::new();
+    let mut bedrock_rows = BTreeMap::<String, Vec<usize>>::new();
     for entry_val in root["bedrockPalette"].as_array().expect("bedrockPalette") {
         let entry = entry_val.as_array().expect("palette pair");
         let name = format!("minecraft:{}", entry[0].as_str().expect("block name"));
@@ -161,6 +163,10 @@ fn load_tables() -> BridgeTables {
             };
             states.push((k.clone(), nbt));
         }
+        bedrock_rows
+            .entry(name.clone())
+            .or_default()
+            .push(bedrock_palette.len());
         bedrock_palette.push((name, states));
     }
 
@@ -218,12 +224,13 @@ fn load_tables() -> BridgeTables {
         bedrock_version,
         java,
         bedrock_palette,
+        bedrock_rows,
         java_to_bedrock,
         reverse,
     }
 }
 
-fn tables() -> &'static BridgeTables {
+pub(crate) fn tables() -> &'static BridgeTables {
     TABLES.get_or_init(load_tables)
 }
 

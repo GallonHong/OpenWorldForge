@@ -78,7 +78,7 @@ impl Editor {
         if self.pending.is_some() {
             return Err(reject("BUSY", "已有待确认预览", None));
         }
-        if self.current.source == "bedrock" {
+        if self.platform() == "bedrock" {
             return Err(reject("UNSUPPORTED", "需要先进行基岩方块状态映射", None));
         }
         if request.schema != 1

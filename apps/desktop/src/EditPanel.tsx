@@ -13,7 +13,16 @@ import {
   FlipVertical2,
   TriangleAlert,
 } from 'lucide-react';
-import type { Brush, EditAction, Selection, VoxelPreview, XYZ, Orientation } from '@owf/client';
+import type {
+  Brush,
+  EditAction,
+  Selection,
+  VoxelPreview,
+  XYZ,
+  Orientation,
+  MaterialSelectionRecord,
+} from '@owf/client';
+import type { MaterialTools } from './Materials';
 import type { BlockHit } from '@owf/viewport';
 import { ToolButton } from '@owf/ui';
 import './edit.css';
@@ -26,7 +35,7 @@ export function adjacentBlock(hit: BlockHit): XYZ {
   return at;
 }
 
-const brushes: [string, Brush][] = [
+export const brushes: [string, Brush][] = [
   ['圆石', { id: 'minecraft:cobblestone' }],
   ['石砖', { id: 'minecraft:stone_bricks' }],
   ['橡木板', { id: 'minecraft:oak_planks' }],
@@ -99,6 +108,8 @@ function VectorRow({
 }
 export function EditPanel({
   commands,
+  materials,
+  openMaterials,
   mask,
   activate,
   hit,
@@ -109,21 +120,30 @@ export function EditPanel({
   busy,
 }: {
   commands: Ref<EditCommands>;
+  materials: MaterialTools;
+  openMaterials: () => void;
   mask?: SelectedMask;
   activate: (id: number) => void;
   hit: BlockHit | null;
   box: Selection | null;
   data: VoxelPreview;
   change: (value: Selection) => void;
-  run: (action: EditAction) => void;
+  run: (action: EditAction, material?: MaterialSelectionRecord) => void;
   busy: boolean;
 }) {
-  const [idx, setIndex] = useState(0);
-  const [sample, pick] = useState<Brush>();
+  const { current: material, preset: idx, access } = materials;
   const [op, select] = useState('fill');
   const target = targetBox(hit, box);
   const selected = hit ? data.palette[hit.state] : undefined;
-  const brush = idx < 0 ? sample : brushes[idx]?.[1];
+  const brush: Brush | undefined = material
+    ? { id: material.id, properties: material.properties }
+    : brushes[idx]?.[1];
+  const legacyBedrock = access?.platform === 'bedrock' && access.sourceVersion !== 18087969;
+  const oldPreset =
+    legacyBedrock &&
+    !material &&
+    brush &&
+    !['minecraft:glass', 'minecraft:gold_block', 'minecraft:cobblestone'].includes(brush.id);
   const size = target ? sizeOf(target) : [];
   const valid =
     target &&
@@ -206,10 +226,13 @@ export function EditPanel({
           tool: { mode: 'array', source: target, step: stride, copies, include_air: air, empty },
         });
       if (flood && start)
-        return run({
-          action: 'tool',
-          tool: { mode: 'flood', source: target, seed: start, brush, diagonal, strict },
-        });
+        return run(
+          {
+            action: 'tool',
+            tool: { mode: 'flood', source: target, seed: start, brush, diagonal, strict },
+          },
+          material ?? undefined,
+        );
     }
     let region = target;
     if (!erase && op === 'place' && hit) {
@@ -220,19 +243,22 @@ export function EditPanel({
       !erase && op === 'match' && selected
         ? { id: selected.id, properties: selected.properties }
         : undefined;
-    run({
-      action: 'preview',
-      stroke: {
-        ...region,
-        brush: erase ? { id: 'minecraft:air' } : brush,
-        filter,
-        pattern:
-          !erase && (op === 'shell' || op === 'walls' || op === 'outline' || op === 'line')
-            ? op
-            : 'fill',
-        empty_only: !erase && op === 'place',
+    run(
+      {
+        action: 'preview',
+        stroke: {
+          ...region,
+          brush: erase ? { id: 'minecraft:air' } : brush,
+          filter,
+          pattern:
+            !erase && (op === 'shell' || op === 'walls' || op === 'outline' || op === 'line')
+              ? op
+              : 'fill',
+          empty_only: !erase && op === 'place',
+        },
       },
-    });
+      erase ? undefined : (material ?? undefined),
+    );
   }
   const needsHit = (op === 'match' || op === 'place') && !selected;
   return (
@@ -412,29 +438,60 @@ export function EditPanel({
         <div className="edit-row">
           <select
             aria-label="编辑材质"
-            value={idx}
-            onChange={(e) => setIndex(Number(e.target.value))}
+            value={material ? -1 : idx}
+            onChange={(e) => materials.selectQuick(e.target.value)}
           >
-            {sample && <option value={-1}>取样 · {sample.id}</option>}
-            {brushes.map(([name], i) => (
-              <option value={i} key={name}>
-                {name}
-              </option>
-            ))}
+            {material && <option value={-1}>当前 · {materials.name}</option>}
+            <optgroup label="常用预设">
+              {brushes.map(([name, brush], i) => {
+                if (
+                  access?.platform === 'bedrock' &&
+                  !['cobblestone', 'gold_block', 'glass'].includes(brush.id.slice(10)) &&
+                  !(
+                    legacyBedrock &&
+                    ['minecraft:oak_stairs', 'minecraft:light_blue_stained_glass'].includes(
+                      brush.id,
+                    )
+                  )
+                )
+                  return null;
+                return (
+                  <option key={name} value={i}>
+                    {name}
+                  </option>
+                );
+              })}
+            </optgroup>
+            {materials.quick.length > 0 && (
+              <optgroup label="当前工程可用方块">
+                {materials.quick.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.zhName} · {e.bareId}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
+          <ToolButton
+            label="搜索与选材"
+            icon={BoxSelect}
+            compact
+            disabled={busy}
+            onClick={openMaterials}
+          />
           <ToolButton
             compact
             icon={Pipette}
             label="吸取方块"
-            disabled={!selected}
+            disabled={!selected || busy}
             onClick={() => {
-              if (selected) {
-                pick({ id: selected.id, properties: selected.properties });
-                setIndex(-1);
-              }
+              if (hit) void materials.sample(hit.at);
             }}
           />
         </div>
+      )}
+      {oldPreset && (basic || flood) && (
+        <small>旧工程预设仅限工作副本，无法确认基岩版导出。请选择方块库中的原生状态。</small>
       )}
       <div className="edit-row">
         <small className="tool-summary">

@@ -127,3 +127,23 @@ A01 是坐标和事务样本，不代表完整建筑模型。后续用自制几�
 只读返回 `activeBoxId、totalCells、nonAirCells、bounds、pageMasks、conflict`。空集的 bounds 为 null。每页由 `page、slots、count、nonAirCount` 构成，按页 XYZ 再按 `x + 16z + 256y` 严增。客户端校验坐标、顺序、每页与整体计数。conflict 是首个落在保护区的选中格，仅供预警。最终判定只检查实际写入。
 
 填充、精确状态替换与删除用 `{action:"masked", stroke, selection}`。复制与移动在原有 `source` 上附同一 `selection`，不提供时仍按旧单框处理。Rust 在当前令牌内重新解析选择，使用去重集合的最小角作锚点，拒绝不支持组合选区的工具。`clipboard_cells` 保存实际格数，`clipboard` 保留外接尺寸。工程历史只保留实际变更和必要的实体数据，重开不依赖临时选区或剪贴板。
+
+### P1-22 · 离线选材与工程快捷栏
+
+[固定记录](../contracts/material.example.json)含 `platform/version/id/properties/targetFormat`。Java 1.20.1 的属性为文本，基岩 1.20.0 的属性保持原生布尔、整数与文本。基岩校验整条合法组合。版本与目标格式不匹配、来源未确认或未知属性一律保留信息并限制写入。原始目录与旧版同格式导出路径仍各自受来源校验约束。
+
+- `block_snapshot` 返回既有 Archivox 映射快照字节。`block_capabilities(token)` 返回本工程平台、源数据版本与按完整 ID 的默认状态能力。`block_probe(token, material)` 核对具体组合，`block_sample(token, at)` 从当前会话取样并排除附加层和实体。
+- `voxel_edit(token, action, material?)` 对新选材核对状态与笔刷一致，旧预设按原表示验证。原始 Java/基岩状态在小范围预设中只为旧工作副本保留，不承诺版本不符时可导出。完整记录经素材库选择时不会自动跨版。预览和确认都核对实际变更格的附加层及实体。
+- `{action:"hotbar",index,record}` 使用 0 至 8 下标，null 清槽。OWE1 的可选 `hotbar` 含 9 个完整记录或空值，旧工程缺省为空，变化会使工程变脏，不占用方块撤销历史。过期记录可查看，再次使用时重新校验。收藏和最近记录保存在本机，按平台区分。
+- `cargo run --locked -q -p owf-session --example catalog_audit` 逐平台输出默认状态、限制和汇总 JSON。它描述固定版本支持的同版编码候选，当前工作副本、目标位置、源调色板和导出回读可以进一步收紧结果。
+
+## P1-23 至 P1-28 · 自建工程、只读世界和规划
+
+以下调用复用桌面现有 IPC 和会话。测试输入在 `.agents/contracts/P1-23.md` 到 `P1-28.md`，Windows 记录见[合并验收](qa/P1-22-28-WINDOWS.md)。新增字段可选。旧 OWE1 不必有自建工程、快捷栏或生成事件。
+
+- `create_project(intent, token?, folder?)` 先检查旧会话、名称、平台与离线版本、尺寸、页数、目录写权限。渲染成功后再次比较原令牌才替换。`read_recent_project(folder, file)` 只读项目目录下的 OWE1/OWP1 文件。OWP1 保存初始内容和有类型的地表，工程内的缺省格作为已知空气，不外推到旧世界源。显示平面不属于体素。
+- `voxel_edit` 的 `build` 载荷为 `stroke = {mode, samples, axis, material?, revision}`。放置需要完整选材，擦除不接受材质。相同起笔平面、去重、整笔授权和历史预算先于发布。成功返回 `built`，不产生待确认预览。`rotate_build_material` 只返回已核验的下一个方向。
+- `project_java(token, selection?)` 返回最小角、尺寸、数据版本、调色板及 [x + sizeX × (z + sizeZ × y), paletteIndex] 非空气记录。0 号为空气。Archivox 编码并逐格回读，再经带令牌的 `save_schematic` 另存。`project_bedrock` 在 Rust 内编码、回读、独占写入，返回小端 u32 路径长度、UTF-8 路径，勾选加入库时再附原字节。selection 是可复算的选择步骤，不能用显示蒙版充当写权限。
+- `world_open / world_window / world_cancel / world_close` 使用独立只读会话。`world_browser.rs` 与 `world-browser/desktop.ts` 维护小端长度、JSON 头和有预算的二进制成员。世界跳转输入为格坐标，Rust 窗口中心为区块坐标，负坐标向下取整。过期请求不能替换当前窗口。地图与拾取共享同一窗口。
+- `suitability_report` 和 `placement_report` 不改变工程。`placement_preview` 重新校验 revision、scope、settings、candidateId 与当前素材版本。应用前仍检查待确认状态、保护和格数预算。
+- `district_report` 按令牌、修订、代次和参数绑定报告。`district_cancel` 可在工作区锁外发出取消。`graph_preview` 必须精确匹配宿主保留的候选、参数、代次和摘要。摘要仅供结果对比。接受后 `Step::Generation` 保存版本化参数、实际补丁和每格的稳定对象、原始值与上次生成值。缓存不入档。重开后 `graphSettings` 恢复最近已应用的参数，撤销时同步回退。

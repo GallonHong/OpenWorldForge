@@ -12,7 +12,9 @@ function boxes(m: Material): Box[] {
     p.half === 'top' ||
     p.type === 'top' ||
     p.top_slot_bit === true ||
+    p.top_slot_bit === 1 ||
     p.upside_down_bit === true ||
+    p.upside_down_bit === 1 ||
     p['minecraft:vertical_half'] === 'top' ||
     p.vertical_half === 'top';
   const facing = String(

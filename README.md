@@ -2,11 +2,13 @@
 
 **面向 Minecraft 的离线优先世界编辑器。** 目标是在同一个工程中支持建筑编辑、地形雕刻、程序化生成和可选的 MCP 建筑工作台。
 
-OpenWorldForge is an early-stage desktop editor for Minecraft worlds. The desktop build edits local working copies and exports verified copies of imported Bedrock structures.
+OpenWorldForge is an early-stage desktop editor for Minecraft worlds. Create and edit bounded projects, export Java or Bedrock structures, and browse supported world folders and .mcworld archives in a separate read-only view.
+
+> **从空白项目到可编辑街区。** 用 Ctrl/Cmd + N 新建工程，点「建造」拖铺方块。打开「选址与智能放置」比较仓库方案，或选「场景 → 街区示例 · 河湾街区」体验改线和恢复。见[使用指南](docs/EDITING.md)与[七轮集成结果](docs/qa/P1-22-28-WINDOWS.md)。
 
 > **P1-15 · 本地 MCP 与地图核验。** [商铺测试宿主](docs/qa/P1-15-MCP.md)支持受限预览和独立审批。[Windows 集成验收](docs/qa/P1-15-WINDOWS.md)涵盖离线建筑样本与两版塔桥存档逐格回读。当前测试宿主只操作内存商铺。
 
-> **地形与真实地理输入。** 可用命令行[生成河谷蓝图](docs/qa/P1-14-TERRAIN.md)，或用外部 Arnis [生成伦敦塔桥](docs/qa/P1-14-WINDOWS.md)。桌面端可打开 Java 区域查看，地形笔刷和真实世界入口尚在规划中。
+> **地形与真实地理输入。** 可用命令行[生成河谷蓝图](docs/qa/P1-14-TERRAIN.md)，或用外部 Arnis [生成伦敦塔桥](docs/qa/P1-14-WINDOWS.md)。桌面端已有地形笔刷、图层编辑和只读主世界浏览。真实地理生成仍需外部流程。
 
 > **本地素材库。** 从底栏打开[素材库](docs/EDITING.md#本地素材库p1-13)，添加并收藏结构。下次启动可在另一工程选择版本，拖到方块表面预览，确认后应用。查看 [Windows 验收与限制](docs/qa/P1-13-ASSET-LIBRARY.md)。
 

@@ -20,6 +20,8 @@ export const sourceNames = {
   java: 'Java · 区域',
   bedrock: '基岩版 · 结构',
   demo: '体素示例',
+  project_java: 'Java · 自建工程',
+  project_bedrock: '基岩版 · 自建工程',
 };
 const faces = ['−X 西', '+X 东', '−Y 下', '+Y 上', '−Z 北', '+Z 南'];
 function swatch(id: string, thumbnail?: string) {
@@ -94,7 +96,7 @@ function MaterialLedger({ data, report }: { data: VoxelPreview; report?: Texture
                 <tr>
                   <th>方块 ID</th>
                   <th>格数</th>
-                  {source !== 'bedrock' && <th>预估用量</th>}
+                  {source !== 'bedrock' && source !== 'project_bedrock' && <th>预估用量</th>}
                 </tr>
               </thead>
               <tbody>
@@ -107,7 +109,9 @@ function MaterialLedger({ data, report }: { data: VoxelPreview; report?: Texture
                       </span>
                     </td>
                     <td>{row.cells.toLocaleString()}</td>
-                    {source !== 'bedrock' && <td>{row.items?.toLocaleString() ?? '—'}</td>}
+                    {source !== 'bedrock' && source !== 'project_bedrock' && (
+                      <td>{row.items?.toLocaleString() ?? '—'}</td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -119,7 +123,9 @@ function MaterialLedger({ data, report }: { data: VoxelPreview; report?: Texture
             )}
             <p>
               {data.edit?.pending ? '含待应用的修改' : '当前显示范围'} ·{' '}
-              {source === 'bedrock' ? '仅统计主层格数' : '按方块状态估算，未计箱内物品'}
+              {source === 'bedrock' || source === 'project_bedrock'
+                ? '仅统计主层格数'
+                : '按方块状态估算，未计箱内物品'}
             </p>
           </>
         ) : (
@@ -171,6 +177,12 @@ export function WorldPanel({
           {sourceNames[data.source]}
           {data.chunks > 0 && ' · ' + data.chunks + ' 区块'}
         </Property>
+        {data.edit?.project && (
+          <p className="world-note">
+            版本 {data.edit.project.version} · 工作平面 Y={data.edit.project.planeY} · 可写{' '}
+            {data.edit.project.size.join(' × ')}
+          </p>
+        )}
         {input.blueprint && (
           <>
             <Property label="蓝图版本">
@@ -272,6 +284,7 @@ export function WorldPanel({
   );
 }
 export function BlockPanel({
+  building,
   editor,
   report,
   data,
@@ -282,6 +295,7 @@ export function BlockPanel({
   hit: BlockHit | null;
   focus: () => void;
   editor?: ReactNode;
+  building?: boolean;
   report?: TextureReport;
 }) {
   const state = hit && data.palette[hit.state];
@@ -328,11 +342,24 @@ export function BlockPanel({
       ) : (
         <div className="pick-guide">
           <Boxes />
-          <b>单击一个方块</b>
-          <p>
-            {editor ? '按 B 拖动框选，再预览填充或删除。' : '查看世界坐标、命中面和状态属性。'}
-            <br />按 F 聚焦，Esc 清除选择。
-          </p>
+          {building ? (
+            <>
+              <b>放置与擦除</b>
+              <p>
+                单击空格放置，按住左键沿起笔面铺设。
+                <br />
+                按住 Shift 擦除，Esc 取消当前笔划。
+              </p>
+            </>
+          ) : (
+            <>
+              <b>{data.edit?.project && !data.pages.length ? '单击工作平面' : '单击一个方块'}</b>
+              <p>
+                {editor ? '按 B 拖动框选，再预览填充或删除。' : '查看世界坐标、命中面和状态属性。'}
+                <br />按 F 聚焦，Esc 清除选择。
+              </p>
+            </>
+          )}
         </div>
       )}
       <p className="world-note">

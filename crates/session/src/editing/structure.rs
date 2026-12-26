@@ -7,11 +7,10 @@ use owf_formats::structure::{
 };
 type ExportResult<T> = std::result::Result<T, String>;
 
-pub(super) fn extract_bedrock_entities(source: &[u8]) -> BTreeMap<[i32; 3], entity::EntityPayload> {
+pub(super) fn extract_bedrock_entities(
+    input: &BedrockStructure,
+) -> BTreeMap<[i32; 3], entity::EntityPayload> {
     let mut map = BTreeMap::new();
-    let Ok(input) = BedrockStructure::from_bytes(source, StructureLimits::default()) else {
-        return map;
-    };
     let Some(NbtValue::Compound(pos_data)) = input
         .structure_field("palette")
         .and_then(|p| p.field("default"))
@@ -191,14 +190,13 @@ impl Editor {
                             ));
                         }
                         None => {
-                            let simple = matches!(
-                                state.id(),
-                                "minecraft:air"
-                                    | "minecraft:cobblestone"
-                                    | "minecraft:glass"
-                                    | "minecraft:gold_block"
-                            );
-                            if state.properties().is_empty() && simple {
+                            if uniform_version == Some(bridge::default_bedrock_version())
+                                && let Some(entry) = crate::block_eligibility::bedrock_entry(
+                                    &Material::from_state("bedrock", state),
+                                )
+                            {
+                                CellTarget::BedrockRecord(entry)
+                            } else if materials::plain_bedrock(state) {
                                 let Some(version) = uniform_version else {
                                     return Err(format!(
                                         "{at:?} 的原调色板版本不统一，无法新增 {}",
