@@ -2,6 +2,7 @@
 use serde::Serialize;
 pub mod block_eligibility;
 pub mod editing;
+pub mod project_origin;
 pub mod voxels;
 
 #[derive(Serialize)]

@@ -327,7 +327,7 @@ impl Editor {
         if repairs.is_empty() {
             return Err("未检测到孤立断点");
         }
-        if self.current.source == "bedrock" {
+        if self.platform() == "bedrock" {
             return Err("基岩索段需要原始方向记录，当前只读");
         }
         Patch::from_bridge(

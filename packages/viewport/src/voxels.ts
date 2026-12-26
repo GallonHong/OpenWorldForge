@@ -1,6 +1,7 @@
 import * as T from 'three';
 import type { VoxelPreview, XYZ } from '@owf/client';
 import type { Display } from './index';
+import { createWorkplane, validWorkplane, type Workplane } from './workplane';
 import { shapeFaces, type DrawQuad } from './shapes';
 import { buildTextures, faceUV, type Textures } from './textures';
 import type { PackSource } from '@owf/client';
@@ -90,7 +91,12 @@ export function pageGeometry(quads: DrawQuad[], colors: T.Color[]) {
   return geo;
 }
 
-export function buildVoxels(world: VoxelPreview, redraw: () => void, previousAnchor?: T.Vector3) {
+export function buildVoxels(
+  world: VoxelPreview,
+  redraw: () => void,
+  previousAnchor?: T.Vector3,
+  plane?: Workplane,
+) {
   const group = new T.Group();
   const lit = new T.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
   const flat = new T.MeshBasicMaterial({ vertexColors: true });
@@ -151,12 +157,13 @@ export function buildVoxels(world: VoxelPreview, redraw: () => void, previousAnc
         );
     };
   const colors = world.palette.map((m) => new T.Color(blockColor(m.id)));
+  const bounds = plane && validWorkplane(plane) ? plane : world;
   const anchor =
     previousAnchor?.clone() ??
     new T.Vector3(
-      (world.min[0] + world.max[0] + 1) / 2,
-      world.min[1],
-      (world.min[2] + world.max[2] + 1) / 2,
+      (bounds.min[0] + bounds.max[0] + 1) / 2,
+      bounds.min[1],
+      (bounds.min[2] + bounds.max[2] + 1) / 2,
     );
   const batches = world.pages.flatMap(({ at, quads, parts }) => {
     const opaque: DrawQuad[] = [],
@@ -181,6 +188,11 @@ export function buildVoxels(world: VoxelPreview, redraw: () => void, previousAnc
     return mesh;
   });
   const box = new T.Box3().setFromObject(group);
+  const workplane = plane && createWorkplane(plane, anchor);
+  if (workplane) {
+    group.add(workplane.grid);
+    box.union(workplane.box);
+  }
   if (box.isEmpty())
     box.set(
       new T.Vector3(...world.min).sub(anchor),
@@ -196,7 +208,15 @@ export function buildVoxels(world: VoxelPreview, redraw: () => void, previousAnc
     const min = new T.Vector3().fromArray(hit.at).sub(anchor);
     return new T.Box3(min, min.clone().addScalar(1));
   }
+  function pick(ray: T.Raycaster) {
+    const hit = ray.intersectObjects(meshes, false)[0];
+    if (!hit || hit.faceIndex == null) return null;
+    const page = batches[hit.object.userData.page]!;
+    const q = page.quads[Math.floor(hit.faceIndex / 2)]!;
+    return locateCell(page.at, q, hit.point.sub(hit.object.position));
+  }
   return {
+    workplane,
     group,
     anchor,
     rangeBox,
@@ -251,12 +271,12 @@ export function buildVoxels(world: VoxelPreview, redraw: () => void, previousAnc
       redraw();
       return next?.report;
     },
-    pick(ray: T.Raycaster) {
-      const hit = ray.intersectObjects(meshes, false)[0];
-      if (!hit || hit.faceIndex == null) return null;
-      const page = batches[hit.object.userData.page]!;
-      const q = page.quads[Math.floor(hit.faceIndex / 2)]!;
-      return locateCell(page.at, q, hit.point.sub(hit.object.position));
+    pick,
+    target(ray: T.Raycaster): { at: XYZ; hit?: BlockHit } | null {
+      const hit = pick(ray);
+      if (hit) return { at: hit.at, hit };
+      const at = workplane?.pick(ray.ray);
+      return at ? { at } : null;
     },
     display(mode: Display) {
       for (const mesh of meshes) {
@@ -275,6 +295,7 @@ export function buildVoxels(world: VoxelPreview, redraw: () => void, previousAnc
     },
     dispose() {
       reset();
+      workplane?.dispose();
       for (const mesh of meshes) mesh.geometry.dispose();
       lit.dispose();
       glass.dispose();

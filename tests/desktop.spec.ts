@@ -3,8 +3,9 @@ import { chromium, expect, test, type Page } from '@playwright/test';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { resolve } from 'node:path';
-import { readFile, unlink } from 'node:fs/promises';
+import { resolve, basename, dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { readFile, unlink, rmdir } from 'node:fs/promises';
 import { structureFixture, regionFixture } from './voxel-inputs';
 import { createSchematic, decodeSchematic, encodeSchematic } from '../packages/client/src/archivox';
 import { textureArchive } from './material-inputs';
@@ -2036,5 +2037,160 @@ test('P1-22 pack changes refresh thumbnails without changing the active material
     await expect(b('使用此方块')).toBeEnabled();
     await b('关闭').click();
     await expect(b('撤销')).toBeDisabled();
+  });
+});
+
+test('P1-23 empty project survives a last deletion and a named save', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('origin'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const canvas = page.locator('canvas');
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(e.message));
+    const save = async (name = '另存工程') => {
+      await b(name).click();
+      const file = await page.locator('.saved-path').innerText();
+      const bytes = await readFile(file);
+      await b('关闭').click();
+      return { file, bytes };
+    };
+    const leave = async () => {
+      page.once('dialog', async (d) => {
+        await d.accept();
+      });
+      await b('返回小屋').click();
+      await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    };
+    const selectTop = async () => {
+      await f('切换视角').selectOption('top');
+    };
+    await page.setViewportSize({ width: 780, height: 520 });
+    await b('新建工程').click();
+    await f('工程名称').fill('..');
+    await expect(b('创建工程')).toBeDisabled();
+    await f('工程名称').fill('河湾空白试用');
+    await f('工程子目录').fill('../escape');
+    await expect(b('创建工程')).toBeDisabled();
+    await f('工程子目录').fill('');
+    await f('最小角 X').fill('2147483617');
+    await expect(b('创建工程')).toBeDisabled();
+    await f('最小角 X').fill('-16');
+    await expect(page.getByText(/从 \[-16, 60, -16\] 到 \[15, 75, 15\]/)).toBeVisible();
+    await expect(b('创建工程')).toBeInViewport();
+    await page.screenshot({ path: info.outputPath('create-small.png') });
+    await b('创建工程').click();
+    await expect(page.getByText('Java · 自建工程')).toBeVisible();
+    await expect(page.getByText('0 个方块', { exact: true })).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const blank = await save();
+    expect(blank.file).toMatch(/河湾空白试用-\d+\.owfedit$/);
+    expect(blank.bytes.subarray(8, 12).toString()).toBe('OWP1');
+    await b('返回小屋').click();
+    await f('选择世界文件').setInputFiles(blank.file);
+    await expect(page.getByText('工作副本 · r0')).toBeVisible();
+    await selectTop();
+    await canvas.click();
+    await expect(f('起点Y')).toHaveValue('64');
+    await page.screenshot({ path: info.outputPath('plane.png') });
+    await f('编辑材质').selectOption({ label: '玻璃' });
+    await b('预览').click();
+    await b('应用修改').click();
+    await expect(page.getByText('1 个方块', { exact: true })).toBeVisible();
+    await canvas.click();
+    await expect(page.locator('.state-title')).toContainText('minecraft:glass');
+    await b('预览删除').click();
+    await b('应用修改').click();
+    await expect(page.getByText('0 个方块', { exact: true })).toBeVisible();
+    await canvas.click();
+    await expect(f('起点Y')).toHaveValue('64');
+    const after = await save();
+    expect(after.file).not.toBe(blank.file);
+    await b('返回小屋').click();
+    await b('新建工程').click();
+    await b('河湾空白试用').click();
+    await expect(page.getByText('工作副本 · r2')).toBeVisible();
+    await b('撤销').click();
+    await expect(page.getByText('1 个方块', { exact: true })).toBeVisible();
+    await b('新建工程').click();
+    await b('取消').click();
+    await expect(page.getByText('1 个方块', { exact: true })).toBeVisible();
+    await leave();
+    for (const o of [blank, after])
+      if ((await readFile(o.file)).equals(o.bytes)) await unlink(o.file);
+    expect(problems).toEqual([]);
+  });
+});
+
+test('P1-23 flat Bedrock layers and Java bench start with real bounds', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('flat'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const canvas = page.locator('canvas');
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(e.message));
+    const save = async (name = '另存工程') => {
+      await b(name).click();
+      const file = await page.locator('.saved-path').innerText();
+      const bytes = await readFile(file);
+      await b('关闭').click();
+      return { file, bytes };
+    };
+    const leave = async () => {
+      page.once('dialog', async (d) => {
+        await d.accept();
+      });
+      await b('返回小屋').click();
+      await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    };
+    const selectTop = async () => {
+      await f('切换视角').selectOption('top');
+    };
+    await page.keyboard.press('Control+n');
+    await b('超平坦').click();
+    await f('工程名称').fill('基岩平地试用');
+    await f('平台').selectOption('bedrock');
+    await f('地表厚度').fill('2');
+    const folder = '地形试用-' + randomUUID();
+    await f('工程子目录').fill(folder);
+    await b('创建工程').click();
+    await expect(page.getByText('基岩版 · 自建工程')).toBeVisible();
+    await expect(page.getByText('8,192 个方块', { exact: true })).toBeVisible();
+    await selectTop();
+    await canvas.click();
+    await expect(f('起点Y')).toHaveValue('63');
+    await expect(page.locator('.state-title')).toContainText('minecraft:grass');
+    await b('方块库').click();
+    await expect(page.getByText('目录 696 ID')).toBeVisible();
+    await b('关闭').click();
+    const flat = await save();
+    expect(basename(dirname(flat.file))).toBe(folder);
+    expect(basename(flat.file)).toMatch(/^基岩平地试用-\d+\.owfedit$/);
+    await b('返回小屋').click();
+    await f('选择世界文件').setInputFiles(flat.file);
+    await expect(page.getByText('8,192 个方块', { exact: true })).toBeVisible();
+    await b('新建工程').click();
+    await expect(f('工程子目录')).toHaveValue(folder);
+    await b('建筑工作台').click();
+    await b('创建工程').click();
+    await expect(page.getByText('Java · 自建工程')).toBeVisible();
+    if ((await readFile(flat.file)).equals(flat.bytes)) await unlink(flat.file);
+    await b('新建工程').click();
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await b(folder + '/基岩平地试用').click();
+    await expect(
+      page.getByRole('dialog').getByText('找不到最近工程，请重新选择文件'),
+    ).toBeVisible();
+    await b('取消').click();
+    await expect(page.getByText('Java · 自建工程')).toBeVisible();
+    await leave();
+    // Only the empty, randomly named directory created for this test can be removed.
+    if (basename(dirname(flat.file)) === folder) await rmdir(dirname(flat.file));
+    expect(problems).toEqual([]);
   });
 });

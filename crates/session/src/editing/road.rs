@@ -293,7 +293,7 @@ impl Editor {
                 e.message
             })?;
         }
-        let bedrock = self.current.source == "bedrock";
+        let bedrock = self.platform() == "bedrock";
         let ver = if bedrock {
             asset::target_bedrock_version(&self.source)
         } else {

@@ -9,6 +9,7 @@ mod entity;
 pub mod linked;
 pub mod materials;
 use crate::block_eligibility::Material;
+use crate::project_origin::{self, ProjectCreateIntent};
 pub mod road;
 pub use entity::{EntitySummary, ItemSummary};
 mod schematic;
@@ -215,6 +216,9 @@ impl Stroke {
     }
 }
 fn write_cell(world: &mut Volume, at: [i32; 3], target: u16) -> Result<()> {
+    if project_origin::is_project(world) && !project_origin::contains(world, at) {
+        return Err("超出新建工程可写范围");
+    }
     if target == 0 {
         if let Some(old) = world.grid.insert(at, 0).filter(|&v| v != 0) {
             world.counts[old as usize] -= 1;
@@ -261,6 +265,8 @@ impl History {
 
 #[derive(Serialize)]
 pub struct Status {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectCreateIntent>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hotbar: materials::Slots,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -346,6 +352,7 @@ pub enum Action {
     },
 }
 pub struct Editor {
+    project: Option<ProjectCreateIntent>,
     source: Vec<u8>,
     material_origin: materials::Origin,
     pending_paint: bool,
@@ -370,8 +377,18 @@ pub struct Editor {
     saved: u32,
 }
 impl Editor {
+    pub fn project(&self) -> Option<&ProjectCreateIntent> {
+        self.project.as_ref()
+    }
+    pub fn create_project(intent: ProjectCreateIntent) -> Result<(Self, Preview)> {
+        Self::open(project_origin::encode_source(&intent)?, i32::MIN, i32::MAX)
+    }
+    pub fn token(&self) -> u64 {
+        self.token
+    }
     pub fn open(input: Vec<u8>, low: i32, high: i32) -> Result<(Self, Preview)> {
         let (blueprint, input, data_version, java_entities) = schematic::unpack(input)?;
+        let new_project = project_origin::is_source(&input);
         let (source, history) = if input.starts_with(MAGIC) {
             let header = input.get(4..8).ok_or("工程头不完整")?;
             let size = u32::from_le_bytes(header.try_into().unwrap()) as usize;
@@ -387,6 +404,14 @@ impl Editor {
         } else {
             (input, History::default())
         };
+        let project = project_origin::is_source(&source)
+            .then(|| project_origin::decode_source(&source))
+            .transpose()?;
+        let data_version = if project.as_ref().is_some_and(|p| p.platform == "java") {
+            3465
+        } else {
+            data_version
+        };
         let base = if let Some(view) = blueprint {
             let valid = match view.source {
                 "nbt" => {
@@ -400,6 +425,8 @@ impl Editor {
                 return Err("无效的 Java 蓝图源文件");
             }
             view
+        } else if let Some(ref p) = project {
+            project_origin::build_volume(p, || false)?
         } else if source == [0] {
             voxels::demo()?
         } else {
@@ -451,7 +478,12 @@ impl Editor {
             preview_effect: Effect::default(),
             source,
             base,
-            saved: history.revision,
+            project,
+            saved: if new_project {
+                u32::MAX
+            } else {
+                history.revision
+            },
             history,
             pending: None,
             pending_asset: None,
@@ -612,6 +644,12 @@ impl Editor {
                 };
             }
             Action::Protect { min, max } => {
+                if self.project.is_some()
+                    && (!project_origin::contains(&world, min)
+                        || !project_origin::contains(&world, max))
+                {
+                    return Err("保护区超出新建工程可写范围");
+                }
                 if next.protected.is_some() {
                     return Err("请先解除已有保护区");
                 }
@@ -834,6 +872,7 @@ impl Editor {
             if rebuild_all { &[] } else { &self.cache },
             &effect.invalidate,
             !rebuild_all
+                || (self.project.is_some() && world.max[1] >= low && world.min[1] <= high)
                 || (matches!(world.source, "bedrock" | "schem" | "nbt" | "litematic")
                     && world.pages.is_empty()
                     && world.max[1] >= low
@@ -875,6 +914,7 @@ impl Editor {
             self.clipboard = Some(snapshot);
         }
         result.edit = Some(Status {
+            project: self.project.clone(),
             hotbar: next.hotbar.clone(),
             clipboard: self.clipboard.as_ref().map(|c| c.size),
             clipboard_cells: self.clipboard.as_ref().map(Snapshot::len),

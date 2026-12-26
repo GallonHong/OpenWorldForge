@@ -13,6 +13,7 @@ import {
   Columns2,
   Eye,
   FolderOpen,
+  FilePlus2,
   House,
   Focus,
   Gauge,
@@ -56,6 +57,9 @@ import {
   type LinkedSource,
   type XYZ,
   editWorld,
+  createProject,
+  workplaneFor,
+  type ProjectCreateIntent,
   maskAction,
   saveCopy,
   exportStructure,
@@ -92,6 +96,12 @@ import { BlockPanel, WorldPanel, type LoadedWorld } from './WorldPanels';
 import { Workspace, useWorkspace } from './Workspace';
 import { EditPanel, ConfirmEdit, targetBox, adjacentBlock, type EditCommands } from './EditPanel';
 import { AssetPanel } from './AssetPanel';
+import { ProjectTemplatesWorkbench } from './project-templates';
+import {
+  recentProjects,
+  recentInput,
+  rememberProject,
+} from '../../../packages/client/src/project-templates/recent';
 import { useMaterials, MaterialWindow } from './Materials';
 import { SelectionBar, useSelectionTools, type SelectedMask } from './SelectionTools';
 import { TerrainPanel } from './TerrainPanel';
@@ -99,7 +109,7 @@ import { LIBRARY_DRAG_MIME, LibraryDrawer } from './LibraryDrawer';
 import { Resources, useResources } from './Resources';
 import './style.css';
 
-type DialogName = '操作指南' | '运行信息' | '资源包管理' | '方块库';
+type DialogName = '操作指南' | '运行信息' | '资源包管理' | '方块库' | '新建工程';
 const modes = [
   ['select', '选择', MousePointer2, 'Q'],
   ['pan', '平移', Hand, 'P'],
@@ -109,6 +119,7 @@ const views = { iso: '轴测', perspective: '透视', front: '正视', side: '�
 const speedLabels = Object.fromEntries(speeds.map((v, i) => [String(i), v + ' 格/秒']));
 const slots = [1, 2, 3];
 const shortcuts = [
+  ['新建工程', 'Ctrl + N'],
   ['框选方块 / 调整当前框', 'B 拖动 / Shift 单击'],
   ['框选添加 / 减去', 'Ctrl 或 Cmd / Alt 或 Option + 单击或拖动'],
   ['复制选区 / 预览粘贴', 'Ctrl + C / V'],
@@ -377,7 +388,7 @@ function App() {
     setLoadError('');
     try {
       const data = await removeAsset(edit.token, assetId);
-      viewer.current?.loadWorld(data, true);
+      viewer.current?.loadWorld(data, true, workplaneFor(data, world.slice));
       setWorld({ ...world, data });
     } catch (reason) {
       setLoadError(String(reason));
@@ -391,7 +402,7 @@ function App() {
     setLoadError('');
     try {
       const data = await clearAssets(edit.token);
-      viewer.current?.loadWorld(data, true);
+      viewer.current?.loadWorld(data, true, workplaneFor(data, world.slice));
       setWorld({ ...world, data });
     } catch (reason) {
       setLoadError(String(reason));
@@ -496,16 +507,13 @@ function App() {
       tool('select');
       return;
     }
-    viewer.current?.loadWorld(data, !slice);
-    setWorld({
-      ...world,
-      data,
-      slice: slice
-        ? action.low === -2147483648 && action.high === 2147483647
-          ? undefined
-          : [action.low, action.high]
-        : world.slice,
-    });
+    const range: Slice | undefined = slice
+      ? action.low === -2147483648 && action.high === 2147483647
+        ? undefined
+        : [action.low, action.high]
+      : world.slice;
+    viewer.current?.loadWorld(data, !slice, workplaneFor(data, range));
+    setWorld({ ...world, data, slice: range });
     setBlock(null);
     if (
       (action.action === 'tool' ||
@@ -595,7 +603,8 @@ function App() {
     setBusy(true);
     setLoadError('');
     try {
-      const path = await saveCopy(edit.token);
+      const path = await saveCopy(edit.token, world.input.projectFolder);
+      if (edit.project) rememberProject(edit.project.displayName, path, world.input.projectFolder);
       setExported(undefined);
       setWorld({ ...world, data: { ...world.data, edit: { ...edit, dirty: false } } });
       setSaved(path);
@@ -610,6 +619,34 @@ function App() {
       (!edit?.dirty && !pending) || window.confirm('当前工程有未保存的修改或预览。放弃并切换场景？')
     );
   }
+  function newDialog() {
+    if (!desktop || busy || pending) return;
+    setLoadError('');
+    setDialog('新建工程');
+  }
+  async function startProject(intent: ProjectCreateIntent, folder: string) {
+    if (busy || pending || !mayLeave()) return;
+    setBusy(true);
+    setLoadError('');
+    try {
+      const data = await createProject(intent, edit?.token, folder);
+      switchWorld({
+        input: { name: intent.displayName, bytes: new Uint8Array(), projectFolder: folder },
+        data,
+      });
+      try {
+        localStorage.setItem('owf.project.folder', folder);
+      } catch {
+        /* optional local preference */
+      }
+      setDialog(undefined);
+      setNotice('已创建 ' + intent.displayName + ' · 在网格上点击可选择第一格');
+    } catch (e) {
+      setLoadError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   function returnHome() {
     if (mayLeave()) switchWorld();
   }
@@ -620,7 +657,7 @@ function App() {
     restoreSelection.current = null;
     newSession((n) => n + 1);
     selection.reset();
-    viewer.current?.loadWorld(next?.data ?? null);
+    viewer.current?.loadWorld(next?.data ?? null, false, workplaneFor(next?.data, next?.slice));
     setWorld(next);
     setBlock(null);
     setLoadError('');
@@ -655,7 +692,12 @@ function App() {
     try {
       const input = await request;
       const data = await loadPreview(input, slice);
-      switchWorld({ input, data, slice });
+      switchWorld({
+        input: data.edit?.project ? { ...input, name: data.edit.project.displayName } : input,
+        data,
+        slice,
+      });
+      if (dialog === '新建工程') setDialog(undefined);
     } catch (reason) {
       setLoadError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -774,6 +816,11 @@ function App() {
       )
         return;
       if (e.ctrlKey || e.metaKey) {
+        if (e.code === 'KeyN' && desktop) {
+          e.preventDefault();
+          newDialog();
+          return;
+        }
         if (e.code === 'Space') {
           e.preventDefault();
           setLibraryOpen((v) => !v);
@@ -898,7 +945,15 @@ function App() {
             label="场景"
             items={[
               ...(desktop
-                ? [{ label: '打开世界或结构…', run: () => files.current?.click(), disabled: busy }]
+                ? [
+                    { label: '新建工程…', run: newDialog, disabled: busy || !!pending },
+                    { label: '打开世界或结构…', run: () => files.current?.click(), disabled: busy },
+                    ...recentProjects().map((r) => ({
+                      label: '最近工程 · ' + (r.folder ? r.folder + '/' : '') + r.name,
+                      run: () => void openWorld(recentInput(r)),
+                      disabled: busy || !!pending,
+                    })),
+                  ]
                 : []),
               { label: '体素示例 · 石门遗址', run: demo, disabled: !ready || busy },
               ...(desktop
@@ -1000,6 +1055,16 @@ function App() {
             if (file) void openWorld(fileInput(file));
           }}
         />
+        {desktop && (
+          <ToolButton
+            icon={FilePlus2}
+            label="新建工程"
+            disabled={!ready || busy || !!pending}
+            shortcut="Ctrl+N"
+            onClick={newDialog}
+            compact={!!world}
+          />
+        )}
         <ToolButton
           icon={FolderOpen}
           label={desktop ? '打开世界' : '体素示例'}
@@ -1271,7 +1336,11 @@ function App() {
                         desktop={desktop}
                         busy={busy}
                         pending={pending}
-                        scenePlatform={world.data.source === 'bedrock' ? 'bedrock' : 'java'}
+                        scenePlatform={
+                          world.data.source === 'bedrock' || world.data.source === 'project_bedrock'
+                            ? 'bedrock'
+                            : 'java'
+                        }
                         assets={edit.assets ?? []}
                         librarySelection={librarySelection}
                         masters={masters.current}
@@ -1570,7 +1639,30 @@ function App() {
           <code className="saved-path">{saved}</code>
         </Dialog>
       )}
-      {dialog === '方块库' ? (
+      {dialog === '新建工程' ? (
+        <Dialog
+          title="新建工程"
+          onClose={() => {
+            if (!busy) setDialog(undefined);
+          }}
+        >
+          <ProjectTemplatesWorkbench
+            onCreate={(intent, folder) => void startProject(intent, folder)}
+            onRecent={(r) => void openWorld(recentInput(r))}
+            busy={busy}
+            error={loadError}
+            onCancel={() => setDialog(undefined)}
+            onExample={() => {
+              setDialog(undefined);
+              demo();
+            }}
+            onOpen={() => {
+              setDialog(undefined);
+              files.current?.click();
+            }}
+          />
+        </Dialog>
+      ) : dialog === '方块库' ? (
         <MaterialWindow
           tools={materials}
           busy={busy}

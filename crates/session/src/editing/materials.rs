@@ -124,7 +124,10 @@ pub struct Catalog {
 }
 impl Editor {
     pub(super) fn platform(&self) -> &'static str {
-        if self.current.source == "bedrock" {
+        if matches!(
+            self.current.source,
+            "bedrock" | project_origin::BEDROCK_SOURCE
+        ) {
             "bedrock"
         } else {
             "java"
@@ -149,7 +152,9 @@ impl Editor {
             .collect();
         Ok(Catalog {
             platform,
-            source_version: if platform == "bedrock" {
+            source_version: if self.current.source == project_origin::BEDROCK_SOURCE {
+                Some(bridge::default_bedrock_version())
+            } else if platform == "bedrock" {
                 self.material_origin.version
             } else {
                 (self.data_version > 0).then_some(self.data_version)

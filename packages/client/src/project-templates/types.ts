@@ -24,6 +24,7 @@ export interface ProjectCreateIntent {
   readonly size: Point3;
   readonly planeY: number;
   readonly surfaceBlock: string | null;
+  readonly surfaceThickness?: number;
 }
 
 export interface WritableBounds {
@@ -37,6 +38,9 @@ export interface ProjectValidationResult {
   readonly estimatedCells: number;
   readonly estimatedPages: number;
   readonly issues: readonly string[];
+  readonly invalidFields: readonly string[];
+  readonly surfacePages: number;
+  readonly surfaceCells: number;
 }
 
 export interface Ray3 {

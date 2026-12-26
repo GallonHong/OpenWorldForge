@@ -13,6 +13,10 @@ import type {
 } from './types';
 
 export const MAX_PROJECT_VOLUME = 4_194_304;
+export const MAX_PROJECT_AXIS = 512;
+export const MAX_SURFACE_PAGES = 640;
+export const MAX_SURFACE_CELLS = 2_097_152;
+export const PROJECT_VERSIONS = { java: '1.20.1', bedrock: '1.20.0' } as const;
 export const I32_MIN = -2_147_483_648;
 export const I32_MAX = 2_147_483_647;
 const I32_MIN_BIG = BigInt(I32_MIN);
@@ -37,7 +41,7 @@ export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTempla
     superflat: {
       id: 'superflat',
       name: '超平坦',
-      description: '预铺草方块地表，便于大规模街道与地形测试。',
+      description: '预铺可编辑的地表，自选材质和厚度。',
       defaultSize: [64, 32, 64],
       defaultOrigin: [-32, 60, -32],
       defaultPlaneY: 64,
@@ -46,7 +50,7 @@ export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTempla
     building_workbench: {
       id: 'building_workbench',
       name: '建筑工作台',
-      description: '适合单体小屋与蓝图资产打样的中等工作区。',
+      description: '为单体建筑划出边界，可选地基。',
       defaultSize: [32, 32, 32],
       defaultOrigin: [-16, 60, -16],
       defaultPlaneY: 64,
@@ -59,33 +63,66 @@ export function validateProjectCreate(
   existingNames: ReadonlySet<string> = new Set(),
 ): ProjectValidationResult {
   const issues: string[] = [];
-  const name = intent.displayName.trim();
-  if (!name) issues.push('显示名称不能为空');
-  else if (existingNames.has(name)) issues.push(`已存在同名工程：${name}`);
-
-  if (![...intent.origin, ...intent.size, intent.planeY].every(Number.isSafeInteger)) {
-    issues.push('原点、尺寸与工作平面高度必须为安全整数');
+  const fields = new Set<string>();
+  function issue(field: string, message: string) {
+    fields.add(field);
+    issues.push(message);
   }
-  if (intent.size.some((v) => !Number.isSafeInteger(v) || v <= 0)) {
-    issues.push('三轴尺寸必须全部为大于 0 的安全整数');
-  }
+  const invalid = () => ({
+    ok: false,
+    writableBounds: null,
+    estimatedCells: 0,
+    estimatedPages: 0,
+    surfaceCells: 0,
+    surfacePages: 0,
+    issues,
+    invalidFields: [...fields],
+  });
+  const name = intent.displayName;
+  if (!name.trim()) issue('displayName', '工程名称不能为空');
+  else if (name !== name.trim() || name.endsWith('.') || [...name].length > 64)
+    issue('displayName', '工程名称最多 64 个字符，首尾不能有空白，末尾不能有句点');
+  else if (
+    /[<>:"/\\|?*]/.test(name) ||
+    /\p{Cc}/u.test(name) ||
+    /^(con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])\s*(?:\.|$)/i.test(name)
+  )
+    issue('displayName', '工程名称包含 Windows 禁用字符或保留名称');
+  else if (existingNames.has(name)) issue('displayName', `已存在同名工程：${name}`);
+  if (!PROJECT_VERSIONS[intent.platform] || PROJECT_VERSIONS[intent.platform] !== intent.version)
+    issue('platform', '平台与版本不匹配');
+  if (!Object.hasOwn(PROJECT_TEMPLATES, intent.templateId)) issue('templateId', '未知工程模板');
+  if (intent.templateId === 'superflat' && !intent.surfaceBlock)
+    issue('surfaceBlock', '超平坦需要地表方块');
+  if (intent.templateId === 'blank_world' && intent.surfaceBlock !== null)
+    issue('surfaceBlock', '空白世界不能预铺地表');
+  const depth = intent.surfaceThickness ?? (intent.surfaceBlock ? 1 : 0);
+  if (
+    !Number.isSafeInteger(depth) ||
+    depth > MAX_PROJECT_AXIS ||
+    (intent.surfaceBlock ? depth < 1 : depth !== 0)
+  )
+    issue(
+      'surfaceThickness',
+      intent.surfaceBlock ? '地表厚度须为 1 到 512 之间的整数' : '无地表时厚度必须为 0',
+    );
   for (let axis = 0; axis < 3; axis++) {
     const label = AXES[axis]!;
     const o = intent.origin[axis]!;
     const s = intent.size[axis]!;
-    if (Number.isSafeInteger(o) && (o < I32_MIN || o > I32_MAX)) {
-      issues.push(`origin.${label}=${o} 超出 i32 范围 [${I32_MIN}, ${I32_MAX}]`);
+    if (!Number.isSafeInteger(o) || o < I32_MIN || o > I32_MAX) {
+      issue(
+        'origin.' + label,
+        `最小角 ${label}（origin.${label}）须为 ${I32_MIN} 到 ${I32_MAX} 之间的整数`,
+      );
     }
-    if (Number.isSafeInteger(s) && s > I32_MAX) {
-      issues.push(`size.${label}=${s} 超出 i32 上限 ${I32_MAX}`);
+    if (!Number.isSafeInteger(s) || s < 1 || s > MAX_PROJECT_AXIS) {
+      issue('size.' + label, `尺寸 ${label} 须为 1 到 ${MAX_PROJECT_AXIS} 之间的整数`);
     }
   }
-  if (Number.isSafeInteger(intent.planeY) && (intent.planeY < I32_MIN || intent.planeY > I32_MAX)) {
-    issues.push(`planeY=${intent.planeY} 超出 i32 范围 [${I32_MIN}, ${I32_MAX}]`);
-  }
-  if (issues.length > 0) {
-    return { ok: false, writableBounds: null, estimatedCells: 0, estimatedPages: 0, issues };
-  }
+  if (!Number.isSafeInteger(intent.planeY) || intent.planeY < I32_MIN || intent.planeY > I32_MAX)
+    issue('planeY', '工作平面 Y 须为有效的 32 位整数');
+  if (issues.length > 0) return invalid();
 
   const maxBig: [bigint, bigint, bigint] = [
     BigInt(intent.origin[0]) + BigInt(intent.size[0]) - 1n,
@@ -96,45 +133,64 @@ export function validateProjectCreate(
     const label = AXES[axis]!;
     const m = maxBig[axis]!;
     if (m < I32_MIN_BIG || m > I32_MAX_BIG) {
-      issues.push(
+      fields.add('size.' + label);
+      issue(
+        'origin.' + label,
         `max.${label}=${m.toString()}（origin.${label}+size.${label}-1）超出 i32 范围 [${I32_MIN}, ${I32_MAX}]`,
       );
     }
   }
-  if (issues.length > 0) {
-    return { ok: false, writableBounds: null, estimatedCells: 0, estimatedPages: 0, issues };
-  }
+  if (issues.length > 0) return invalid();
 
   const max: Point3 = [Number(maxBig[0]), Number(maxBig[1]), Number(maxBig[2])];
   const writableBounds: WritableBounds = { min: intent.origin, max };
   if (intent.planeY < writableBounds.min[1] || intent.planeY > writableBounds.max[1]) {
-    issues.push(
+    issue(
+      'planeY',
       `工作平面 planeY=${intent.planeY} 超出可写高度范围 [${writableBounds.min[1]}, ${writableBounds.max[1]}]`,
     );
   }
 
   const volumeBig = BigInt(intent.size[0]) * BigInt(intent.size[1]) * BigInt(intent.size[2]);
   if (volumeBig > BigInt(MAX_PROJECT_VOLUME)) {
-    issues.push(`工程体积 ${volumeBig.toString()} 格超出单次创建预算 ${MAX_PROJECT_VOLUME}`);
+    issue('size', `工程体积 ${volumeBig.toString()} 格超出单次创建预算 ${MAX_PROJECT_VOLUME}`);
   }
   const px = floorDiv16(maxBig[0]) - floorDiv16(BigInt(intent.origin[0])) + 1n;
   const py = floorDiv16(maxBig[1]) - floorDiv16(BigInt(intent.origin[1])) + 1n;
   const pz = floorDiv16(maxBig[2]) - floorDiv16(BigInt(intent.origin[2])) + 1n;
   const pagesBig = px * py * pz;
-  if (pagesBig <= 0n || pagesBig > BigInt(Number.MAX_SAFE_INTEGER)) {
-    issues.push(`estimatedPages=${pagesBig.toString()} 超出安全整数范围`);
+  const surfaceCells = intent.size[0] * intent.size[2] * depth;
+  const bottom = intent.planeY - depth;
+  if (bottom < intent.origin[1] && depth > 0) {
+    fields.add('planeY');
+    issue(
+      'surfaceThickness',
+      `地表底部 Y=${bottom} 低于最小角 Y=${intent.origin[1]}，请减小厚度或抬高平面`,
+    );
   }
-
-  const estimatedCells =
-    volumeBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(volumeBig) : Number.MAX_SAFE_INTEGER;
-  const estimatedPages =
-    pagesBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(pagesBig) : Number.MAX_SAFE_INTEGER;
+  const surfacePages =
+    depth > 0
+      ? Number(
+          px *
+            pz *
+            (floorDiv16(BigInt(intent.planeY) - 1n) -
+              floorDiv16(BigInt(intent.planeY) - BigInt(depth)) +
+              1n),
+        )
+      : 0;
+  if (surfaceCells > MAX_SURFACE_CELLS)
+    issue('surfaceThickness', `地表铺设超过 ${MAX_SURFACE_CELLS} 格，请缩小范围或厚度`);
+  if (surfacePages > MAX_SURFACE_PAGES)
+    issue('surfaceThickness', `地表占用 ${surfacePages} 页，超过 ${MAX_SURFACE_PAGES} 页预算`);
 
   return {
     ok: issues.length === 0,
     writableBounds: issues.length === 0 ? writableBounds : null,
-    estimatedCells,
-    estimatedPages,
+    estimatedCells: Number(volumeBig),
+    estimatedPages: Number(pagesBig),
+    surfaceCells,
+    surfacePages,
+    invalidFields: [...fields],
     issues,
   };
 }
@@ -305,7 +361,9 @@ export class EmptyProjectSession {
     if (intent.surfaceBlock) {
       for (let x = check.writableBounds.min[0]; x <= check.writableBounds.max[0]; x++) {
         for (let z = check.writableBounds.min[2]; z <= check.writableBounds.max[2]; z++) {
-          session.blocks.set(keyOf([x, intent.planeY - 1, z]), intent.surfaceBlock);
+          for (let layer = 1; layer <= (intent.surfaceThickness ?? 1); layer++) {
+            session.blocks.set(keyOf([x, intent.planeY - layer, z]), intent.surfaceBlock);
+          }
         }
       }
     }

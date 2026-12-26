@@ -33,6 +33,9 @@ pub(super) fn known(world: &Volume, at: Point) -> Option<u16> {
     let loaded = match world.source {
         "demo" => (-64..64).contains(&x) && (-64..64).contains(&z) && (0..128).contains(&y),
         "java" => world.known_pages.contains(&split(at).0),
+        project_origin::JAVA_SOURCE | project_origin::BEDROCK_SOURCE => {
+            project_origin::contains(world, at)
+        }
         _ => existing.is_some(),
     };
     loaded.then_some(existing.unwrap_or(0))
@@ -107,6 +110,9 @@ pub(super) fn known_allowing_managed(
     let loaded = match world.source {
         "demo" => (-64..64).contains(&x) && (-64..64).contains(&z) && (0..128).contains(&y),
         "java" => world.known_pages.contains(&split(at).0),
+        project_origin::JAVA_SOURCE | project_origin::BEDROCK_SOURCE => {
+            project_origin::contains(world, at)
+        }
         _ => existing.is_some(),
     };
     loaded.then_some(existing.unwrap_or(0))

@@ -1,4 +1,6 @@
 import * as T from 'three';
+import type { Workplane } from './workplane';
+export type { Workplane } from './workplane';
 import { maskOverlay } from './mask-overlay';
 import type { SelectionGesture, MaskSummary } from '@owf/client';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -38,6 +40,7 @@ type Options = {
   onSelection: (selection: Selection | null, gesture?: SelectionGesture, hit?: BlockHit) => void;
   onSelectionDrag?: (selection: Selection | null, gesture?: SelectionGesture) => void;
   onBlock: (hit: BlockHit | null) => void;
+  onWorkplane?: (at: XYZ) => void;
   onPick: (id: SceneId) => void;
   onRotate: (directions: { x: number; y: number; z: number }[]) => void;
   onFlight: (active: boolean) => void;
@@ -86,6 +89,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   sun.shadow.normalBias = 0.026;
   sun.shadow.bias = -0.00012;
   const grid = new T.GridHelper(180, 90, 0x607489, 0x536279);
+  let gridEnabled = true;
   grid.material.transparent = true;
   grid.material.opacity = 0.29;
   grid.position.y = -0.03;
@@ -190,7 +194,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     e: PointerEvent,
   ): { world: [number, number]; hitY: number; scene: T.Vector3 } | null {
     if (!voxels) return null;
-    cast(e);
+    if (!cast(e)) return null;
     const hit = voxels.pick(raycaster);
     if (hit) {
       const box = voxels.cellBox(hit);
@@ -322,6 +326,11 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     options.onSelection(null);
     render();
   }
+  function clearSurface() {
+    block = null;
+    outline.visible = false;
+    options.onBlock(null);
+  }
   function startPick(e: PointerEvent) {
     down =
       e.button === 0 && controls.mouseButtons.LEFT === T.MOUSE.ROTATE
@@ -332,9 +341,14 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     const origin = down;
     down = null;
     if (previewing || !origin || Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 4) return;
-    cast(e);
+    if (!cast(e)) return;
     if (voxels) {
-      selectBlock(voxels.pick(raycaster));
+      const target = voxels.target(raycaster);
+      if (target && !target.hit) {
+        clearSurface();
+        options.onWorkplane?.(target.at);
+        options.onSelection({ min: target.at, max: [...target.at] }, 'replace');
+      } else selectBlock(target?.hit ?? null);
       return;
     }
     const visible = [...model.meshes.values()].filter((mesh) => mesh.visible);
@@ -344,6 +358,17 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   }
   function cast(e: Pick<PointerEvent, 'clientX' | 'clientY'>) {
     const rect = canvas.getBoundingClientRect();
+    if (
+      !rect.width ||
+      !rect.height ||
+      !Number.isFinite(e.clientX) ||
+      !Number.isFinite(e.clientY) ||
+      e.clientX < rect.left ||
+      e.clientX >= rect.right ||
+      e.clientY < rect.top ||
+      e.clientY >= rect.bottom
+    )
+      return false;
     raycaster.setFromCamera(
       new T.Vector2(
         ((e.clientX - rect.left) / rect.width) * 2 - 1,
@@ -351,6 +376,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       ),
       camera,
     );
+    return true;
   }
   function corner(e: PointerEvent) {
     const extendSelection =
@@ -360,9 +386,9 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     e.preventDefault();
     e.stopImmediatePropagation();
     down = null;
-    cast(e);
-    const hit = voxels.pick(raycaster);
-    if (!hit) return;
+    if (!cast(e)) return;
+    const target = voxels.target(raycaster);
+    if (!target) return;
     canvas.focus({ preventScroll: true });
     const previous = range?.min ?? block?.at;
     gesture = e.altKey
@@ -373,16 +399,16 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
           ? 'adjust'
           : modeWhenBoxing;
     savedRange = range;
-    dragHit = hit;
-    start = gesture === 'adjust' && previous ? previous : hit.at;
+    dragHit = target.hit;
+    start = gesture === 'adjust' && previous ? previous : target.at;
     dragging = e.pointerId;
     canvas.setPointerCapture(dragging);
     extend(e);
   }
   function extend(e: PointerEvent) {
     if (dragging !== e.pointerId || !start || !voxels) return;
-    cast(e);
-    const end = voxels.pick(raycaster)?.at;
+    if (!cast(e)) return;
+    const end = voxels.target(raycaster)?.at;
     if (!end) return;
     const min: XYZ = [0, 0, 0],
       max: XYZ = [0, 0, 0];
@@ -392,6 +418,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     }
     highlight({ min, max });
     options.onSelectionDrag?.({ min, max }, gesture);
+    return true;
   }
   function cancelSelectionDrag() {
     if (dragging === undefined) return false;
@@ -410,11 +437,13 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       cancelSelectionDrag();
       return;
     }
-    extend(e);
+    const validEnd = extend(e);
     const selection = range,
       hit = dragHit;
     cancelSelectionDrag();
-    if (selection && hit) options.onSelection(selection, gesture, hit);
+    if (!selection || (!validEnd && voxels?.workplane)) return;
+    if (!hit) clearSurface();
+    options.onSelection(selection, gesture, hit);
   }
   window.addEventListener('blur', cancelSelectionDrag);
   canvas.addEventListener('pointercancel', finish, true);
@@ -509,8 +538,13 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     details: model.details,
     pickBlockAt(clientX: number, clientY: number) {
       if (!voxels || previewing) return null;
-      cast({ clientX, clientY });
+      if (!cast({ clientX, clientY })) return null;
       return voxels.pick(raycaster);
+    },
+    pickWorkplaneAt(clientX: number, clientY: number): XYZ | null {
+      if (!voxels?.workplane || previewing || !cast({ clientX, clientY })) return null;
+      const target = voxels.target(raycaster);
+      return target && !target.hit ? target.at : null;
     },
     cancelSelectionDrag,
     setBoxMode(value: boolean, mode: SelectionGesture = 'replace') {
@@ -546,15 +580,20 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       mask.draw(summary, voxels?.rangeBox);
       highlight(selection);
     },
-    loadWorld(world: VoxelPreview | null, preserve = false) {
+    loadWorld(world: VoxelPreview | null, preserve = false, plane?: Workplane) {
+      cancelSelectionDrag();
+      down = null;
       const next = world
-        ? buildVoxels(world, render, preserve ? voxels?.anchor : undefined)
+        ? buildVoxels(world, render, preserve ? voxels?.anchor : undefined, plane)
         : undefined;
       if (voxels) {
         scene.remove(voxels.group);
         voxels.dispose();
       }
       voxels = next;
+      grid.visible = gridEnabled && !next?.workplane;
+      if (next?.workplane) next.workplane.grid.visible = gridEnabled;
+      ground.visible = display === 'lit' && !next?.workplane;
       const locked = world?.edit?.protected;
       previewing = !!world?.edit?.pending;
       lockedBox.visible = !!locked;
@@ -672,7 +711,9 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
     showGrid(enabled: boolean) {
-      grid.visible = enabled;
+      gridEnabled = enabled;
+      grid.visible = enabled && !voxels?.workplane;
+      if (voxels?.workplane) voxels.workplane.grid.visible = enabled;
       render();
     },
     setDisplay(mode: Display) {
@@ -682,7 +723,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       model.meshes.forEach((mesh) => {
         mesh.material = mode === 'lit' ? model.material : flat;
       });
-      ground.visible = mode === 'lit';
+      ground.visible = mode === 'lit' && !voxels?.workplane;
       render();
     },
     dispose() {

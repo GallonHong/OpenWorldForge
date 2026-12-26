@@ -1,6 +1,8 @@
 import type { AssetMeta, PlacementStats } from './assets';
 import type { MaterialSelectionRecord } from './block-catalog';
 import { isMaterial } from './materials';
+import { validateProjectCreate, type ProjectCreateIntent } from './project-templates';
+export type { ProjectCreateIntent } from './project-templates';
 import { validDistrict, type DistrictReport, type DistrictRequest } from './district';
 import { validRoad, type RoadSpec, type RoadReport } from './road-profile';
 import type { BlueprintInfo } from './blueprints';
@@ -43,6 +45,7 @@ export type InstanceOp =
   | { kind: 'move'; id: number; previous: number; target: XYZ; keep_manual: boolean }
   | { kind: 'detach'; id: number };
 export type EditStatus = {
+  project?: ProjectCreateIntent;
   hotbar?: (MaterialSelectionRecord | null)[];
   district?: DistrictReport;
   road?: RoadReport;
@@ -137,13 +140,37 @@ export async function editWorld(
 ) {
   return parsePreview(await invoke('voxel_edit', { token, action, material }));
 }
+export async function createProject(intent: ProjectCreateIntent, token?: number, folder?: string) {
+  const v = parsePreview(await invoke('create_project', { intent, token, folder }));
+  if (!v.edit?.project) throw Error('未收到新工程范围');
+  return v;
+}
+export function workplaneFor(
+  data: { edit?: Pick<EditStatus, 'project'> } | undefined,
+  slice?: Slice,
+) {
+  const p = data?.edit?.project;
+  if (!p || (slice && (p.planeY < slice[0] || p.planeY > slice[1]))) return;
+  const min: XYZ = [...p.origin];
+  const max = min.map((v, i) => v + p.size[i]! - 1) as XYZ;
+  return { min, max, planeY: p.planeY };
+}
 export const exportStructure = (token: number) =>
   invoke<[string, number]>('export_structure', { token });
-export const saveCopy = (token: number) => invoke<string>('save_copy', { token });
+export const saveCopy = (token: number, folder?: string) =>
+  invoke<string>('save_copy', { token, folder });
 export type VoxelPreview = {
   edit?: EditStatus;
   version: 1;
-  source: 'demo' | 'java' | 'bedrock' | 'schem' | 'litematic' | 'nbt';
+  source:
+    | 'demo'
+    | 'java'
+    | 'bedrock'
+    | 'schem'
+    | 'litematic'
+    | 'nbt'
+    | 'project_java'
+    | 'project_bedrock';
   min: XYZ;
   max: XYZ;
   chunks: number;
@@ -157,6 +184,7 @@ export type VoxelPreview = {
 };
 export type Region = { file: File; slots: number[]; loc: DataView; base: [number, number] };
 export type VoxelInput = {
+  projectFolder?: string;
   blueprint?: BlueprintInfo;
   name: string;
   bytes: Uint8Array;
@@ -244,6 +272,18 @@ export function parsePreview(raw: unknown): VoxelPreview {
     a.length === 3 &&
     a.every((n) => Number.isInteger(n) && n >= -2147483648 && n <= 2147483647);
   const status = v?.edit;
+  const p = status?.project;
+  if (p !== undefined) {
+    if (
+      !p ||
+      typeof p.displayName !== 'string' ||
+      !xyz(p.origin) ||
+      !xyz(p.size) ||
+      v.source !== 'project_' + p.platform ||
+      !validateProjectCreate(p).ok
+    )
+      fail();
+  } else if (v?.source === 'project_java' || v?.source === 'project_bedrock') fail();
   if (
     status !== undefined &&
     (!status ||
@@ -346,7 +386,16 @@ export function parsePreview(raw: unknown): VoxelPreview {
   if (
     !v ||
     v.version !== 1 ||
-    !['demo', 'java', 'bedrock', 'schem', 'litematic', 'nbt'].includes(v.source) ||
+    ![
+      'demo',
+      'java',
+      'bedrock',
+      'schem',
+      'litematic',
+      'nbt',
+      'project_java',
+      'project_bedrock',
+    ].includes(v.source) ||
     !xyz(v.min) ||
     !xyz(v.max) ||
     v.min.some((n, i) => v.max[i]! < n || v.max[i]! - n >= 512) ||

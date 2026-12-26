@@ -109,7 +109,7 @@ pub(super) struct AssetRecord {
 }
 
 pub(super) fn platform_of(source: &str) -> &'static str {
-    if source == "bedrock" {
+    if matches!(source, "bedrock" | project_origin::BEDROCK_SOURCE) {
         "bedrock"
     } else {
         "java"
@@ -474,6 +474,12 @@ fn transform_bedrock_entry(
 }
 
 pub(super) fn target_bedrock_version(source_bytes: &[u8]) -> Option<i32> {
+    if project_origin::is_source(source_bytes) {
+        return project_origin::decode_source(source_bytes)
+            .ok()
+            .filter(|p| p.platform == "bedrock")
+            .map(|_| bridge::default_bedrock_version());
+    }
     let s = BedrockStructure::from_bytes(source_bytes, StructureLimits::default()).ok()?;
     let mut versions = BTreeSet::new();
     for entry in s.palette() {
@@ -586,6 +592,7 @@ impl Editor {
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
         self.token = token;
         result.edit = Some(Status {
+            project: self.project.clone(),
             hotbar: self.history.hotbar.clone(),
             road: road::report(&self.history, None),
             district: district::report(&self.history, None),
@@ -716,7 +723,7 @@ impl Editor {
         };
 
         // Check original secondary water layer state on Bedrock targets for secondary-only diffs.
-        let orig_bedrock = if scene_platform == "bedrock" {
+        let orig_bedrock = if self.current.source == "bedrock" {
             BedrockStructure::from_bytes(&self.source, StructureLimits::default()).ok()
         } else {
             None

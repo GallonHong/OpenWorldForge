@@ -20,6 +20,8 @@ export const sourceNames = {
   java: 'Java · 区域',
   bedrock: '基岩版 · 结构',
   demo: '体素示例',
+  project_java: 'Java · 自建工程',
+  project_bedrock: '基岩版 · 自建工程',
 };
 const faces = ['−X 西', '+X 东', '−Y 下', '+Y 上', '−Z 北', '+Z 南'];
 function swatch(id: string, thumbnail?: string) {
@@ -94,7 +96,7 @@ function MaterialLedger({ data, report }: { data: VoxelPreview; report?: Texture
                 <tr>
                   <th>方块 ID</th>
                   <th>格数</th>
-                  {source !== 'bedrock' && <th>预估用量</th>}
+                  {source !== 'bedrock' && source !== 'project_bedrock' && <th>预估用量</th>}
                 </tr>
               </thead>
               <tbody>
@@ -107,7 +109,9 @@ function MaterialLedger({ data, report }: { data: VoxelPreview; report?: Texture
                       </span>
                     </td>
                     <td>{row.cells.toLocaleString()}</td>
-                    {source !== 'bedrock' && <td>{row.items?.toLocaleString() ?? '—'}</td>}
+                    {source !== 'bedrock' && source !== 'project_bedrock' && (
+                      <td>{row.items?.toLocaleString() ?? '—'}</td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -119,7 +123,9 @@ function MaterialLedger({ data, report }: { data: VoxelPreview; report?: Texture
             )}
             <p>
               {data.edit?.pending ? '含待应用的修改' : '当前显示范围'} ·{' '}
-              {source === 'bedrock' ? '仅统计主层格数' : '按方块状态估算，未计箱内物品'}
+              {source === 'bedrock' || source === 'project_bedrock'
+                ? '仅统计主层格数'
+                : '按方块状态估算，未计箱内物品'}
             </p>
           </>
         ) : (
@@ -171,6 +177,12 @@ export function WorldPanel({
           {sourceNames[data.source]}
           {data.chunks > 0 && ' · ' + data.chunks + ' 区块'}
         </Property>
+        {data.edit?.project && (
+          <p className="world-note">
+            版本 {data.edit.project.version} · 工作平面 Y={data.edit.project.planeY} · 可写{' '}
+            {data.edit.project.size.join(' × ')}
+          </p>
+        )}
         {input.blueprint && (
           <>
             <Property label="蓝图版本">

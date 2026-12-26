@@ -56,7 +56,7 @@ export function countMaterials({ palette, source }: Pick<VoxelPreview, 'palette'
   palette.forEach((entry, index) => {
     const { id, count } = entry;
     if (!count || ignored.has(id)) return;
-    const items = source === 'bedrock' ? null : itemCount(entry);
+    const items = source === 'bedrock' || source === 'project_bedrock' ? null : itemCount(entry);
     const row = rows.get(id) ?? { id, index, cells: 0, items: 0 };
     row.cells += count;
     row.items = row.items === null || items === null ? null : row.items + items * count;

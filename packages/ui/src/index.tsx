@@ -287,7 +287,11 @@ export function Dialog({
       ref={ref}
       className="ui-dialog"
       aria-labelledby={id}
-      onCancel={onClose}
+      onCancel={(e) => {
+        // A controlled modal may decline closing while its host command is in flight.
+        e.preventDefault();
+        onClose();
+      }}
       onClick={(e) => {
         if (e.target === ref.current) onClose();
       }}

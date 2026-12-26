@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { workplaneFor } from '../voxels';
 import {
   EmptyProjectSession,
   pickPlacementTarget,
@@ -17,6 +18,19 @@ describe('project-templates (P1-23)', () => {
     planeY: 64,
     surfaceBlock: null,
   };
+
+  it('hides the working plane outside a slice and rejects device aliases', () => {
+    const data = { edit: { project: intent } };
+    expect(workplaneFor(data, [64, 64])).toEqual({
+      min: [-16, 60, -16],
+      max: [15, 75, 15],
+      planeY: 64,
+    });
+    expect(workplaneFor(data, [65, 75])).toBeUndefined();
+    expect(workplaneFor(data, [60, 63])).toBeUndefined();
+    for (const displayName of ['NUL .dat', 'LPT¹.bak', 'a\u0085b'])
+      expect(validateProjectCreate({ ...intent, displayName }).ok).toBe(false);
+  });
 
   it('validates 32x16x32 bounds [-16,60,-16]..[15,75,15], duplicate names, and budget', () => {
     expect(Object.keys(PROJECT_TEMPLATES)).toEqual([
@@ -175,5 +189,73 @@ describe('project-templates (P1-23)', () => {
       EmptyProjectSession.createBlank({ ...intent, origin: [2147483647, 60, -16] }),
     ).toThrow();
     expect(active.getBlockCount()).toBe(1);
+  });
+});
+
+describe('template creation preflight', () => {
+  const base = {
+    displayName: '新建街区',
+    templateId: 'superflat' as const,
+    platform: 'bedrock' as const,
+    version: '1.20.0',
+    surfaceBlock: 'minecraft:grass',
+    surfaceThickness: 2,
+    origin: [-1, -1, -1] as const,
+    size: [2, 3, 2] as const,
+    planeY: 1,
+  };
+  it('counts only occupied pages across zero and saves each layer below the plane', () => {
+    const result = validateProjectCreate(base);
+    expect(result).toMatchObject({
+      ok: true,
+      estimatedCells: 12,
+      estimatedPages: 8,
+      surfaceCells: 8,
+      surfacePages: 8,
+    });
+    const blocks = EmptyProjectSession.createBlank(base).saveArchive().blocks;
+    expect(blocks).toHaveLength(8);
+    expect([...new Set(blocks.map((b) => b[1]))].sort()).toEqual([-1, 0]);
+    expect(validateProjectCreate({ ...base, surfaceThickness: 3 }).invalidFields).toContain(
+      'surfaceThickness',
+    );
+  });
+  it('distinguishes empty capacity and the allocated surface budget', () => {
+    const wide = {
+      ...base,
+      origin: [0, 0, 0] as const,
+      size: [512, 16, 512] as const,
+      planeY: 1,
+      surfaceThickness: 1,
+    };
+    const flat = validateProjectCreate(wide);
+    expect(flat.ok).toBe(false);
+    expect(flat.surfacePages).toBe(1024);
+    expect(
+      validateProjectCreate({
+        ...wide,
+        templateId: 'blank_world',
+        surfaceBlock: null,
+        surfaceThickness: 0,
+      }),
+    ).toMatchObject({ ok: true, surfacePages: 0, estimatedCells: 4194304 });
+    expect(validateProjectCreate({ ...base, size: [513, 3, 2] }).invalidFields).toContain('size.X');
+  });
+  it('rejects invalid platform, template, name and missing surface', () => {
+    for (const displayName of ['CON.txt', 'NUL', 'hello.', ' 文件', '目录/名称', '😀'.repeat(65)]) {
+      expect(validateProjectCreate({ ...base, displayName }).invalidFields).toContain(
+        'displayName',
+      );
+    }
+    expect(validateProjectCreate({ ...base, displayName: '😀'.repeat(64) }).ok).toBe(true);
+    expect(validateProjectCreate({ ...base, version: '1.20.1' }).invalidFields).toContain(
+      'platform',
+    );
+    expect(validateProjectCreate({ ...base, surfaceBlock: null }).invalidFields).toContain(
+      'surfaceBlock',
+    );
+    expect(validateProjectCreate({ ...base, templateId: 'blank_world' }).invalidFields).toContain(
+      'surfaceBlock',
+    );
   });
 });
