@@ -20,8 +20,11 @@ import { StyleInheritancePanel } from './road-styles/StyleInheritancePanel';
 import { CrossSectionPreview } from './road-styles/CrossSectionPreview';
 import './road-styles/road-styles.css';
 import './infrastructure.css';
+import { BridgeCheck } from './BridgeCheck';
 
 export function RoadPanel({
+  token,
+  box,
   report,
   busy,
   pending,
@@ -30,6 +33,8 @@ export function RoadPanel({
   max,
   run,
 }: {
+  token: number;
+  box?: import('@owf/client').Selection | null;
   report?: RoadReport;
   busy: boolean;
   pending: boolean;
@@ -182,9 +187,10 @@ export function RoadPanel({
             沿 +Z 铺装，含桥头共 {s.half_span * 2 + 1}{' '}
             格。仅更新路面、步道、标线与已有边灯，保留手改。
           </p>
+          <BridgeCheck token={token} spec={s} box={box} update={update} run={run} />
           <ToolButton
             icon={Route}
-            label="预览道路"
+            label={s.join ? '预览桥梁接驳' : '预览道路'}
             disabled={!plan.ok || !resolution.ok}
             onClick={() => run({ action: 'road', op: s })}
           />
@@ -215,9 +221,14 @@ export function RoadPanel({
   );
 }
 function sameProfile(a: RoadSpec, b: RoadSpec) {
-  const { layers: la, ...aa } = a,
-    { layers: lb, ...bb } = b;
+  const { layers: la, join: ja, ...aa } = a,
+    { layers: lb, join: jb, ...bb } = b;
   return (
+    ja?.mode === jb?.mode &&
+    ja?.water_y === jb?.water_y &&
+    Object.keys({ ...ja?.south, ...jb?.south }).every(
+      (k) => ja?.south[k as MaterialRole] === jb?.south[k as MaterialRole],
+    ) &&
     (Object.keys(aa) as (keyof typeof aa)[]).every((k) => String(aa[k]) === String(bb[k])) &&
     Object.keys({ ...la, ...lb }).every((k) => {
       const level = k as keyof typeof la;

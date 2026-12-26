@@ -10,7 +10,13 @@ import {
   presetRoles,
   STYLE_PRESETS,
 } from './road-styles';
+export interface BridgeJoin {
+  water_y: number;
+  mode: import('./bridge-inspector/types').DualEndTransitionMode;
+  south: import('./road-styles').RoleLayerOverrides;
+}
 export interface RoadSpec {
+  join?: BridgeJoin;
   center: XYZ;
   half_span: number;
   outer: XYZ;
@@ -108,7 +114,8 @@ export function roadSection(spec: RoadSpec, approved?: RoadReport): CrossSection
     southApproach: spec.approaches[1],
     mirrored: spec.mirrored,
     northStyle: preset,
-    southStyle: preset,
+    southStyle: spec.join ? roadPreset({ ...spec, layers: { road: spec.join.south } }) : preset,
+    conflictMode: spec.join?.mode,
     deckMin: [x - half, y, z - spec.half_span],
     deckMax: [x + half, y, z + spec.half_span],
   });

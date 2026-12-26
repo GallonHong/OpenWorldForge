@@ -43,7 +43,8 @@
 | --- | --- | --- |
 | [P1-17 · 已验收](../.agents/rounds/P1-17.md) | 智能资产、母版与实例 | [Windows 集成结果和限制](qa/P1-17-CODEX.md) |
 | [P1-18 · 已验收](../.agents/rounds/P1-18.md) | 世界风格、道路样条与横断面 | [Windows 集成结果和限制](qa/P1-18-CODEX.md) |
-| [P1-19 · 当前](../.agents/ACTIVE.md) | 自适应桥梁、接点与净空 | [验收契约](../.agents/contracts/P1-19.md) |
+| [P1-19 · 已验收](../.agents/rounds/P1-19.md) | 自适应桥梁、接点与净空 | [Windows 集成结果和限制](qa/P1-19-CODEX.md) |
+| [P1-20 · 当前](../.agents/ACTIVE.md) | 街区联动、跨分区更新与交付 | [验收契约](../.agents/contracts/P1-20.md) |
 
 ## P1-17 至 P1-20 · 智能资产并行开发
 
@@ -75,7 +76,7 @@
 
 ## 后续执行顺序 · 从河边仓库到整座河湾镇
 
-[PRD 009 · 世界生成专家系统](prd/009-world-planning.md) 把选址、约束、评分和局部返工接入现有程序化生成图。建议先在小范围证明能解释、能撤销、能保留手改，再扩大到整城。下表是后续产品建议，F、W、D 分别引用 [007](prd/007-projects-and-building.md)、[008](prd/008-world-import-and-editing.md)、[009](prd/009-world-planning.md) 的验收项。**P1-18 已通过，P1-19 至 P1-28 先按顺序集成。**
+[PRD 009 · 世界生成专家系统](prd/009-world-planning.md) 把选址、约束、评分和局部返工接入现有程序化生成图。建议先在小范围证明能解释、能撤销、能保留手改，再扩大到整城。下表是后续产品建议，F、W、D 分别引用 [007](prd/007-projects-and-building.md)、[008](prd/008-world-import-and-editing.md)、[009](prd/009-world-planning.md) 的验收项。**P1-19 已通过，P1-20 至 P1-28 先按顺序集成。**
 
 | 建议顺序 | 先给玩家的能力 | 可并行验证 | 进入下一步的证据 |
 | --- | --- | --- | --- |

@@ -1,4 +1,4 @@
-import contractSample from '../../../../contracts/smart-bridge.example.json';
+import contractSample from '../../../../contracts/smart-bridge.example.json' with { type: 'json' };
 import { createSchematic, encodeSchematic } from '../archivox';
 import type { SceneBlock } from '../archivox/scene';
 import type { SmartMasterVersion, SmartPartAnnotation, SmartProvenance } from './types';

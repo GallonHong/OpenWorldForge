@@ -1232,6 +1232,31 @@ test('P1-17 linked placements keep A locked while B upgrades, detaches and reope
       [5, 'minecraft:glass'],
       [6, 'minecraft:sea_lantern'],
     ]);
+    // Move A after its library was removed. Keep the hand-built roof at its old location.
+    await b('选中实例范围').click();
+    await set('终点X', 4);
+    await set('起点X', 3);
+    await page.getByText('移动关联实例', { exact: true }).click();
+    await b('预览移动实例').click();
+    await expect(page.getByText(/实例含手改.*1, 1, 1/)).toBeVisible();
+    await page.getByLabel('手改留在原位，新址用母版').check();
+    await b('预览移动实例').click();
+    await b('应用修改').click();
+    await expect(page.getByText(/目标 3, 1, 1 ·/)).toBeVisible();
+    const moved = await save('导出蓝图');
+    const after = (await decodeSchematic(moved.bytes)).blocks
+      .filter((c) => c.y === 1)
+      .sort((a, b) => a.x - b.x);
+    expect(after.map((c) => [c.x, c.state])).toEqual([
+      [1, 'minecraft:gold_block'],
+      [3, 'minecraft:stone_bricks'],
+      [4, 'minecraft:sea_lantern'],
+      [5, 'minecraft:glass'],
+      [6, 'minecraft:sea_lantern'],
+    ]);
+    await b('撤销').click();
+    await expect(page.getByText(/目标 1, 1, 1 ·/)).toBeVisible();
+    if ((await readFile(moved.file)).equals(moved.bytes)) await unlink(moved.file);
     page.once('dialog', async (d) => {
       await d.accept();
     });
@@ -1509,5 +1534,84 @@ test('P1-18 road preview uses real slices, keeps a locked lamp and exports the a
     await b('返回小屋').click();
     await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
     if ((await readFile(file)).equals(data)) await unlink(file);
+  });
+});
+
+test('P1-19 bridge measures the live channel, refuses a dry level, blends landings and repairs only a selected cable gap', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(100000);
+  await withDesktop(info.outputPath('crossing'), async (page) => {
+    const b = (name: string) => page.getByRole('button', { name, exact: true });
+    const f = (name: string) => page.getByLabel(name, { exact: true });
+    const cells = Array.from({ length: 13 * 33 }, (_, i) => ({
+      x: i % 13,
+      y: 8,
+      z: Math.floor(i / 13),
+      state: 'minecraft:stone_bricks',
+    }));
+    for (let x = 1; x <= 11; x++)
+      for (let z = 8; z <= 24; z++) cells.push({ x, y: 0, z, state: 'minecraft:water[level=0]' });
+    for (const z of [15, 17]) cells.push({ x: 3, y: 11, z, state: 'minecraft:chain[axis=z]' });
+    const data = await encodeSchematic(
+      createSchematic({ width: 13, height: 13, length: 33 }),
+      cells,
+    );
+    await f('选择世界文件').setInputFiles({
+      name: 'crossing.schem',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from(data),
+    });
+    await b('道路与桥面').click();
+    await f('桥面中心Y').fill('8');
+    await f('桥梁接驳').check();
+    await f('接驳水位').fill('1');
+    await b('检查桥头与净空').click();
+    await expect(page.getByText(/桥下净空不足七格/)).toBeVisible();
+    await f('接驳水位').fill('0');
+    await b('检查桥头与净空').click();
+    await expect(page.getByText('187 格（未知列 0）', { exact: true })).toBeVisible();
+    await expect(page.getByText('7 格', { exact: true })).toBeVisible();
+    await expect(page.getByText('已匹配 · 落脚 Y 8', { exact: true })).toHaveCount(2);
+    await expect(b('撤销')).toBeDisabled();
+    await b('预览桥梁接驳').click();
+    await expect(page.getByText(/会话断面 · [0-9]+ 格/)).toBeVisible();
+    await b('应用修改').click();
+    await expect(b('撤销')).toBeEnabled();
+    const set = async (label: string, v: number) => {
+      await f(label).fill(String(v));
+      await f(label).blur();
+    };
+    for (const [i, c] of ['X', 'Y', 'Z'].entries()) {
+      await set('起点' + c, [3, 11, 15][i]!);
+      await set('终点' + c, [3, 11, 17][i]!);
+    }
+    await f('检查选中索段').check();
+    await b('检查桥头与净空').click();
+    await expect(b('生成修复预览')).toBeEnabled();
+    await b('生成修复预览').click();
+    await b('取消预览').click();
+    await b('检查桥头与净空').click();
+    await b('生成修复预览').click();
+    await b('应用修改').click();
+    await b('导出蓝图').click();
+    const file = await page.locator('.saved-path').innerText();
+    await b('关闭').click();
+    const bytes = await readFile(file);
+    const { blocks } = await decodeSchematic(bytes);
+    expect(blocks.filter((c) => c.state.startsWith('minecraft:chain'))).toHaveLength(3);
+    expect(blocks.filter((c) => c.state.startsWith('minecraft:water'))).toHaveLength(187);
+    expect(blocks.some((c) => c.y > 0 && c.y < 8)).toBe(false);
+    expect(blocks.find((c) => c.x === 6 && c.y === 8 && c.z === 0)?.state).toBe(
+      'minecraft:stone_bricks',
+    );
+    expect(blocks.find((c) => c.x === 6 && c.y === 8 && c.z === 32)?.state).toBe(
+      'minecraft:gray_concrete',
+    );
+    page.once('dialog', async (d) => {
+      await d.accept();
+    });
+    await b('返回小屋').click();
+    await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    if ((await readFile(file)).equals(bytes)) await unlink(file);
   });
 });

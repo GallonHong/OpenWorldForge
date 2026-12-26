@@ -487,7 +487,9 @@ function App() {
     if (action.action === 'commit')
       setNotice(
         edit.instance_preview
-          ? '已升级实例 #' +
+          ? (edit.instance_preview.previous === edit.instance_preview.version
+              ? '已移动实例 #'
+              : '已升级实例 #') +
               edit.instance_preview.instance_id +
               ' · ' +
               edit.instance_preview.changed +
@@ -1142,6 +1144,8 @@ function App() {
                           key={`road-${sessionKey}`}
                           busy={busy}
                           pending={!!pending}
+                          token={edit.token}
+                          box={range}
                           report={edit.road}
                           hit={block?.at}
                           min={world.data.min}
