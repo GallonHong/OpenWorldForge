@@ -130,3 +130,91 @@ export async function writeWorldFixture(root: string, side: 1024 | 4096) {
     bytes: level.length + count * count * buffer.length,
   };
 }
+
+// Six by three chunks and three vertical sections, with two adjacent wings
+// deliberately crossing the internal tile and Anvil region boundaries.
+export async function writeDistrictFixture(root: string) {
+  await mkdir(root);
+  await mkdir(join(root, 'region'));
+  await writeFile(
+    join(root, 'level.dat'),
+    await write(
+      {
+        Data: {
+          DataVersion: dataVersion,
+          Version: { Id: dataVersion, Name: '1.20.1' },
+          LevelName: 'OWF District',
+          SpawnX: new Int32(0),
+          SpawnY: new Int32(67),
+          SpawnZ: new Int32(8),
+        },
+      },
+      { endian: 'big', compression: 'gzip', rootName: '' },
+    ),
+    { flag: 'wx' },
+  );
+  const regions = new Map<string, { head: Buffer; blocks: Buffer[] }>();
+  for (let cx = -3; cx <= 2; cx++)
+    for (let cz = -1; cz <= 1; cz++) {
+      const sections = [];
+      for (let cy = 4; cy <= 6; cy++) {
+        const data = new BigInt64Array(256);
+        for (let y = 0; y < 16; y++)
+          for (let z = 0; z < 16; z++)
+            for (let x = 0; x < 16; x++) {
+              const X = cx * 16 + x + 48,
+                Y = cy * 16 + y - 64,
+                Z = cz * 16 + z + 16;
+              const wing = (l: number, r: number, h: number) =>
+                X >= l &&
+                X <= r &&
+                Z >= 8 &&
+                Z <= 39 &&
+                Y >= 3 &&
+                Y <= h &&
+                (X === l || X === r || Z === 8 || Z === 39 || Y === h) &&
+                !(X === l + 3 && Z === 8 && Y <= 4);
+              const id = Y === 2 ? 1 : wing(7, 45, 18) || wing(45, 86, 23) ? 2 : 0;
+              if (id) data[y * 16 + z] = data[y * 16 + z]! | (BigInt(id) << BigInt(4 * x));
+            }
+        sections.push({
+          Y: new Int8(cy),
+          block_states: {
+            palette: ['air', 'stone', 'oak_planks'].map((n) => ({ Name: 'minecraft:' + n })),
+            data,
+          },
+        });
+      }
+      const payload = Buffer.from(
+        await write(
+          {
+            DataVersion: dataVersion,
+            Status: 'minecraft:full',
+            xPos: new Int32(cx),
+            zPos: new Int32(cz),
+            sections,
+            block_entities: [],
+          },
+          { endian: 'big', rootName: '', compression: 'deflate' },
+        ),
+      );
+      if (payload.length + 5 > sector) throw Error('District fixture too large');
+      const name = 'r.' + Math.floor(cx / 32) + '.' + Math.floor(cz / 32) + '.mca';
+      const bucket = regions.get(name) ?? {
+        head: Buffer.alloc(2 * sector),
+        blocks: [] as Buffer[],
+      };
+      const record = Buffer.alloc(sector);
+      record.writeUInt32BE(payload.length + 1, 0);
+      record[4] = 2;
+      payload.copy(record, 5);
+      bucket.head.writeUInt32BE(
+        (2 + bucket.blocks.length) * 256 + 1,
+        4 * ((cx & 31) + 32 * (cz & 31)),
+      );
+      bucket.blocks.push(record);
+      regions.set(name, bucket);
+    }
+  for (const [name, { head, blocks }] of regions)
+    await writeFile(join(root, 'region', name), Buffer.concat([head, ...blocks]), { flag: 'wx' });
+}

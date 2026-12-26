@@ -1,8 +1,9 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Scissors, X } from 'lucide-react';
 import { ToolButton } from '@owf/ui';
 import type { XYZ } from '@owf/client';
 import {
+  districtSize,
   extractionModes,
   type ExtractionMode,
   outsideWindow,
@@ -17,6 +18,7 @@ import type { BrowserView } from '../../../../packages/client/src/world-browser/
 import { suggestHeight } from '../../../../packages/client/src/world-browser/estimate';
 import type { RoofScope } from '../../../../packages/client/src/world-browser/roof-scope';
 import type { Inspection, Outline } from '../../../../packages/client/src/world-browser/preflight';
+import type { DistrictInspection } from '../../../../packages/client/src/world-browser/district';
 import type { Pair } from './overview';
 import { entityReport } from '../../../../packages/client/src/extraction/entity-policy';
 import { EntityDetails, modeHint } from '../extraction/EntityReport';
@@ -97,6 +99,7 @@ export function useWorldExtraction(
     selection: ExtractionSelection,
     saved?: WindowBookmark,
     confirm?: string,
+    blindReference?: boolean,
   ) => Promise<WorldExtraction | undefined>,
   tools?: {
     map: boolean;
@@ -104,10 +107,17 @@ export function useWorldExtraction(
     expand: (scope: ExtractionSelection, item: Outline) => Promise<ExtractionSelection | undefined>;
     locate: (point: Pair) => Promise<RoofScope | undefined>;
     inspect: (scope: ExtractionSelection) => Promise<Inspection | undefined>;
+    district: (scope: ExtractionSelection) => Promise<DistrictInspection | undefined>;
   },
 ): ExtractionControls {
   const [roof, setRoof] = useState(false);
-  const [inspection, setInspection] = useState<Inspection>();
+  const [inspection, setInspection] = useState<Inspection | DistrictInspection>();
+  const district = inspection && 'district' in inspection ? inspection : undefined;
+  const pane = useRef<HTMLFieldSetElement>(null);
+  useEffect(() => {
+    if (district && pane.current) pane.current.scrollTop = pane.current.scrollHeight;
+  }, [district]);
+  const [previous, setPrevious] = useState<{ report: DistrictInspection; index: number }>();
   const [which, setWhich] = useState(0);
   const selected = inspection?.items[which];
   const [before, setBefore] = useState<ExtractionSelection>();
@@ -120,12 +130,14 @@ export function useWorldExtraction(
     setCheck(undefined);
     setNotice('');
     setInspection(undefined);
+    setPrevious(undefined);
   }, [view]);
   useEffect(() => {
     if (!tools?.map) setRoof(false);
   }, [tools?.map]);
   function update(value: ExtractionSelection) {
     setInspection(undefined);
+    setPrevious(undefined);
     setRoof(false);
     setBefore(undefined);
     setSelection(value);
@@ -164,11 +176,25 @@ export function useWorldExtraction(
     );
   }
   let dims: XYZ | undefined,
+    large: XYZ | undefined,
     error = '';
   try {
+    large = districtSize(selection);
     dims = selectionSize(selection);
   } catch (e) {
     error = (e as Error).message;
+  }
+  async function inspect(wide: boolean) {
+    if (!tools || busy || !selection) return;
+    setCheck(undefined);
+    setNotice('');
+    setInspection(undefined);
+    setRoof(false);
+    const next = await (wide ? tools.district : tools.inspect)(selection);
+    if (next) {
+      setInspection(next);
+      setWhich(0);
+    }
   }
   function save() {
     if (!view || !check || !selection) return;
@@ -213,7 +239,7 @@ export function useWorldExtraction(
     if (before) setBefore({ ...before, ...flags });
   }
   const panel = (
-    <fieldset disabled={busy} className="wb-extraction" aria-label="提取单栋">
+    <fieldset ref={pane} disabled={busy} className="wb-extraction" aria-label="提取单栋">
       {tools && (
         <div className="wb-row wb-transfer" data-extraction-mode={mode}>
           {tools.bedrock ? (
@@ -301,6 +327,7 @@ export function useWorldExtraction(
         </button>
         <button onClick={() => void restore()}>核验并恢复选区</button>
         <button
+          disabled={!dims}
           title="用选区最高点和周边街面估算 Y 范围，向下预留 8 格。不会自动提取。"
           onClick={() => {
             try {
@@ -319,8 +346,8 @@ export function useWorldExtraction(
         <p role="status">在地图上单击目标屋顶。遇到连排或遮挡时请核对建议范围。</p>
       ) : (
         <p>
-          拖动框选或填写两个对角坐标，起止格均包含。超出当前 3 × 3 区块时自动补读，水平各轴最多 128
-          格，总计最多 65,536 格。
+          拖动框选或填写起止格，含两端。单件最多 65,536 格，水平各轴最多 128 格。街区分析最多
+          1,000,000 格，水平各轴最多 256 格，高度最多 512 格。
         </p>
       )}
       <div className="wb-boxes">
@@ -358,27 +385,40 @@ export function useWorldExtraction(
             {outsideWindow(view.center, selection) && '跨窗口街区 · '}
             {dims.join(' × ')} 格
           </span>
+        ) : large ? (
+          <span className="wb-district-size">
+            街区范围 · {large.join(' × ')} 格 · 请先分析，再框回单栋
+          </span>
         ) : (
           <span className="wb-error">{error}</span>
         )}
-        {before && <button onClick={() => update(before)}>恢复原框</button>}
-        {tools && (
+        {before && (
           <button
-            disabled={!dims}
-            onClick={async () => {
-              setCheck(undefined);
-              setNotice('');
-              setInspection(undefined);
-              setRoof(false);
-              const next = await tools.inspect(selection);
-              if (next) {
-                setInspection(next);
-                setWhich(0);
+            onClick={() => {
+              update(before);
+              if (previous) {
+                setInspection(previous.report);
+                setWhich(previous.index);
               }
             }}
           >
-            预检边界
+            恢复原框
           </button>
+        )}
+        {tools && (
+          <>
+            <button
+              disabled={!large}
+              className={large && !dims ? 'wb-extract-go' : undefined}
+              title="按原范围分片只读分析，框回单栋后另行核对。"
+              onClick={() => void inspect(true)}
+            >
+              街区分析
+            </button>
+            <button disabled={!dims} onClick={() => void inspect(false)}>
+              预检边界
+            </button>
+          </>
         )}
         <button
           disabled={!dims}
@@ -404,19 +444,41 @@ export function useWorldExtraction(
             >
               {selection.geometry ? '送入智能工作台' : '送入单栋工作台'}
             </button>
+            {selection.geometry && (
+              <button
+                title="先从空白标注目标，不展示识别候选"
+                onClick={() => void review(selection, undefined, check.fingerprint, true)}
+              >
+                盲标参考
+              </button>
+            )}
           </>
         )}
       </div>
       {check?.mode && <EntityDetails src={check} report={entityReport(check)} />}
       {inspection && (
         <>
-          <div className="wb-row wb-probe">
-            <strong>只读预检 · {inspection.total} 项</strong>
-            <span>受阻 {inspection.blocked.length} 格</span>
+          <div
+            className={`wb-row wb-probe${district ? ' wb-district' : ''}`}
+            data-district-count={district?.total}
+            data-district-tiles={district?.district.tiles}
+          >
+            <strong>
+              {district ? '街区候选' : '只读预检'} · {inspection.total} 项
+            </strong>
+            {district ? (
+              <span>
+                {district.district.tiles} 片 · 已知 {district.district.known} 格 · 扣除{' '}
+                {district.district.holes} 格 · 受阻 {district.district.blocked} 格 · 重叠{' '}
+                {district.district.overlap} 格
+              </span>
+            ) : (
+              <span>受阻 {inspection.blocked.length} 格</span>
+            )}
             {selected && (
               <>
                 <select
-                  aria-label="预检候选"
+                  aria-label={district ? '街区候选' : '预检候选'}
                   value={which}
                   onChange={(e) => setWhich(Number(e.target.value))}
                 >
@@ -424,6 +486,7 @@ export function useWorldExtraction(
                     <option key={i} value={i}>
                       {c.name} · {c.count} 格
                       {c.incomplete ? ' · 不完整' : c.notes.length ? ' · 待核' : ''}
+                      {c.restricted ? ` · 受限 ${c.restricted} 格` : ''}
                     </option>
                   ))}
                 </select>
@@ -436,6 +499,7 @@ export function useWorldExtraction(
                           : selected.adjustment;
                       if (!result) return;
                       update({ ...selection, ...result });
+                      if (district) setPrevious({ report: district, index: which });
                       setBefore(selection);
                       setCutting(false);
                       setNotice('已调整建议框。请重新核对实际范围，未提取或入库。');
@@ -451,7 +515,16 @@ export function useWorldExtraction(
             <p role="status">
               {[inspection.note, selected?.reason, selected?.notes[0]]
                 .filter(Boolean)
-                .join(' · ') || '请核对选区后进入工作台。'}
+                .join(' · ') ||
+                (district ? '请先框回此栋，再核对选区。' : '请核对选区后进入工作台。')}
+            </p>
+          )}
+          {district && selected && (
+            <p className="wb-district-box">
+              候选边界 XYZ · ({selected.box[0].join(', ')}) 至 ({selected.box[1].join(', ')})
+              {selected.restricted
+                ? ` · 含 ${selected.restricted} 个受限实心格，含受限格的对象不能保存。`
+                : ''}
             </p>
           )}
           {inspection.blocked.length > 0 && (

@@ -9,6 +9,7 @@ import {
   type BrowserTile,
 } from '../../../../packages/client/src/world-browser/desktop';
 import { useWorldExtraction } from './WorldExtraction';
+import { inspectDistrict } from '../../../../packages/client/src/world-browser/district';
 import { suggestRoof } from '../../../../packages/client/src/world-browser/roof-scope';
 import {
   expandScope,
@@ -194,7 +195,7 @@ export function WorldBrowser({
   const extraction = useWorldExtraction(
     loaded?.view,
     !!progress,
-    async (selection, saved, confirm) => {
+    async (selection, saved, confirm, blindReference) => {
       if (!loaded || !onExtract) return;
       cancel();
       const controller = new AbortController();
@@ -217,7 +218,10 @@ export function WorldBrowser({
           saved?.fingerprint ?? confirm,
         );
         signal.throwIfAborted();
-        if (confirm) onExtract(result);
+        if (confirm) {
+          const payload = blindReference ? { ...result, blindReference } : result;
+          onExtract(payload);
+        }
         return result;
       } catch (e) {
         if (!signal.aborted) setError(e instanceof Error ? e.message : String(e));
@@ -232,6 +236,12 @@ export function WorldBrowser({
       ? {
           map: loaded.mode === 'map',
           bedrock: loaded.session.source.descriptor.platform !== 'java',
+          district: (selection) =>
+            probe('正在准备街区分析…', (signal) =>
+              inspectDistrict(loaded.session, loaded.view, selection, signal, (text) => {
+                if (!signal.aborted && pending.current?.signal === signal) setProgress(text);
+              }),
+            ),
           expand: (scope, item) =>
             probe('沿截断方向补读方块并核对边界…', (signal) =>
               expandScope(loaded.session, loaded.view, scope, item, signal),

@@ -106,7 +106,16 @@ fn base_layers(g: &Grid, work: &mut Work) -> Result<(i32, i32), String> {
     Ok((start + layers, layers))
 }
 
+pub(super) fn structural_neighbors(g: &Grid, s: usize, mut f: impl FnMut(usize)) {
+    g.neighbors(s, &mut f);
+    lower::next_treads(g, s, f);
+}
+
 pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
+    discover_tiled(g, &[], work)
+}
+
+pub(super) fn discover_tiled(g: &Grid, windows: &[district::Window], work: &mut Work) -> Proposals {
     let mut available = vec![false; g.slots.len()];
     // A continuous ground layer under several houses is not a connecting wall.
     let (above, layers) = base_layers(g, work)?;
@@ -116,25 +125,32 @@ pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
     let mut result = Vec::new();
     let mut active = vec![false; g.slots.len()];
     let mut seen = vec![false; g.slots.len()];
+    let mut joined = district::components(g, windows, &available, work)?;
     for &i in &g.solids {
         if !available[i] {
             continue;
         }
-        let mut queue = VecDeque::from([i]);
-        let mut cells = vec![];
-        available[i] = false;
-        while let Some(j) = queue.pop_front() {
-            work.tick()?;
-            cells.push(j);
-            let mut enqueue = |s: usize| {
-                if available[s] {
-                    available[s] = false;
-                    queue.push_back(s);
-                }
-            };
-            g.neighbors(j, &mut enqueue);
-            lower::next_treads(g, j, enqueue);
-        }
+        let mut cells = if windows.is_empty() {
+            let mut queue = VecDeque::from([i]);
+            let mut cells = vec![];
+            available[i] = false;
+            while let Some(j) = queue.pop_front() {
+                work.tick()?;
+                cells.push(j);
+                let enqueue = |s: usize| {
+                    if available[s] {
+                        available[s] = false;
+                        queue.push_back(s);
+                    }
+                };
+                structural_neighbors(g, j, enqueue);
+            }
+            cells
+        } else if let Some(component) = joined.remove(&i) {
+            component
+        } else {
+            continue;
+        };
         let mut b = Bounds::of(g, &cells);
         if cells.len() < 6 || b.span(1) < 2 || b.span(0).max(b.span(2)) < 2 {
             continue;
@@ -288,20 +304,46 @@ pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
                 .is_some_and(|y| g.slots[..(y + 1) * g.plane].contains(&UNKNOWN));
         // A separately proved enclosure is stronger evidence than an estimated
         // room boundary. Never trade an established mask for a speculative cut.
-        let mut local = if !interrupted
+        let gates =
+            if !interrupted && !floor_gap && b.span(1) >= 4 && result[parent].cells.len() >= 64 {
+                enclosure::storefront::gates(g, &active, &result[parent], work)?
+            } else {
+                vec![]
+            };
+        let mut local = if (!interrupted || !windows.is_empty())
             && !result[parent].reasons.is_empty()
             && result[parent + 1..].iter().all(|c| !c.reasons.is_empty())
         {
-            enclosure::recover(g, &active, &result[parent], &mut seen, work)?
+            enclosure::recover(g, &active, &result[parent], &mut seen, &gates, work)?
         } else {
             vec![]
         };
+        if interrupted && !local.is_empty() {
+            // A hole elsewhere in a city-wide common slab must not suppress
+            // an independent, locally proved building. Require full vertical
+            // observation, including the foundation and two columns of context.
+            // These are survey outlines only. Extraction still rechecks the crop.
+            let mut separate = vec![];
+            for item in local {
+                let mut proof = Bounds::of(g, &item.cells);
+                proof.lo[1] = 0;
+                proof.hi[1] = g.size[1] - 1;
+                for axis in [0, 2] {
+                    proof.lo[axis] = (proof.lo[axis] - 2).max(0);
+                    proof.hi[axis] = (proof.hi[axis] + 2).min(g.size[axis] - 1);
+                }
+                if !proof.has_unknown(g, work)? {
+                    separate.push(item);
+                }
+            }
+            local = separate;
+        }
         if !interrupted
             && !floor_gap
             && b.span(1) >= 4
             && !result[parent + 1..].iter().any(|c| c.kind == "space")
             && let Some(replacement) =
-                topology::recover(g, &active, &result[parent..], parent, ordinal, work)?
+                topology::recover(g, &active, &result[parent..], parent, ordinal, &gates, work)?
             && local.iter().all(|proved| {
                 replacement.iter().any(|c| {
                     c.kind == "building"
@@ -336,7 +378,7 @@ pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
                 });
             if retain {
                 result[parent].evidence.push(
-                    "已另列独立核实的建筑，原连通范围仍有残余或待核单元，保留原范围供复核".into(),
+                    "已另列局部建筑候选，原连通范围仍有残余或待核单元，保留原范围供复核".into(),
                 );
             } else {
                 result.truncate(parent);

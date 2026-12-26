@@ -555,3 +555,24 @@
 .smart-studio .smart-policy [data-restricted]:not([data-restricted='0']) {
   color: var(--ui-error);
 }
+
+.smart-pin-budget {
+  padding: 5px 0;
+  border-bottom: 1px solid var(--ui-border);
+}
+.smart-pin-budget .smart-row {
+  flex-wrap: wrap;
+}
+.smart-pin-budget label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.smart-pin-budget input {
+  width: 52px;
+  padding: 3px 4px;
+  color: var(--ui-text);
+  background: var(--ui-bg);
+  border: 1px solid var(--ui-border);
+  border-radius: 3px;
+}

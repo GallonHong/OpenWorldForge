@@ -4,6 +4,7 @@
 use super::*;
 #[path = "doors.rs"]
 mod doors;
+pub(super) mod storefront;
 use std::collections::{BTreeSet, HashSet};
 
 fn offset(g: &Grid, i: usize, dx: i32, dz: i32) -> Option<usize> {
@@ -99,6 +100,9 @@ struct Shell {
     room: BTreeSet<usize>,
     footprint: BTreeSet<usize>,
     weak_contacts: usize,
+    gate: Option<storefront::Gate>,
+    fittings: BTreeSet<usize>,
+    missing_floor: usize,
 }
 
 impl Shell {
@@ -106,6 +110,7 @@ impl Shell {
         g: &Grid,
         active: &[bool],
         room: BTreeSet<usize>,
+        gate: Option<storefront::Gate>,
         work: &mut Work,
     ) -> Result<Option<Self>, String> {
         if room.len() < 6 {
@@ -132,11 +137,27 @@ impl Shell {
             }
         }
         let mut entrance = None;
+        let mut fittings = BTreeSet::new();
         let mut free = HashSet::new();
         let mut doors = vec![];
         let mut weak_contacts = 0;
+        let mut missing_floor = 0;
         for &i in &footprint {
             work.tick()?;
+            if gate.is_some() && room.contains(&i) && g.slots[i] == 0 {
+                // An observed hole is evidence, not a request to cap a stairwell.
+                // Require surrounding floor support. Never use unknown cells.
+                if !SIDES.iter().all(|&(dx, dz)| {
+                    offset(g, i, dx, dz).is_some_and(|j| active[j] && footing(g, j))
+                }) {
+                    return Ok(None);
+                }
+                missing_floor += 1;
+                if missing_floor * 10 > room.len() {
+                    return Ok(None);
+                }
+                continue;
+            }
             if !active[i] || !footing(g, i) {
                 return Ok(None);
             }
@@ -155,7 +176,11 @@ impl Shell {
             }
             // An unobserved side, a thin fence enclosure, or an open window
             // cannot establish the wall required for this independent path.
-            if !active[i + 3 * g.plane] || !footing(g, i + 3 * g.plane) {
+            let lintel = gate
+                .as_ref()
+                .filter(|p| p.slots.contains(&i))
+                .map_or(3, |p| p.height);
+            if !active[i + lintel * g.plane] || !footing(g, i + lintel * g.plane) {
                 return Ok(None);
             }
             if !passable && !(1..=2).all(|h| active[i + h * g.plane] && footing(g, i + h * g.plane))
@@ -186,6 +211,19 @@ impl Shell {
                         return Ok(None);
                     }
                     if g.solid(s) {
+                        if gate.is_some() && h == 3 && active[s] && storefront::trim(g.name(s)) {
+                            // Include attached awnings during the roof walk.
+                            continue;
+                        }
+                        if gate.is_some()
+                            && !passable
+                            && active[s]
+                            && storefront::sign(g.name(s))
+                            && offset(g, s, dx, dz).is_some_and(|k| g.slots[k] == 0)
+                        {
+                            fittings.insert(s);
+                            continue;
+                        }
                         if !weak(g, out, h, dx, dz) {
                             return Ok(None);
                         }
@@ -200,7 +238,11 @@ impl Shell {
         let Some(start) = entrance.filter(|s| free.remove(s)) else {
             return Ok(None);
         };
-        if doors.len() > 2
+        if let Some(p) = &gate {
+            if doors.len() != p.slots.len() || doors.iter().any(|i| !p.slots.contains(i)) {
+                return Ok(None);
+            }
+        } else if doors.len() > 2
             || (doors.len() == 2
                 && !SIDES
                     .iter()
@@ -228,6 +270,9 @@ impl Shell {
             room,
             footprint,
             weak_contacts,
+            gate,
+            fittings,
+            missing_floor,
         }))
     }
 
@@ -237,11 +282,13 @@ impl Shell {
         active: &[bool],
         work: &mut Work,
     ) -> Result<Option<Candidate>, String> {
-        let mut cells = BTreeSet::new();
+        let mut cells = self.fittings.clone();
         let mut roof = VecDeque::new();
         let mut tops = std::collections::BTreeMap::new();
         let mut band = HashSet::new();
         let p = g.plane;
+        let eaves_start = if self.gate.is_some() { 3 } else { 4 };
+        let mut missing_roof = 0;
         for &col in &self.footprint {
             // A suspended floor with further observed geometry beneath is
             // not evidence for a separate ground-level shop.
@@ -264,12 +311,17 @@ impl Shell {
                 if active[s] {
                     cells.insert(s);
                     top = h;
-                    if h >= 4 {
+                    if h >= eaves_start {
                         roof.push_back(s);
                     }
                 }
             }
-            if top < 4 || self.floor + top as i32 == g.size[1] - 1 {
+            if top < 4 && self.gate.is_some() && self.room.contains(&col) {
+                missing_roof += 1;
+                if missing_roof * 5 > self.room.len() {
+                    return Ok(None);
+                }
+            } else if top < 4 || self.floor + top as i32 == g.size[1] - 1 {
                 return Ok(None);
             }
             tops.insert(col, top);
@@ -284,20 +336,23 @@ impl Shell {
         for &s in &self.room {
             work.tick()?;
             let top = tops[&s];
+            if top < 4 {
+                continue;
+            }
             if !footing(g, s + top * p) && !g.name(s + top * p).ends_with("_stairs") {
                 return Ok(None);
             }
-            if SIDES
-                .iter()
-                .any(|&(x, z)| top.abs_diff(tops[&offset(g, s, x, z).unwrap()]) > 1)
-            {
+            if SIDES.iter().any(|&(x, z)| {
+                let neighbor = tops[&offset(g, s, x, z).unwrap()];
+                neighbor >= 4 && top.abs_diff(neighbor) > 1
+            }) {
                 return Ok(None);
             }
         }
         // Grow the eaves on actual connected members, with a two-column
         // bound. An attachment continuing beyond this band is not clipped.
         let body = cells.len();
-        let first = (self.floor as usize + 4) * p;
+        let first = (self.floor as usize + eaves_start) * p;
         while let Some(i) = roof.pop_front() {
             work.tick()?;
             let q = g.point(i);
@@ -319,7 +374,7 @@ impl Shell {
                 }
                 // A post rising through an upper wall's outside face is
                 // still external if its column is a continuous thin stem.
-                let base = first - 3 * p + j % p;
+                let base = (self.floor as usize + 1) * p + j % p;
                 if j >= first
                     && !self.footprint.contains(&(base - p))
                     && (0..3).all(|k| g.solid(base + k * p) && thin(g.name(base + k * p)))
@@ -375,6 +430,27 @@ impl Shell {
             "按墙线扣除室外铺装和 {} 处细柱接触，保留 {} 格出檐",
             self.weak_contacts, extra
         ));
+        if let Some(gate) = &self.gate {
+            if self.missing_floor + missing_roof > 0 {
+                c.evidence[0] = "按已观测的门柱与外墙保留实际成员，未修补缺口".into();
+                c.reasons.push(format!(
+                    "底板有 {} 处缺口、屋顶有 {} 列敞开，请复核天井或楼梯归属",
+                    self.missing_floor, missing_roof
+                ));
+            }
+            if let Some(&pin) = self.room.iter().find(|&&i| active[i] && tops[&i] >= 4) {
+                c.suggested = Some(SuggestedPins {
+                    positive: vec![pin, pin + tops[&pin] * p],
+                    negative: vec![],
+                    shared: vec![],
+                });
+            }
+            c.evidence.push(format!(
+                "敞开店面宽 {} 格、净高 {} 格，门柱、连续过梁与外侧落脚处均已核对",
+                gate.slots.len(),
+                gate.height - 1
+            ));
+        }
         Ok(Some(c))
     }
 }
@@ -384,6 +460,7 @@ pub(super) fn recover(
     active: &[bool],
     root: &Candidate,
     seen: &mut [bool],
+    gates: &[storefront::Gate],
     work: &mut Work,
 ) -> Proposals {
     let mut found = Vec::new();
@@ -397,7 +474,7 @@ pub(super) fn recover(
             continue;
         }
         let room = chamber(g, i, seen, work)?;
-        if let Some(shell) = Shell::at(g, active, room, work)?
+        if let Some(shell) = Shell::at(g, active, room, None, work)?
             && let Some(c) = shell.verify(g, active, work)?
             && c.cells.iter().all(|s| !claimed.contains(s))
         {
@@ -409,5 +486,10 @@ pub(super) fn recover(
         }
     }
     found.extend(doors::recover(g, active, &root.cells, &mut claimed, work)?);
+    // A framed but open entrance can be wider or higher than a door.
+    // Preserve stronger, previously verified enclosures unchanged.
+    if found.is_empty() {
+        found = storefront::recover(g, active, gates, work)?;
+    }
     Ok(found)
 }

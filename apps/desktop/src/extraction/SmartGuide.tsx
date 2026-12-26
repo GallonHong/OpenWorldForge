@@ -2,12 +2,14 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Aperture, Box, Eraser, FileDown, Plus, Scan, Undo2 } from 'lucide-react';
 import { ToolButton } from '@owf/ui';
 import { createViewport, type BlockHit } from '@owf/viewport';
+import { brushTint, type BrushInput } from '../../../../packages/client/src/extraction/benchmark';
 import { pos, slot } from '../../../../packages/client/src/extraction';
 import { explain, type SmartAction, type SmartCandidate, type SmartJob } from './SmartJob';
 import { guideAction, guideScene, emptyGuide, groups, marker, type Tool } from './guide-tools';
 
 type Props = {
   job: SmartJob;
+  paint?: BrushInput;
   active?: SmartCandidate;
   disabled: boolean;
   onCreate: () => void;
@@ -22,6 +24,7 @@ export function SmartGuide({
   onCreate,
   onEdit,
   onExport,
+  paint,
   exportBlocked,
 }: Props) {
   const { src } = job;
@@ -102,6 +105,11 @@ export function SmartGuide({
     try {
       const id = slot(hit.at, src.size, src.min);
       if (hit.at[1] > cut || !scene.occupied[id] || (only && !only.has(id))) return;
+      if (paint) {
+        say('');
+        paint.apply([id]);
+        return;
+      }
       const action = guideAction(active, tool, id);
       say('');
       onEdit(action);
@@ -180,12 +188,14 @@ export function SmartGuide({
     const colors = new Map(dots.map(({ id, kind }) => [id, marker[kind].color]));
     v.tintUnitFaces((x, y, z) => {
       const id = slot([x, y, z], src.size, src.min);
+      const role = paint?.marks.get(id);
+      if (role) return brushTint[role];
       return (
         colors.get(id) ?? (restricted.has(id) ? 0xff4b48 : mask.has(id) ? 0x32adff : undefined)
       );
     });
     position.current();
-  }, [world, mask, dots, src, error, restricted]);
+  }, [world, mask, dots, src, error, restricted, paint?.marks]);
   useLayoutEffect(() => {
     setTool('positive');
     setIsolate(false);
@@ -209,54 +219,56 @@ export function SmartGuide({
   };
   return (
     <div className="smart-surface smart-guide">
-      <div className="smart-row guide-bar">
-        <ToolButton
-          label="新建蒙版"
-          icon={Plus}
-          active={!active}
-          disabled={disabled}
-          onClick={() => {
-            onCreate();
-            setTool('positive');
-            say('');
-          }}
-        />
-        {groups.map((k) => (
-          <button
-            key={k}
-            className={'guide-tool guide-' + k}
-            aria-label={marker[k].label}
-            aria-pressed={tool === k}
-            title={
-              k === 'positive'
-                ? '包含这个主体'
-                : k === 'negative'
-                  ? '排除这个对象'
-                  : '让共墙等部位可由多件共享'
-            }
-            disabled={disabled || locked || (k !== 'positive' && !count)}
+      {!paint && (
+        <div className="smart-row guide-bar">
+          <ToolButton
+            label="新建蒙版"
+            icon={Plus}
+            active={!active}
+            disabled={disabled}
             onClick={() => {
-              setTool(k);
+              onCreate();
+              setTool('positive');
               say('');
             }}
-          >
-            <b>{marker[k].sign}</b>
-            {marker[k].label} {guide[k].length}
-          </button>
-        ))}
-        <ToolButton
-          label="删点"
-          icon={Eraser}
-          disabled={disabled || locked || !count}
-          active={tool === 'erase'}
-          onClick={() => {
-            setTool('erase');
-            say('');
-          }}
-        />
-        <span className="smart-space" />
-        <span className="smart-count">{count} / 64</span>
-      </div>
+          />
+          {groups.map((k) => (
+            <button
+              key={k}
+              className={'guide-tool guide-' + k}
+              aria-label={marker[k].label}
+              aria-pressed={tool === k}
+              title={
+                k === 'positive'
+                  ? '包含这个主体'
+                  : k === 'negative'
+                    ? '排除这个对象'
+                    : '让共墙等部位可由多件共享'
+              }
+              disabled={disabled || locked || (k !== 'positive' && !count)}
+              onClick={() => {
+                setTool(k);
+                say('');
+              }}
+            >
+              <b>{marker[k].sign}</b>
+              {marker[k].label} {guide[k].length}
+            </button>
+          ))}
+          <ToolButton
+            label="删点"
+            icon={Eraser}
+            disabled={disabled || locked || !count}
+            active={tool === 'erase'}
+            onClick={() => {
+              setTool('erase');
+              say('');
+            }}
+          />
+          <span className="smart-space" />
+          <span className="smart-count">{count} / 64</span>
+        </div>
+      )}
       <div className="smart-row guide-bar guide-viewbar">
         <ToolButton label="复位视角" icon={Box} compact onClick={() => view('iso')} />
         <ToolButton label="俯视" icon={Aperture} compact onClick={() => view('top')} />
@@ -288,25 +300,27 @@ export function SmartGuide({
           disabled={cut === scene.high}
           onClick={() => setCut(scene.high)}
         />
-        <ToolButton
-          label="导出标注记录"
-          icon={FileDown}
-          disabled={
-            disabled ||
-            exportBlocked ||
-            !active?.guidance ||
-            !active.manual ||
-            !!active.reasons.length ||
-            active.incomplete
-          }
-          title="人工确认完整蒙版后，可另存为本机 JSON"
-          onClick={onExport}
-        />
+        {!paint && (
+          <ToolButton
+            label="导出标注记录"
+            icon={FileDown}
+            disabled={
+              disabled ||
+              exportBlocked ||
+              !active?.guidance ||
+              !active.manual ||
+              !!active.reasons.length ||
+              active.incomplete
+            }
+            title="人工确认完整蒙版后，可另存为本机 JSON"
+            onClick={onExport}
+          />
+        )}
       </div>
       <div className="smart-stage guide-stage">
         <canvas
           ref={canvas}
-          aria-label="三维蒙版视口"
+          aria-label={paint ? '人工基准三维视口' : '三维蒙版视口'}
           tabIndex={0}
           data-ready={ready && !error}
           data-hit={index ?? ''}
@@ -329,7 +343,7 @@ export function SmartGuide({
             </b>
           ))}
         </div>
-        <div className="guide-badge">{hint}</div>
+        <div className="guide-badge">{paint ? '手工参考 · 单击逐格标注' : hint}</div>
         {(!shown || error) && (
           <div className="smart-blank" role="status">
             {error || '当前剖层为空，请升高揭顶高度或取消隔离'}

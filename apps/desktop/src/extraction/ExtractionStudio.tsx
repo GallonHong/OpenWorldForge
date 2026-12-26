@@ -62,6 +62,7 @@ type Props = {
 export function ExtractionStudio({ src, onClose, onStore, onOpen, smart = false, library }: Props) {
   const direct = smart || !!src.geometry;
   const [recognizing, setRecognizing] = useState(direct);
+  const [blind, setBlind] = useState(!!src.blindReference);
   const blocks = useMemo(() => sourceBlocks(src), [src]);
   const [side, setSide] = useState<1 | 2>(1);
   const [layer, setLayer] = useState<number | null>(null);
@@ -256,7 +257,15 @@ export function ExtractionStudio({ src, onClose, onStore, onOpen, smart = false,
       <SmartStudio
         src={src}
         library={library}
-        onClose={direct ? onClose : () => setRecognizing(false)}
+        blind={blind}
+        onClose={
+          direct
+            ? onClose
+            : () => {
+                setRecognizing(false);
+                setBlind(false);
+              }
+        }
       />
     );
   return (
@@ -291,6 +300,18 @@ export function ExtractionStudio({ src, onClose, onStore, onOpen, smart = false,
               icon={ScanSearch}
               disabled={busy}
               onClick={() => setRecognizing(true)}
+            />
+          )}
+          {library && (
+            <ToolButton
+              label="盲标参考"
+              icon={ScanSearch}
+              disabled={busy}
+              title="先从空白开始，隐藏自动候选"
+              onClick={() => {
+                setBlind(true);
+                setRecognizing(true);
+              }}
             />
           )}
           <ToolButton

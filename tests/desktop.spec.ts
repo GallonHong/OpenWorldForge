@@ -9,7 +9,7 @@ import { readFile, unlink, rmdir, writeFile } from 'node:fs/promises';
 import { structureFixture, regionFixture } from './voxel-inputs';
 import { createSchematic, decodeSchematic, encodeSchematic } from '../packages/client/src/archivox';
 import { textureArchive } from './material-inputs';
-import { writeWorldFixture } from './world-browser-fixtures';
+import { writeWorldFixture, writeDistrictFixture } from './world-browser-fixtures';
 import { verifyGraphFlow } from './planning-graph-flow';
 import { writeExtractionFixture } from './world-extraction-fixture';
 
@@ -3789,3 +3789,224 @@ if (process.env.OWF_P0_TOPOLOGY_WINDOW && process.env.OWF_P0_JAVA_ROOT)
       );
     });
   });
+
+async function analyzeStreet(page: Page, source: string, platform: string, bounds: number[][]) {
+  const btn = (name: string) => page.getByRole('button', { name, exact: true });
+  const field = (name: string) => page.getByLabel(name, { exact: true });
+  await btn('浏览完整世界').click();
+  await page
+    .locator(platform === 'Java' ? '[data-world-folder]' : '[data-mcworld]')
+    .setInputFiles(source);
+  await expect(field('主世界地图')).toBeVisible({ timeout: 40000 });
+  for (const [k, axis] of [
+    [0, 'X'],
+    [2, 'Z'],
+  ] as const)
+    await field('世界 ' + axis).fill(String(Math.floor((bounds[0]![k]! + bounds[1]![k]!) / 2)));
+  await btn('定位').click();
+  await expect(page.locator('.wb-progress')).toHaveCount(0);
+  await btn('提取建筑').click();
+  for (const [i, label] of ['范围起点', '范围终点'].entries())
+    for (const [k, axis] of ['X', 'Y', 'Z'].entries())
+      await field(label + axis).fill(String(bounds[i]![k]));
+  await expect(btn('核对选区')).toBeDisabled();
+  await expect(btn('预检边界')).toBeDisabled();
+  if (platform === 'Bedrock') await field('提取模式').selectOption('building');
+  else await field('几何识别').check();
+  await btn('街区分析').click();
+  const district = page.locator('.wb-district');
+  const error = page.locator('.wb-panel [role=alert]');
+  await expect(district.or(error).first()).toBeVisible({ timeout: 60000 });
+  if (await error.isVisible()) throw Error(await error.innerText());
+  await expect(district).toContainText('街区候选');
+  await expect(btn('核对选区')).toBeDisabled();
+  await expect(btn('送入智能工作台')).toHaveCount(0);
+  return { district, btn, field };
+}
+
+test('P0 tiled district joins crossing structures then revalidates a smaller crop', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(105000);
+  const source = info.outputPath('town');
+  await writeDistrictFixture(source);
+  await withDesktop(info.outputPath('p'), async (page) => {
+    const { district, btn, field } = await analyzeStreet(page, source, 'Java', [
+      [-48, 64, -16],
+      [47, 111, 31],
+    ]);
+    await expect(district).toHaveAttribute('data-district-tiles', '4');
+    await expect(district).toHaveAttribute('data-district-count', '2');
+    await field('街区候选').selectOption('1');
+    await btn('框回此栋').click();
+    await expect(btn('核对选区')).toBeEnabled();
+    await expect(field('几何识别')).toBeChecked();
+    await btn('恢复原框').click();
+    await expect(field('范围起点X')).toHaveValue('-48');
+    await expect(field('街区候选')).toHaveValue('1');
+    await btn('框回此栋').click();
+    await btn('核对选区').click();
+    await btn('送入智能工作台').click();
+    await expect(page.locator('.smart-studio')).toHaveAttribute('data-revision', /^[1-9]\d*$/);
+    await expect(page.locator('.smart-item[data-kind=building]').first()).toBeVisible();
+  });
+});
+
+if (process.env.OWF_P0_DISTRICTS) {
+  const windows = JSON.parse(process.env.OWF_P0_DISTRICTS) as {
+    platform: 'Java' | 'Bedrock';
+    bounds: number[][];
+  }[];
+  for (const [i, r] of windows.entries()) {
+    test('P0 local district ' + r.platform + ' ' + i, async ({}, info) => {
+      test.setTimeout(135000);
+      await withDesktop(info.outputPath('p'), async (page) => {
+        const source =
+          r.platform === 'Java' ? process.env.OWF_P0_JAVA_ROOT : process.env.OWF_P0_BEDROCK_FILE;
+        if (!source) throw Error('Local test input required');
+        const { district, btn } = await analyzeStreet(page, source, r.platform, r.bounds);
+        const n = Number(await district.getAttribute('data-district-count'));
+        const k = Number(await district.getAttribute('data-district-tiles'));
+        expect(k).toBeGreaterThan(1);
+        expect(n).toBeGreaterThan(0);
+        console.log(
+          'District',
+          i,
+          r.platform,
+          k,
+          n,
+          'can reframe',
+          await btn('框回此栋').isVisible(),
+        );
+        if (await btn('框回此栋').isVisible()) {
+          await btn('框回此栋').click();
+          await btn('核对选区').click();
+          await expect(btn('送入智能工作台')).toBeVisible();
+        }
+      });
+    });
+  }
+}
+
+test('P0 blind benchmark records independent marks and reloads a manual reference for scoring', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(90000);
+  const folder = info.outputPath('reference');
+  await writeExtractionFixture(folder, false, true);
+  await withDesktop(info.outputPath('p'), async (page) => {
+    const btn = (name: string) => page.getByRole('button', { name, exact: true });
+    const label = (name: string) => page.getByLabel(name, { exact: true });
+    await btn('浏览完整世界').click();
+    await page.locator('[data-world-folder]').setInputFiles(folder);
+    await btn('提取建筑').click();
+    await btn('点屋顶选楼').click();
+    await label('主世界地图').click();
+    await expect(label('范围起点X')).toHaveValue('-6');
+    await label('几何识别').check();
+    await btn('核对选区').click();
+    await btn('盲标参考').click();
+    const panel = page.locator('.benchmark-panel');
+    const phase = async (value: string) => expect(panel).toHaveAttribute('data-phase', value);
+    await phase('setup');
+    await expect(page.locator('.smart-item')).toHaveCount(0);
+    await btn('开始手工计时').click();
+    await phase('manual');
+    await expect(panel).toHaveAttribute('data-members', '0');
+    const view = page.locator('canvas[aria-label=人工基准视图]');
+    await view.click();
+    await expect(panel).toHaveAttribute('data-members', '1');
+    await btn('标记共墙').click();
+    await view.click();
+    await expect(panel).toHaveAttribute('data-shared', '1');
+    await btn('基准撤销').click();
+    await expect(panel).toHaveAttribute('data-shared', '0');
+    await btn('基准重做').click();
+    await expect(panel).toHaveAttribute('data-redo', '1');
+    await btn('标记排除').click();
+    const rect = (await view.boundingBox())!;
+    await view.click({ position: { x: rect.width * 0.67, y: rect.height * 0.5 } });
+    await expect(panel).toHaveAttribute('data-excluded', '1');
+    await btn('基准三维').click();
+    await expect(page.locator('canvas[aria-label=人工基准三维视口]')).toBeVisible();
+    await btn('暂停计时').click();
+    await expect(btn('完成人工参考')).toBeDisabled();
+    await btn('继续计时').click();
+    await btn('完成人工参考').click();
+    await phase('reference');
+    const dir = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8;[Environment]::GetFolderPath('MyDocuments')",
+      ],
+      { windowsHide: true, encoding: 'utf8' },
+    ).trim();
+    const cleanup: { path: string; data: Buffer }[] = [];
+    async function save(action: string) {
+      const start = Date.now();
+      await btn(action).click();
+      const status = page.locator('[data-basename]');
+      await expect(status).toHaveAttribute('data-basename', /^benchmark-\d+\.json$/);
+      const file = (await status.getAttribute('data-basename'))!;
+      expect(Number(file.slice(10, -5))).toBeGreaterThanOrEqual(start);
+      const path = resolve(dir, 'OpenWorldForge', 'Benchmarks', file);
+      const data = await readFile(path);
+      const row = JSON.parse(data.toString());
+      expect(row.schema).toBe('owf-benchmark-v1');
+      expect(row.reference.kind).toBe('manual');
+      expect(row.reference.slots).toHaveLength(1);
+      expect(row.reference.timing.edits).toBe(3);
+      expect(row.reference.timing.undo).toBe(1);
+      expect(row.reference.timing.redo).toBe(1);
+      expect(data.toString()).not.toMatch(/palette|minecraft:|[\\/]Users[\\/]|nativeProof/);
+      cleanup.push({ path, data });
+      return { row, path };
+    }
+    try {
+      const ref = await save('保存人工参考');
+      expect(ref.row.assisted).toBeUndefined();
+      expect(ref.row.reference.exposure).toBe('blind');
+      await page.locator('input[aria-label=导入人工参考]').setInputFiles(ref.path);
+      await expect(page.getByText(/已核验/).first()).toBeVisible();
+      await btn('开始辅助计时').click();
+      await phase('assisted');
+      const target = page.locator('.smart-item[data-kind=building][data-pending=false]');
+      await expect(target).toHaveCount(1);
+      await target.locator('button').first().click();
+      const points = label('目标总点数');
+      const mask = label('三维蒙版视口');
+      await points.fill('4');
+      await btn('用自动点生成蒙版').click();
+      await expect(mask).toHaveAttribute('data-positive', '4');
+      await points.fill('12');
+      await btn('自动补点').click();
+      await expect(mask).toHaveAttribute('data-positive', '12');
+      await expect(mask).toHaveAttribute('data-mask-size', '288');
+      await btn('确认当前').click();
+      await expect(btn('确认当前')).toBeDisabled();
+      await btn('完成辅助评测').click();
+      await phase('result');
+      await expect(page.locator('[data-point-curve="2"] tr[data-total="4"]')).toHaveCount(1);
+      await expect(page.locator('[data-point-curve="2"] tr[data-total="12"]')).toHaveCount(1);
+      const score = page.locator('[data-benchmark-score]');
+      await expect(score).toHaveAttribute('data-fp', '287');
+      await expect(score).toHaveAttribute('data-fn', '0');
+      const report = await save('保存评测结果');
+      expect(report.row.assisted.pins.total).toBe(12);
+      expect(report.row.pointCurve.map((p: { total: number }) => p.total)).toEqual([4, 12]);
+      expect(report.row.score.geometry).toMatchObject({ tp: 1, fp: 287, fn: 0, iou: 1 / 288 });
+      expect(report.row.score.excludedHits).toBe(1);
+      expect(report.row.reference).toEqual(ref.row.reference);
+      await btn('退出基准').click();
+      await btn('人工基准').click();
+      await btn('开始手工计时').click();
+      await btn('跳过本次').click();
+      await phase('skipped');
+      await expect(page.locator('[data-benchmark-score]')).toHaveCount(0);
+    } finally {
+      for (const { path, data } of cleanup)
+        if ((await readFile(path)).equals(data)) await unlink(path);
+    }
+  });
+});

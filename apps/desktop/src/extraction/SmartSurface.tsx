@@ -11,6 +11,7 @@ import { captureSnapshot, renderCapture, resolvePixel, type CaptureView } from '
 import type { XYZ } from '@owf/client';
 import { Select, ToolButton } from '@owf/ui';
 import { Box, Layers, ZoomIn, ZoomOut, Crosshair, Scan, Eye } from 'lucide-react';
+import { brushTint, type BrushInput } from '../../../../packages/client/src/extraction/benchmark';
 import { slot } from '../../../../packages/client/src/extraction';
 import type { SmartJob, SmartCandidate } from './SmartJob';
 
@@ -34,6 +35,7 @@ export const chip = (i: number) => 'rgb(' + tones[i % tones.length]!.join(',') +
 
 type Props = {
   job: SmartJob;
+  paint?: BrushInput;
   candidates: SmartCandidate[];
   active?: SmartCandidate;
   selected: number[];
@@ -54,6 +56,7 @@ export function SmartSurface({
   mark,
   highlighted,
   onSelect,
+  paint,
   disabled,
 }: Props) {
   const { src, blocks } = job;
@@ -136,7 +139,10 @@ export function SmartSurface({
       chosen = new Set(selected);
     const styles = slots.map((s) => {
       const item = membership.bySlot.get(s);
+      const role = paint?.marks.get(s);
+      const color = role ? brushTint[role] : undefined;
       return {
+        brush: color === undefined ? undefined : [color >> 16, (color >> 8) & 255, color & 255],
         restricted: restricted.has(s),
         selected: chosen.has(s),
         current: current.has(s),
@@ -161,14 +167,17 @@ export function SmartSurface({
             !styles[frame.ids[i + 1]! - 1]?.current ||
             !styles[frame.ids[i - c.size]! - 1]?.current ||
             !styles[frame.ids[i + c.size]! - 1]?.current);
-        const tint = style.selected
-          ? [255, 198, 80]
-          : style.restricted
-            ? [255, 75, 72]
-            : border
-              ? [255, 222, 135]
-              : style.tint;
-        const mix = style.selected || border || style.restricted ? 0.95 : tint ? 0.55 : 0;
+        const tint =
+          style.brush ??
+          (style.selected
+            ? [255, 198, 80]
+            : style.restricted
+              ? [255, 75, 72]
+              : border
+                ? [255, 222, 135]
+                : style.tint);
+        const mix =
+          style.brush || style.selected || border || style.restricted ? 0.95 : tint ? 0.55 : 0;
         const grid = scale >= 12 && (x % scale === 0 || y % scale === 0) && !border ? 0.74 : 1;
         const shade = style.hover ? 1.22 : !active || style.current || natural ? 1 : 0.68;
         for (let k = 0; k < 3; k++)
@@ -192,6 +201,7 @@ export function SmartSurface({
     top,
     scale,
     restricted,
+    paint?.marks,
   ]);
 
   function pixel(e: PointerEvent<HTMLCanvasElement>): Pixel {
@@ -217,6 +227,11 @@ export function SmartSurface({
       }
     if (!cells.size) {
       setMessage('未命中可见方块，可切换剖面');
+      return;
+    }
+    if (paint) {
+      setMessage('');
+      paint.apply(cells);
       return;
     }
     if (e.shiftKey && cells.size === 1) {
@@ -305,7 +320,7 @@ export function SmartSurface({
             ref={canvas}
             width={w}
             height={h}
-            aria-label="智能识别视图"
+            aria-label={paint ? '人工基准视图' : '智能识别视图'}
             tabIndex={0}
             data-points={selected.length}
             data-hit-restricted={!!issue}
@@ -360,7 +375,12 @@ export function SmartSurface({
             {owner && <span>{owner.name} · Shift 单击切换</span>}
           </>
         ) : (
-          <span>{message || '单击选点，再点取消 · 拖框选可见面 · Alt 扣点'}</span>
+          <span>
+            {message ||
+              (paint
+                ? '单击逐格标注 · 拖动框选当前可见面'
+                : '单击选点，再点取消 · 拖框选可见面 · Alt 扣点')}
+          </span>
         )}
       </div>
     </div>

@@ -189,6 +189,7 @@ export function dispatcher(job: SmartJob) {
         ...intersections(c, v.candidates),
         bounds: bounds(job.group(c)),
         evidence: c.evidence,
+        ...(c.recommendedPins ? { recommendedPins: c.recommendedPins } : {}),
         ...(c.suggested
           ? {
               suggestedPins: {

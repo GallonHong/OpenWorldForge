@@ -343,3 +343,104 @@ fn detached_room_prompts_replay_without_labelling_rule_generated_points_as_human
     assert_eq!(trace["steps"][0]["source"], "automatic");
     assert_eq!(trace["steps"][1]["source"], "human");
 }
+
+fn budget(id: &str, n: usize) -> Action {
+    Action {
+        pin_budget: Some(n),
+        ..edit("suggest", &[id], &[])
+    }
+}
+
+#[test]
+fn budgeted_shop_masks_are_spatial_deterministic_and_keep_the_scanned_owner() {
+    let mut r = Review::open(street(), || false).unwrap();
+    let base = r.view();
+    let first = &base.candidates[1];
+    assert!((10..=16).contains(&first.recommended_pins.unwrap()));
+    for n in [0, 65] {
+        reject(&mut r, base.revision, budget(&first.id, n), || false);
+    }
+    reject(
+        &mut r,
+        base.revision,
+        automatic(budget(&first.id, 4)),
+        || false,
+    );
+    let mut bad = edit("guide", &[], &[FIRST]);
+    bad.pin_budget = Some(4);
+    reject(&mut r, base.revision, bad, || false);
+    let a = apply(&mut r, budget(&first.id, 4));
+    let id = &a.candidates.last().unwrap().id;
+    let mut prior = [BTreeSet::new(), BTreeSet::new(), BTreeSet::new()];
+    let mut polls = 0;
+    reject(&mut r, a.revision, budget(id, 64), || {
+        polls += 1;
+        polls >= 5
+    });
+    for n in [4, 12, 64] {
+        let v = if n == 4 {
+            a.clone()
+        } else {
+            apply(&mut r, budget(id, n))
+        };
+        assert_eq!(v.candidates.len(), base.candidates.len() + 1);
+        assert_eq!(&v.candidates[..base.candidates.len()], &base.candidates);
+        let mask = item(&v, id);
+        assert_eq!(mask.cells, first.cells);
+        let g = mask.guidance.as_ref().unwrap();
+        let mut unique = BTreeSet::new();
+        for (old, group) in prior.iter_mut().zip([&g.positive, &g.negative, &g.shared]) {
+            assert!(!group.is_empty());
+            assert!(old.iter().all(|s| group.contains(s)));
+            for &s in group {
+                assert!(unique.insert(s));
+                old.insert(s);
+            }
+        }
+        assert_eq!(unique.len(), n);
+        assert!(g.shared.iter().all(|&s| s % WIDTH == 6));
+        assert!(g.negative.iter().all(|&s| s % WIDTH > 6));
+        assert!(g.positive.iter().all(|&s| s % WIDTH < 6));
+        assert!(
+            g.positive
+                .iter()
+                .map(|s| s / (WIDTH * DEPTH))
+                .collect::<BTreeSet<_>>()
+                .len()
+                > 1
+        );
+        reject(&mut r, v.revision, budget(id, n), || false);
+        verify_replay(&v);
+    }
+    let last = r.view();
+    apply(&mut r, edit("undo", &[], &[]));
+    assert_eq!(
+        apply(&mut r, edit("redo", &[], &[])).candidates,
+        last.candidates
+    );
+    let done = apply(&mut r, edit("confirm", &[id], &[]));
+    reject(&mut r, done.revision, budget(id, 61), || false);
+}
+
+#[test]
+fn manual_pins_survive_growth_and_manual_geometry_stops_resampling() {
+    let mut r = Review::open(street(), || false).unwrap();
+    let original = apply(&mut r, hints(&[], &[FIRST, ROOF], &[NEXT], &[WALL]));
+    let id = &original.candidates.last().unwrap().id;
+    let grown = apply(&mut r, budget(id, 10));
+    let mask = item(&grown, id);
+    let g = mask.guidance.as_ref().unwrap();
+    assert!(g.positive.contains(&FIRST) && g.positive.contains(&ROOF));
+    assert!(g.negative.contains(&NEXT) && g.shared.contains(&WALL));
+    assert_eq!(g.positive.len() + g.negative.len() + g.shared.len(), 10);
+    assert_eq!(mask.cells, original.candidates[1].cells);
+    let spare = mask
+        .cells
+        .iter()
+        .copied()
+        .find(|s| !g.positive.contains(s) && !g.shared.contains(s))
+        .unwrap();
+    let edited = apply(&mut r, edit("subtract", &[id], &[spare]));
+    reject(&mut r, edited.revision, budget(id, 12), || false);
+    verify_replay(&edited);
+}

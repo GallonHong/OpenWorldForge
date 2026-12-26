@@ -1,5 +1,7 @@
 //! A bounded review of an immutable copy. References are X-fastest source slots,
 //! never positions in a filtered display list. The UI and MCP share this reducer.
+pub mod benchmark;
+mod prompts;
 mod trace;
 use owf_world::recognition::{
     Candidate, Scene, guided_cut_cancellable, guided_incomplete_cancellable, recognize_cancellable,
@@ -26,6 +28,8 @@ pub struct Input {
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct Action {
     pub op: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pin_budget: Option<usize>,
     pub ids: Vec<String>,
     pub slots: Vec<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -36,6 +40,12 @@ pub struct Action {
 }
 impl Action {
     fn validate_shape(&self) -> Result<()> {
+        if self
+            .pin_budget
+            .is_some_and(|n| self.op != "suggest" || !(1..=64).contains(&n))
+        {
+            return Err("仅自动点建议可指定 1 到 64 个总点数".into());
+        }
         if self.op != "guide" && (!self.negative.is_empty() || !self.shared.is_empty()) {
             return Err("排除点和共享点仅用于多点分割".into());
         }
@@ -55,6 +65,10 @@ pub struct Guidance {
     pub shared: Vec<usize>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub edited: bool,
+    // Rebuilt by replay. Repeated resampling cannot move the reference
+    // boundary. Only a user-supplied set of constraints starts a new run.
+    #[serde(skip)]
+    anchor: Option<std::sync::Arc<[usize]>>,
 }
 
 impl Guidance {
@@ -85,6 +99,8 @@ pub struct Item {
     pub guidance: Option<Guidance>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggested: Option<Guidance>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommended_pins: Option<usize>,
 }
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +117,7 @@ pub struct Review {
     scene: Scene,
     solid: BTreeSet<usize>,
     view: View,
+    benchmark_source: Option<benchmark::Source>,
 }
 fn normalize(cells: &mut Vec<usize>) {
     cells.sort_unstable();
@@ -127,6 +144,7 @@ impl Review {
         let mut out = Self {
             scene,
             solid,
+            benchmark_source: None,
             view: View {
                 revision: 0,
                 candidates: vec![],
@@ -282,6 +300,14 @@ impl Review {
                 .map(|(n, c)| Item {
                     id: id(n),
                     name: c.name,
+                    recommended_pins: matches!(c.kind.as_str(), "building" | "unit").then(|| {
+                        prompts::recommend(
+                            &c.cells,
+                            self.scene.size,
+                            c.kind == "unit"
+                                || c.suggested.as_ref().is_some_and(|s| !s.shared.is_empty()),
+                        )
+                    }),
                     kind: c.kind,
                     parent: under.clone().or_else(|| c.parent.map(id)),
                     cells: c.cells,
@@ -291,6 +317,7 @@ impl Review {
                     manual: under.is_some() && !a.automatic,
                     guidance: None,
                     suggested: c.suggested.map(|pins| Guidance {
+                        anchor: None,
                         positive: pins.positive,
                         negative: pins.negative,
                         shared: pins.shared,
@@ -311,7 +338,7 @@ impl Review {
             }
             if !matches!(
                 a.op.as_str(),
-                "guide" | "confirm" | "add" | "subtract" | "share"
+                "guide" | "suggest" | "confirm" | "add" | "subtract" | "share"
             ) {
                 return Err("多点分割不能与其他对象合并或拆分，请调整引导点".into());
             }
@@ -357,18 +384,74 @@ impl Review {
                     return Err("请选择一个自动分栋候选生成蒙版".into());
                 }
                 let mut draft = items[indices[0]].clone();
-                let pins = draft.suggested.take().ok_or("该候选没有自动引导点")?;
-                if draft.manual || !pins.consistent(&draft.cells) {
+                let mut pins = if let Some(n) = a.pin_budget {
+                    if draft.guidance.is_none()
+                        && (draft.manual || draft.recommended_pins.is_none())
+                    {
+                        return Err("请选择未修改的建筑或单元，也可以在蒙版中补点".into());
+                    }
+                    prompts::sample(items, indices[0], self.scene.size, n, &mut cancel)?
+                } else {
+                    draft.suggested.take().ok_or("该候选没有自动引导点")?
+                };
+                if !pins.consistent(&draft.cells) || draft.manual && draft.guidance.is_none() {
                     return Err("原分栋已修改，请改用手动打点".into());
                 }
-                // Copy the exact scan proposal first. Subsequent clicks refine
-                // a detached mask; the original candidate remains untouched.
-                draft.id = id(0);
-                draft.parent = None;
-                draft.guidance = Some(pins);
-                draft.manual = true;
-                draft.reasons.push("自动引导蒙版需要人工确认".into());
-                items.push(draft);
+                if draft.guidance.is_some() {
+                    let proposal = guided_cut_cancellable(
+                        &self.scene,
+                        &pins.positive,
+                        &pins.negative,
+                        &pins.shared,
+                        &mut cancel,
+                    )?;
+                    let anchor = pins
+                        .anchor
+                        .get_or_insert_with(|| draft.cells.as_slice().into());
+                    // Extra points sampled from a mask are not independent
+                    // evidence of ownership. Never let the unconstrained cut
+                    // leak through a road or remove a distant wing.
+                    let held = proposal.cells != draft.cells
+                        && (draft.incomplete
+                            || proposal.incomplete
+                            || !prompts::local_boundary(anchor, &proposal.cells, self.scene.size));
+                    let warning = "补点会改变过大范围或涉及截断，已保留原蒙版。请在漏选处加正点、邻楼加排除点，或扩大选区";
+                    if held {
+                        if !draft.reasons.iter().any(|r| r == warning) {
+                            draft.reasons.insert(0, warning.into());
+                        }
+                    } else if proposal.cells != draft.cells {
+                        draft.cells = proposal.cells;
+                        draft.reasons = proposal.reasons;
+                        draft.name = proposal.name;
+                        draft.kind = proposal.kind;
+                        draft.evidence = proposal.evidence;
+                    } else if proposal.incomplete && !draft.incomplete {
+                        draft.incomplete = true;
+                        draft.reasons.extend(proposal.reasons);
+                    }
+                    draft.recommended_pins = Some(prompts::recommend(
+                        &draft.cells,
+                        self.scene.size,
+                        !pins.shared.is_empty() || draft.kind == "unit",
+                    ));
+                    draft.guidance = Some(pins);
+                    draft.manual = true;
+                    if draft.reasons.is_empty() {
+                        draft.reasons.push("补点后的结果需要人工确认".into());
+                    }
+                    items[indices[0]] = draft;
+                } else {
+                    // Copy the exact scan proposal first. Subsequent clicks refine
+                    // a detached mask; the original candidate remains untouched.
+                    draft.id = id(0);
+                    draft.parent = None;
+                    draft.suggested = None;
+                    draft.guidance = Some(pins);
+                    draft.manual = true;
+                    draft.reasons.push("自动引导蒙版需要人工确认".into());
+                    items.push(draft);
+                }
             }
             "guide" => {
                 if indices.len() > 1 {
@@ -396,6 +479,11 @@ impl Review {
                 c.reasons.push("多点分割结果需人工确认".into());
                 let item = Item {
                     id: target.map_or_else(|| id(0), |i| items[i].id.clone()),
+                    recommended_pins: Some(prompts::recommend(
+                        &c.cells,
+                        self.scene.size,
+                        !a.shared.is_empty() || c.kind == "unit",
+                    )),
                     name: c.name,
                     kind: c.kind,
                     parent: None,
@@ -406,6 +494,7 @@ impl Review {
                     manual: !a.automatic,
                     suggested: None,
                     guidance: Some(Guidance {
+                        anchor: None,
                         positive: a.slots.clone(),
                         negative: a.negative.clone(),
                         shared: a.shared.clone(),

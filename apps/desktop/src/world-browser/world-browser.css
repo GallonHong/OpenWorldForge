@@ -536,6 +536,18 @@
 .wb-transfer select {
   max-width: min(250px, 100%);
 }
+.wb-district-size,
+.wb-extraction .wb-district-box {
+  color: var(--ui-text);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+.wb-extraction > .wb-row button:disabled {
+  color: var(--ui-muted);
+  background: var(--ui-panel);
+  cursor: not-allowed;
+}
 .wb-blockers {
   padding: 5px 2px;
   color: var(--ui-muted);

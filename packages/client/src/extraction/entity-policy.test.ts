@@ -281,7 +281,10 @@ it('isolates checkpoints for identical geometry, allows user geometry export but
   await strict.open();
   strict.close();
   expect(new Set(restore.mock.calls.map(([key]) => key)).size).toBe(4);
-  for (const [key] of restore.mock.calls) expect(key).toMatch(/^owf\.p134\.topology-v2\./);
+  for (const [key] of restore.mock.calls) {
+    expect(key).toMatch(/^owf\.p134\.topology-v3\./);
+    expect(key).not.toContain('topology-v2');
+  }
   expect(storeExtracted).not.toHaveBeenCalled();
 });
 it('retains Java entity NBT with the original encoder and guards both sides of a double chest after crop', async () => {

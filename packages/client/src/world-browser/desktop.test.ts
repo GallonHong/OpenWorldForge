@@ -5,6 +5,8 @@ import { Int32, write } from 'nbtify';
 import { expect, it, vi, beforeEach } from 'vitest';
 import { DesktopWorld, frame, tileBudget, surfaceOrder } from './desktop';
 import { digest } from './source';
+import { inspectDistrict } from './district';
+import { selectionSize, type ExtractionSelection } from './extraction';
 const ipc = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: ipc, isTauri: () => true }));
 const live = new AbortController().signal;
@@ -200,6 +202,54 @@ it('does not restore a matching Bedrock bookmark over a browse-only chunk', asyn
   await expect(verify(16)).resolves.toBeUndefined();
   session.close();
 });
+it('keeps the published source through district reads even if a background scan finishes between them', async () => {
+  const session = await bedrockSession();
+  const view = await session.jump(0, 0, false, live);
+  const scope: ExtractionSelection = {
+    bounds: [
+      [-80, 0, 0],
+      [79, 1, 0],
+    ],
+    subtract: [],
+  };
+  const start = gate(),
+    release = gate();
+  const requests: number[] = [];
+  ipc.mockImplementation(async (cmd, body) => {
+    if (cmd === 'inspect_district') {
+      expect(body.tiles).toHaveLength(2);
+      return { items: [], known: 320, holes: 0, blocked: 0, overlap: 4, tiles: 2 };
+    }
+    if (cmd !== 'world_window') return echo(cmd, body);
+    const { generation, token, extract } = metadata(body);
+    requests.push(extract.generation);
+    if (requests.length === 1) {
+      start.resolve();
+      await release.promise;
+    }
+    const size = selectionSize(extract);
+    const data = {
+      min: extract.bounds[0],
+      size,
+      palette: [{ id: 'minecraft:air' }],
+      cells: Array.from({ length: size[0] * size[1] * size[2] }, (_, i) => [i, 0]),
+      holes: [],
+      blocked: [],
+    };
+    return { generation, token, observation: { Ok: data } };
+  });
+  const before = session.stats();
+  const pending = inspectDistrict(session, view, scope, live, () => {});
+  await start.promise;
+  await session.scanWindow(1000, -1000, live);
+  release.resolve();
+  expect((await pending).district.known).toBe(320);
+  expect(session.stats()).toEqual(before);
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toBe(requests[1]);
+  session.close();
+});
+
 it('isolates surface scans, including cancellation and closing, from interactive generations', async () => {
   const session = await source();
   const original = await session.jump(0, 0, false, live);

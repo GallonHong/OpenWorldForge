@@ -12,6 +12,10 @@ import {
   loadCheckpoint,
   saveCheckpoint,
 } from '../../../../packages/client/src/extraction/checkpoint';
+import type {
+  BenchmarkReply,
+  BenchmarkRequest,
+} from '../../../../packages/client/src/extraction/benchmark';
 import { openGuide, type Connection } from './smart-mcp';
 import { extractionModes } from '../../../../packages/client/src/world-browser/extraction';
 import {
@@ -20,6 +24,7 @@ import {
 } from '../../../../packages/client/src/extraction/entity-policy';
 
 export type SmartCandidate = {
+  recommendedPins?: number;
   suggested?: { positive: number[]; negative: number[]; shared: number[] };
   guidance?: { positive: number[]; negative: number[]; shared: number[]; edited?: boolean };
   id: string;
@@ -47,6 +52,7 @@ export type SmartAction = {
     | 'redo'
     | 'scan';
   ids?: string[];
+  pinBudget?: number;
   slots?: number[];
   negative?: number[];
   shared?: number[];
@@ -110,6 +116,33 @@ export class SmartJob {
   private listeners = new Set<() => void>();
   private scope = '';
   private key = '';
+  private digest = '';
+  get snapshotDigest() {
+    return this.digest;
+  }
+  async benchmark(request: BenchmarkRequest, save = false): Promise<BenchmarkReply> {
+    const scope = this.scope,
+      { revision, busy, connection, undone } = this.state;
+    if (!scope || !revision || busy || connection || undone)
+      throw Error('请在就绪的本地批次中进行基准');
+    const { reference, assisted, score, pointCurve, path } = await invoke<
+      BenchmarkReply & { path?: string }
+    >('review_benchmark', {
+      scope,
+      revision,
+      request: { ...request, snapshotDigest: this.digest, save },
+    });
+    if (this.scope !== scope || revision !== this.state.revision)
+      throw Error('基准已过期，请重新评测');
+    const basename = save ? path?.split(/[\\/]/).pop() : undefined;
+    return {
+      reference,
+      assisted,
+      score,
+      ...(pointCurve ? { pointCurve } : {}),
+      ...(basename && /^benchmark-\d+\.json$/.test(basename) ? { basename } : {}),
+    };
+  }
   private connection?: Connection;
   private work?: AbortController;
   private checkpointWrite: Promise<void> = Promise.resolve();
@@ -203,6 +236,10 @@ export class SmartJob {
       scope: this.scope,
       restoreRevision,
       redoHistory,
+      benchmarkSource: {
+        snapshotDigest: this.digest,
+        restricted: this.src.restricted?.map(([i]) => i) ?? [],
+      },
       input: { min, size, cells, palette: this.palette, history },
     });
   }
@@ -239,7 +276,8 @@ export class SmartJob {
       if (scope !== this.scope) return;
       // Candidate ids are positional. Never replay older scan history against
       // a different building partition, including strict and editor snapshots.
-      this.key = 'owf.p134.topology-v2.' + hash;
+      this.digest = hash;
+      this.key = 'owf.p134.topology-v3.' + hash;
       let last = (!fresh ? await loadCheckpoint(this.key) : null) as Checkpoint | null;
       if (last?.version !== 1 || (await this.library.extractionUndone(last.batchId))) last = null;
       if (scope !== this.scope) return;

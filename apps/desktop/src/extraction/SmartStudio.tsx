@@ -14,6 +14,7 @@ import {
   Check,
   ChevronRight,
   CirclePause,
+  Clock3,
   Clipboard,
   Combine,
   FolderPlus,
@@ -41,20 +42,23 @@ import type { Snapshot } from '../../../../packages/client/src/extraction';
 import { SmartJob, explain, type SmartAction, type SmartCandidate } from './SmartJob';
 import { SmartSurface, chip } from './SmartSurface';
 import { SmartGuide } from './SmartGuide';
+import { PinBudget } from './PinBudget';
 import {
   entityReport,
   trainingWarning,
 } from '../../../../packages/client/src/extraction/entity-policy';
 import { EntityDetails, modeHint } from './EntityReport';
+import { BenchmarkWorkbench, BenchBar, useBenchmark } from './Benchmark';
 import './smart-studio.css';
 
 const kinds = { building: '建筑', unit: '店铺', space: '共用空间', object: '内饰', set: '组合' };
-type Props = { src: Snapshot; library: AssetLibraryStore; onClose: () => void };
+type Props = { src: Snapshot; library: AssetLibraryStore; onClose: () => void; blind?: boolean };
 
-export function SmartStudio({ src, library, onClose }: Props) {
+export function SmartStudio({ src, library, onClose, blind }: Props) {
   const job = useMemo(() => new SmartJob(src, library), [src, library]);
   const state = useSyncExternalStore(job.subscribe, job.getSnapshot);
   const { candidates, busy, revision, connection, stopped, undone, saved } = state;
+  const bench = useBenchmark(job, !!blind, onClose);
   const [choice, choose] = useState<string>();
   const [guide, setGuide] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -97,7 +101,8 @@ export function SmartStudio({ src, library, onClose }: Props) {
     children.find((c) => point !== undefined && c.cells.includes(point)) ??
     children.find((c) => c.id === remembered.current.get(active?.id ?? '')) ??
     children[0];
-  const locked = !revision || busy || stopped || undone || granting;
+  const locked =
+    !revision || busy || stopped || undone || granting || bench.paused || !!bench.trial?.busy;
   const current = active ? [active.id] : [];
   const lineage: SmartCandidate[] = [];
   for (let item = active; item; item = candidates.find((c) => c.id === item?.parent))
@@ -141,6 +146,7 @@ export function SmartStudio({ src, library, onClose }: Props) {
     focusCanvas();
     void run(async () => {
       const next = await job.edit(action);
+      bench.record(action.op, candidates, next.candidates);
       const added = next.candidates.find((n) => !candidates.some((c) => c.id === n.id));
       if (
         action.op === 'suggest' ||
@@ -152,7 +158,7 @@ export function SmartStudio({ src, library, onClose }: Props) {
           setGuide(true);
           setFilter(false);
           setCreating(false);
-          choose(action.op === 'undo' ? applied.ids?.[0] : added?.id);
+          choose(action.op === 'undo' ? applied.ids?.[0] : (added?.id ?? applied.ids?.[0]));
           setPoints([]);
           return;
         }
@@ -247,9 +253,11 @@ export function SmartStudio({ src, library, onClose }: Props) {
       candidates.find((c) => c.id === id)?.parent ===
       candidates.find((c) => c.id === selected[0])?.parent,
   );
+  if (bench.trial && !bench.assisted)
+    return <BenchmarkWorkbench job={job} control={bench} onClose={bench.close} />;
   return (
     <>
-      <Dialog title="智能识别工作台" onClose={onClose}>
+      <Dialog title="智能识别工作台" onClose={bench.assisted ? bench.close : onClose}>
         <div
           ref={studio}
           className="smart-studio"
@@ -263,12 +271,21 @@ export function SmartStudio({ src, library, onClose }: Props) {
           data-undone={undone}
           onKeyDown={shortcut}
         >
-          <div className="smart-row smart-head">
+          {bench.assisted && <BenchBar control={bench} active={active} blocked={blocked} />}
+          <div className="smart-row smart-head" inert={bench.paused || !!bench.trial?.busy}>
             <strong title={src.source.displayName}>{src.source.displayName}</strong>
             <span>
               {src.size.join(' × ')} · {job.blocks.length.toLocaleString()} 格
             </span>
             <span className="smart-space" />
+            <ToolButton
+              icon={Clock3}
+              label="人工基准"
+              compact={false}
+              disabled={locked || !!connection || bench.assisted}
+              title={connection ? '请先停用 MCP 再开始人工基准' : '手工盲标或辅助计时，不自动保存'}
+              onClick={bench.open}
+            />
             <ToolButton
               label="三维蒙版"
               icon={Box}
@@ -319,7 +336,7 @@ export function SmartStudio({ src, library, onClose }: Props) {
               label={connection ? '停用 MCP' : '启用 MCP'}
               title={connection ? '停用 MCP 并撤销整个提取窗口的访问授权' : grantText}
               active={!!connection}
-              disabled={!connection && locked}
+              disabled={bench.assisted || (!connection && locked)}
               onClick={toggleMcp}
             />
           </div>
@@ -348,7 +365,7 @@ export function SmartStudio({ src, library, onClose }: Props) {
               />
             </div>
           )}
-          <div className="smart-body">
+          <div className="smart-body" inert={bench.paused || !!bench.trial?.busy}>
             <div className="smart-left">
               {guide && (
                 <SmartGuide
@@ -590,16 +607,6 @@ export function SmartStudio({ src, library, onClose }: Props) {
                       {kinds[active.kind]} · {active.name}
                     </strong>
                     <span className="smart-space" />
-                    {active.suggested && !active.manual && (
-                      <ToolButton
-                        label="用自动点生成蒙版"
-                        icon={Box}
-                        compact
-                        title="在副本上继续修正自动分栋，保留原候选"
-                        disabled={locked}
-                        onClick={() => edit({ op: 'suggest', ids: current })}
-                      />
-                    )}
                     <ToolButton
                       label="确认当前"
                       icon={Check}
@@ -619,6 +626,12 @@ export function SmartStudio({ src, library, onClose }: Props) {
                       onClick={() => edit({ op: 'confirm', ids: current })}
                     />
                   </div>
+                  <PinBudget
+                    key={active.id + '-' + revision}
+                    item={active}
+                    disabled={locked}
+                    onEdit={edit}
+                  />
                   {src.mode && report && (
                     <div className="smart-entity">
                       <EntityDetails src={src} report={report} />
@@ -659,25 +672,25 @@ export function SmartStudio({ src, library, onClose }: Props) {
             <ToolButton
               label="新建批次"
               icon={Plus}
-              disabled={busy || granting}
+              disabled={bench.assisted || busy || granting}
               onClick={() => setAsk('new')}
             />
             <ToolButton
               label="撤回本批"
               icon={RotateCcw}
-              disabled={busy || !revision || undone}
+              disabled={bench.assisted || busy || !revision || undone}
               onClick={() => setAsk('undo')}
             />
             <ToolButton
               label="停止"
               icon={CirclePause}
-              disabled={!revision || stopped || undone}
+              disabled={bench.assisted || !revision || stopped || undone}
               onClick={() => void run(() => job.stop())}
             />
             <ToolButton
               label="继续"
               icon={Play}
-              disabled={!revision || busy || undone}
+              disabled={bench.assisted || !revision || busy || undone}
               onClick={() => void run(() => job.resume())}
             />
             <span className="smart-space" />
@@ -730,6 +743,7 @@ export function SmartStudio({ src, library, onClose }: Props) {
               onClick={() => void run(() => job.store(selected))}
             />
           </div>
+          {bench.paused && <div className="bench-cover">计时已暂停</div>}
         </div>
       </Dialog>
       {logs && (

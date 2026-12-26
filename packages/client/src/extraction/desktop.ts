@@ -3,6 +3,7 @@ export { Channel } from '@tauri-apps/api/core';
 type Command =
   | 'start_recognition'
   | 'save_mask_trace'
+  | 'review_benchmark'
   | 'review_candidates'
   | 'end_recognition'
   | 'extraction_mcp_open'

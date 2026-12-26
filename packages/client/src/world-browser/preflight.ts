@@ -25,6 +25,7 @@ export type Outline = {
   notes: string[];
   incomplete: boolean;
   adjustment?: ExtractionSelection;
+  restricted?: number;
   label: string;
   reason?: string;
 };
@@ -171,6 +172,27 @@ export function describeObservation(
 }
 
 let generationClock = 0;
+export async function inspectionRequest<T>(
+  command: 'inspect_observation' | 'inspect_district',
+  payload: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<T> {
+  signal.throwIfAborted();
+  const generation = (generationClock = Math.max(Date.now() * 1000, generationClock + 1));
+  const cancel = () => {
+    void invoke('cancel_observation', { generation }).catch(() => {});
+  };
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const result = await invoke<T>(command, { ...payload, generation });
+    signal.throwIfAborted();
+    if (generation !== generationClock) throw Error('预检结果已过期，请重新检查。');
+    return result;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
 export async function inspectColumns(
   data: ObservedWindow,
   scope: ExtractionSelection,
@@ -181,28 +203,24 @@ export async function inspectColumns(
   if (!data.cells.some(([, id]) => id))
     return { ...describeObservation(data, scope, []), note: '没有可供识别的实心方块。' };
   let rows: Candidate[];
-  const generation = (generationClock = Math.max(Date.now() * 1000, generationClock + 1));
-  const cancel = () => {
-    void invoke('cancel_observation', { generation }).catch(() => {});
-  };
-  signal.addEventListener('abort', cancel, { once: true });
   try {
-    const result = await invoke<{ candidates: Candidate[] }>('inspect_observation', {
-      generation,
-      input: {
-        min: data.min,
-        size: data.size,
-        cells: data.cells,
-        palette: data.palette.map(brushState),
+    const result = await inspectionRequest<{ candidates: Candidate[] }>(
+      'inspect_observation',
+      {
+        input: {
+          min: data.min,
+          size: data.size,
+          cells: data.cells,
+          palette: data.palette.map(brushState),
+        },
       },
-    });
+      signal,
+    );
     rows = result.candidates;
   } catch (e) {
     signal.throwIfAborted();
     if (!data.blocked.length && !data.restricted?.length) throw e;
     return { ...describeObservation(data, scope, []), note: '本次只定位了受阻方块。' + String(e) };
-  } finally {
-    signal.removeEventListener('abort', cancel);
   }
   signal.throwIfAborted();
   return describeObservation(data, scope, rows, view);

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const DIRS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 type Cells = BTreeSet<usize>;
+type Portals<'a> = BTreeMap<usize, &'a enclosure::storefront::Gate>;
 
 fn shift(g: &Grid, s: usize, dx: i32, dz: i32) -> Option<usize> {
     let [x, y, z] = g.point(s);
@@ -53,12 +54,21 @@ fn rooms(
     g: &Grid,
     active: &[bool],
     mass: &Candidate,
+    gates: &[enclosure::storefront::Gate],
     work: &mut Work,
 ) -> Result<Vec<Room>, String> {
+    let mut portals = Portals::new();
+    for gate in gates {
+        for &i in &gate.slots {
+            if portals.insert(i, gate).is_some() {
+                return Ok(vec![]);
+            }
+        }
+    }
     let mut walk = BTreeMap::new();
     for &s in &mass.cells {
         work.tick()?;
-        if !enclosure::footing(g, s) || !clear(g, s) {
+        if !enclosure::footing(g, s) || !clear(g, s) || portals.contains_key(&s) {
             continue;
         }
         let y = g.point(s)[1];
@@ -101,7 +111,7 @@ fn rooms(
         {
             continue;
         }
-        if let Some(r) = envelope(g, active, &zone, work)? {
+        if let Some(r) = envelope(g, active, &zone, &portals, work)? {
             out.push(r);
             if out.len() > MAX_GROUPS {
                 return Ok(vec![]);
@@ -146,6 +156,7 @@ fn envelope(
     g: &Grid,
     active: &[bool],
     zone: &BTreeMap<usize, i32>,
+    portals: &Portals<'_>,
     work: &mut Work,
 ) -> Result<Option<Room>, String> {
     let inner: Cells = zone.keys().copied().collect();
@@ -190,7 +201,17 @@ fn envelope(
     }
     for s in corners {
         let face = rim.get(&s);
-        let mut portal = false;
+        let gate = portals.get(&s).filter(|p| {
+            let (x, z) = p.inside;
+            p.height <= rise
+                && p.slots
+                    .iter()
+                    .all(|&k| shift(g, k, x, z).is_some_and(|j| inner.contains(&j)))
+        });
+        let mut portal = gate.is_some();
+        if let Some(gate) = gate {
+            entrances.insert(gate.slots[0]);
+        }
         let mut sealed = true;
         let mut any = false;
         for h in 0..=rise {
@@ -201,7 +222,7 @@ fn envelope(
                 shell.insert(k);
                 any = true;
             }
-            if h == 0 || h >= 3 {
+            if h == 0 || h >= gate.map_or(3, |p| p.height) {
                 sealed &= active[k];
             }
         }
@@ -211,7 +232,8 @@ fn envelope(
             certain &= any && sealed && jamb(g, s);
             continue;
         }
-        if let Some(&[(dx, dz)]) = face.map(Vec::as_slice)
+        if !portal
+            && let Some(&[(dx, dz)]) = face.map(Vec::as_slice)
             && entry(g, s)
             && active[s]
             && active[s + 3 * g.plane]
@@ -368,13 +390,14 @@ pub(super) fn recover(
     old: &[Candidate],
     parent: usize,
     ordinal: usize,
+    gates: &[enclosure::storefront::Gate],
     work: &mut Work,
 ) -> Result<Option<Vec<Candidate>>, String> {
     let mass = &old[0];
     if mass.cells.len() < 64 {
         return Ok(None);
     }
-    let rooms = rooms(g, active, mass, work)?;
+    let rooms = rooms(g, active, mass, gates, work)?;
     let bodies = stacks(g, rooms, work)?;
     if bodies.len() < 2 {
         return Ok(None);

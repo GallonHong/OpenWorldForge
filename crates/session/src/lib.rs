@@ -2,6 +2,7 @@
 use serde::Serialize;
 pub mod block_eligibility;
 pub mod build_strokes;
+pub mod district;
 pub mod editing;
 mod landscape_mesh;
 pub mod project_origin;

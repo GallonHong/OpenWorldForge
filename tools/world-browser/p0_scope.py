@@ -2,6 +2,14 @@
 
 Raw IPC frames stay in memory. Keep the local manifest and per-window report
 outside the repository. No paths or coordinates are needed in the QA document.
+
+For the district action pass a private JSON array. Each item has platform
+(Java or Bedrock), bounds (inclusive XYZ corners), and optional subtract boxes.
+Run separately per platform. Requires Node.js 24 and workspace dependencies.
+The paired observations are from the same immutable window; orderStable checks
+the entire public inspection response, not a hidden asset mask. readMs starts
+after publishing the initial window and includes tile encoding; inspectMs only
+times the first native analysis. Neither measures interactive extraction time.
 """
 
 import argparse
@@ -77,17 +85,18 @@ def window(source, center):
     return frame(dict(generation=2, token=1, center=center, mesh=False, records=records), parts)
 
 
-def invoke(exe, opened, view, bounds=(), **options):
+def invoke(exe, opened, view, bounds=(), extra_frames=(), **options):
     env = {k:v for k,v in os.environ.items() if not k.startswith("OWF_LOCAL_")}
     env["OWF_LOCAL_REVIEW"] = json.dumps(bounds)
     env.update({"OWF_LOCAL_" + k.upper(): str(v) for k,v in options.items()})
     result = subprocess.run([str(exe), "--ignored", "--nocapture", "--exact", "review_loaded_window"],
-                            input=prefix(opened)+prefix(view), env=env, capture_output=True, timeout=240)
+                            input=prefix(opened)+prefix(view)+b"".join(map(prefix,extra_frames)),
+                            env=env, capture_output=True, timeout=240)
     if result.returncode:
         raise RuntimeError("Native QA failed; verify the local inputs and test executable")
     for line in result.stdout.decode("utf8").splitlines():
         kind, _, data = line.partition(" ")
-        if kind in ("columns","index","surface","review","observation","audit","relation","guide","migration"):
+        if kind in ("columns","index","surface","review","observation","audit","relation","guide","migration","district","pins"):
             yield kind, json.loads(data)
 
 
@@ -289,7 +298,7 @@ def migration(source, exe, manifest):
         print(json.dumps(dict(mode=mode, frames=len(data), **totals)), flush=True)
 
 
-def measure(source,exe,manifest,observe):
+def measure(source,exe,manifest,observe,pins=False):
     opened=open_world(source)
     data=json.loads(manifest.read_text(encoding="utf8"))
     prior = []
@@ -298,8 +307,10 @@ def measure(source,exe,manifest,observe):
         bounds=item["bounds"]
         if identity(opened,view,bounds)!=item["digest"]:
             raise ValueError(f"Source or scope changed in window {n}")
-        events = list(invoke(exe, opened, view, [bounds], audit=1, relation=1,
-                             **({"observe":1} if observe else {})))
+        options = {"observe":1} if observe else {}
+        if pins:
+            options["pins"] = 1
+        events = list(invoke(exe, opened, view, [bounds], audit=1, relation=1, **options))
         results = dict(events)
         review=results["review"]
         if review["bounds"]!=bounds:
@@ -314,6 +325,8 @@ def measure(source,exe,manifest,observe):
         else:
             row.update(strictAccepted=1,counts=review["counts"],incomplete=review["incomplete"],
                        ready=review["ready"],pending=review["pending"])
+            if pins:
+                row["pinTrials"] = results["pins"]
             roots = [event for kind,event in events if kind == "audit"]
             shapes = [event for kind,event in events if kind == "relation"]
             if len(roots) != len(shapes):
@@ -415,16 +428,91 @@ def guide(source, exe, local):
             raise ValueError("Guided membership differs from the source comparison")
 
 
+
+def district_request(source, view, part, generation):
+    # Preserve the published Java prefix and include only missing chunks
+    # from this tile. The native read-only browser checks the prefix again.
+    n = struct.unpack_from("<I", view)[0]
+    header = json.loads(view[4:4+n])
+    center = header["center"]
+    chunks = []
+    payload = [view[4+n:]]
+    a, b = part["bounds"]
+    outside = any(abs(p[k]//16-center[j]) > 1 for p in (a, b)
+                  for j, k in enumerate((0, 2)))
+    if outside and source.is_dir():
+        for z in range(a[2]//16, b[2]//16+1):
+            for x in range(a[0]//16, b[0]//16+1):
+                if abs(x-center[0]) <= 1 and abs(z-center[1]) <= 1:
+                    continue
+                raw = record(source, x, z)
+                if raw is None:
+                    raise ValueError("Missing Java chunk in district")
+                chunks.append([[x, z], len(raw)])
+                payload.append(raw)
+    if sum(map(len, payload)) > 16 << 20:
+        raise ValueError("District tile exceeds the native 16 MiB input limit")
+    if outside:
+        header["district"] = chunks
+    header["extract"] = dict(part, generation=header["generation"], observe=True)
+    header["generation"] = generation
+    return frame(header, payload)
+
+
+def district(source, exe, manifest, mode):
+    opened = open_world(source)
+    platform = "Java" if source.is_dir() else "Bedrock"
+    rows = json.loads(manifest.read_text(encoding="utf-8-sig"))
+    matched = 0
+    for number, item in enumerate(rows, 1):
+        if item["platform"] != platform:
+            continue
+        matched += 1
+        scope = dict(bounds=item["bounds"], subtract=item.get("subtract", []))
+        if mode:
+            if mode != "lossless" and platform == "Java":
+                raise ValueError("Java only supports lossless mode")
+            scope.update(mode=mode, geometry=True)
+        proc = subprocess.run(["node", str(Path(__file__).with_name("p0-district.mjs"))],
+                              input=json.dumps(scope).encode(), capture_output=True, timeout=30)
+        if proc.returncode:
+            raise ValueError("Desktop district planner failed; check scope and Node.js 24")
+        parts = json.loads(proc.stdout)
+        if len(parts) < 2:
+            raise ValueError("Choose a district larger than one observation tile")
+        a, b = scope["bounds"]
+        center = [(a[i]+b[i])//32 for i in (0, 2)]
+        view = window(source, center)
+        extra = [district_request(source, view, part, i+3) for i, part in enumerate(parts)]
+        params = json.dumps(dict(bounds=scope["bounds"], tiles=len(parts)))
+        result = dict(invoke(exe, opened, view, extra_frames=extra, district=params))
+        if "district" not in result:
+            raise RuntimeError("No district report; rebuild the ignored native QA executable")
+        print(json.dumps(dict(number=number, platform=platform, **result["district"])), flush=True)
+    if not matched:
+        raise ValueError("No cases for the selected platform")
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=["freeze","measure","compare","guide","migration"])
+    parser.add_argument("action",choices=["freeze","measure","compare","guide","migration","district"])
     parser.add_argument("source",type=Path)
     parser.add_argument("exe",type=Path)
     parser.add_argument("manifest",type=Path)
     parser.add_argument("--observe",action="store_true")
+    parser.add_argument("--pins", action="store_true",
+                        help="Compare 4/8/12/16 suggested pins against each original mask")
+    parser.add_argument("--mode", choices=["lossless", "building", "training"],
+                        help="District geometry mode; omit for ordinary observation")
     parser.add_argument("--holdout",type=Path,help="Optional JSON array of XYZ seeds to exclude from discovery")
     args=parser.parse_args()
-    if args.action=="freeze":
+    if args.pins and args.action != "measure":
+        parser.error("--pins applies only to measure")
+    if args.mode and args.action != "district":
+        parser.error("--mode applies only to district")
+    if args.action=="district":
+        district(args.source, args.exe, args.manifest, args.mode)
+    elif args.action=="freeze":
         rows=list(discover(args.exe,args.source,1536 if args.source.is_dir() else 256))
         if args.source.is_file():
             rows+=list(expand(args.exe,args.source,rows))
@@ -437,7 +525,7 @@ def main():
     elif args.action=="compare":
         compare(args.source,args.exe,args.manifest)
     else:
-        measure(args.source,args.exe,args.manifest,args.observe)
+        measure(args.source,args.exe,args.manifest,args.observe,args.pins)
 
 
 if __name__=="__main__":

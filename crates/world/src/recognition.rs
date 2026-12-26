@@ -118,6 +118,7 @@ pub fn guided_incomplete_cancellable(
 }
 
 mod buildings;
+pub mod district;
 mod guided;
 mod interiors;
 mod partition;
@@ -129,10 +130,15 @@ const MAX_GROUPS: usize = 128;
 struct Work<'a> {
     cancel: &'a mut dyn FnMut() -> bool,
     steps: usize,
+    limit: usize,
 }
 impl<'a> Work<'a> {
     fn new(cancel: &'a mut dyn FnMut() -> bool) -> Result<Self, String> {
-        let mut w = Self { cancel, steps: 0 };
+        let mut w = Self {
+            cancel,
+            steps: 0,
+            limit: 8_388_608,
+        };
         w.tick()?;
         Ok(w)
     }
@@ -141,7 +147,7 @@ impl<'a> Work<'a> {
             return Err("已取消识别".into());
         }
         self.steps += 1;
-        if self.steps > 8_388_608 {
+        if self.steps > self.limit {
             return Err("分析超过计算预算，请缩小范围".into());
         }
         Ok(())

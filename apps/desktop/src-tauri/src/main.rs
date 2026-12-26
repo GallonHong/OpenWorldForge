@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod benchmark;
 mod construction;
 mod extraction;
 mod extraction_mcp;
@@ -537,8 +538,10 @@ fn main() {
             extraction_mcp::extraction_mcp_close,
             extraction_mcp::extraction_mcp_reply,
             recognition::start_recognition,
+            benchmark::review_benchmark,
             recognition::save_mask_trace,
             recognition::inspect_observation,
+            recognition::inspect_district,
             recognition::cancel_observation,
             recognition::review_candidates,
             recognition::end_recognition,

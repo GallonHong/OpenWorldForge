@@ -55,10 +55,34 @@ pub struct Studio {
     observation: Arc<AtomicU64>,
     observation_gate: Arc<Mutex<()>>,
     active: Arc<Mutex<Option<String>>>,
-    session: Arc<Mutex<Option<(String, Review)>>>,
+    pub(crate) session: Arc<Mutex<Option<(String, Review)>>>,
+}
+#[tauri::command]
+pub async fn inspect_district(
+    studio: tauri::State<'_, Studio>,
+    generation: u64,
+    bounds: [[i32; 3]; 2],
+    tiles: Vec<owf_session::district::ObservationTile>,
+) -> Result<owf_session::district::Inspection, String> {
+    let stamp = ticket(generation)?;
+    let state = studio.inner().clone();
+    if state.observation.fetch_max(stamp, Ordering::AcqRel) >= stamp {
+        return Err("街区分析已过期".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _worker = state
+            .observation_gate
+            .lock()
+            .map_err(|_| "预检服务不可用")?;
+        owf_session::district::inspect(bounds, tiles, || {
+            state.observation.load(Ordering::Acquire) != stamp
+        })
+    })
+    .await
+    .map_err(|_| "街区分析中断".to_owned())?
 }
 impl Studio {
-    fn stale(&self, scope: &str) -> bool {
+    pub(crate) fn stale(&self, scope: &str) -> bool {
         !self
             .active
             .lock()
@@ -72,6 +96,7 @@ pub async fn start_recognition(
     input: Input,
     restore_revision: Option<u32>,
     redo_history: Option<Vec<Action>>,
+    benchmark_source: Option<owf_session::recognition::benchmark::Source>,
 ) -> Result<View, String> {
     if scope.is_empty() || scope.len() > 100 {
         return Err("识别会话无效".into());
@@ -80,6 +105,9 @@ pub async fn start_recognition(
     *state.active.lock().map_err(|_| "识别服务不可用")? = Some(scope.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let mut review = Review::open(input, || state.stale(&scope))?;
+        if let Some(source) = benchmark_source {
+            review.set_benchmark_source(source)?;
+        }
         if let Some(revision) = restore_revision {
             review.restore_revision(revision)?;
         }

@@ -3,6 +3,10 @@
 //! Set OWF_LOCAL_REVIEW to [] for surface diagnostics or an array of inclusive
 //! [[x,y,z],[x,y,z]] bounds to review. Never persist source data or a snapshot.
 //! The optional OWF_LOCAL_GUIDE input is supplied by p0_scope.py guide.
+#[path = "p0_local_recognition/district.rs"]
+mod district_qa;
+#[path = "p0_local_recognition/pins.rs"]
+mod pins;
 use owf_formats::structure::{BedrockStructure, CellValue, NbtValue};
 use owf_session::editing::extraction::bedrock_copy;
 use owf_session::recognition::{Action, Input, Item, Review};
@@ -113,6 +117,11 @@ fn review_loaded_window() {
     }
     let raw = request(MAX_WINDOW);
     let window = browser.window(&raw).unwrap();
+    if let Ok(plan) = std::env::var("OWF_LOCAL_DISTRICT") {
+        district_qa::check(&browser, &plan);
+        browser.close(opened.token).unwrap();
+        return;
+    }
     let mut status = BTreeMap::new();
     let mut heights = BTreeMap::new();
     for tile in &window.tiles {
@@ -299,9 +308,12 @@ fn review_loaded_window() {
                 "review {}",
                 json!({"bounds":b,"rejected":e,"stage":"recognition"})
             ),
-            Ok(review) => {
+            Ok(mut review) => {
                 let view = review.view();
                 let items = &view.candidates;
+                if std::env::var_os("OWF_LOCAL_PINS").is_some() {
+                    println!("pins {}", pins::compare(&mut review, items));
+                }
                 if let Some((min, size, grid, palette)) = audit {
                     for item in items
                         .iter()

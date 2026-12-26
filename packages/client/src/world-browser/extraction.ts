@@ -53,7 +53,7 @@ const bounded = (p: unknown, length: number): p is number[] =>
   p.length === length &&
   p.every((n) => Number.isInteger(n) && n >= -2147483648 && n <= 2147483647);
 
-export function selectionSize({ bounds, subtract, mode, geometry }: ExtractionSelection): XYZ {
+function checkedSize({ bounds, subtract, mode, geometry }: ExtractionSelection): XYZ {
   if (
     (mode !== undefined && (!Object.hasOwn(extractionModes, mode) || typeof mode !== 'string')) ||
     (geometry !== undefined && typeof geometry !== 'boolean') ||
@@ -78,10 +78,23 @@ export function selectionSize({ bounds, subtract, mode, geometry }: ExtractionSe
   if (subtract.some(([c, d]) => c.some((v, k) => v < a[k]! || d[k]! > b[k]!)))
     throw new Error('扣除范围须位于选区内');
   const size = a.map((v, k) => b[k]! - v + 1) as XYZ;
-  if (size[1] > 512 || size[0] * size[1] * size[2] > 65536 || size[0] > 128 || size[2] > 128)
-    throw new Error('选区最多 65,536 格，水平各轴最多 128 格，高度最多 512 格');
   if ([a[0], a[2], b[0], b[2]].some((v) => Math.abs(v) > 30_000_000))
     throw new Error('选区超出世界坐标范围');
+  return size;
+}
+
+export function selectionSize(selection: ExtractionSelection): XYZ {
+  const size = checkedSize(selection);
+  if (size[1] > 512 || size[0] * size[1] * size[2] > 65536 || size[0] > 128 || size[2] > 128)
+    throw new Error('选区最多 65,536 格，水平各轴最多 128 格，高度最多 512 格');
+  return size;
+}
+
+/** Read-only context. Never substitute this for the individual extraction budget. */
+export function districtSize(selection: ExtractionSelection): XYZ {
+  const size = checkedSize(selection);
+  if (size[1] > 512 || size[0] * size[1] * size[2] > 1_000_000 || size[0] > 256 || size[2] > 256)
+    throw new Error('街区分析最多 1,000,000 格，水平各轴最多 256 格，高度最多 512 格');
   return size;
 }
 

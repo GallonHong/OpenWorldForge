@@ -309,7 +309,7 @@ pub(super) fn cut(
 /// is not presumed interior. Within one wall or floor/roof column, a missing
 /// observation is never filled in, even when not immediately next to a solid.
 pub(super) fn incomplete(g: &Grid, members: &[usize], work: &mut Work) -> Result<bool, String> {
-    if members.is_empty() || members.len() > MAX_CELLS {
+    if members.is_empty() || members.len() > g.solids.len() {
         return Err("候选为空或引用数量超过预算".into());
     }
     let mut seen = vec![false; g.slots.len()];

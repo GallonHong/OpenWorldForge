@@ -83,7 +83,19 @@ impl Review {
         &self,
         id: &str,
         revision: u32,
+        cancel: impl FnMut() -> bool,
+    ) -> Result<MaskTrace> {
+        self.replay_mask_trace(id, revision, cancel, |_, _, _, _| Ok(()))
+    }
+
+    /// Observe the actual per-action candidates before converting slots into
+    /// world positions. Callers must discard intermediate results on any error.
+    pub(super) fn replay_mask_trace(
+        &self,
+        id: &str,
+        revision: u32,
         mut cancel: impl FnMut() -> bool,
+        mut visit: impl FnMut(usize, &'static str, &Action, &Item) -> Result<()>,
     ) -> Result<MaskTrace> {
         if self.view.revision != revision {
             return Err("标注已更新，请重新选择".into());
@@ -133,14 +145,16 @@ impl Review {
             if changes > 1_048_576 {
                 return Err("本次蒙版变化记录过长，请分批导出".into());
             }
+            let source = if a.automatic || a.op == "suggest" {
+                "automatic"
+            } else {
+                "human"
+            };
+            visit(step, source, a, candidate)?;
             steps.push(Interaction {
                 step,
                 action: a.op.clone(),
-                source: if a.automatic || a.op == "suggest" {
-                    "automatic"
-                } else {
-                    "human"
-                },
+                source,
                 positive: g.positive.iter().map(at).collect(),
                 negative: g.negative.iter().map(at).collect(),
                 shared: g.shared.iter().map(at).collect(),
