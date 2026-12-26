@@ -24,6 +24,7 @@ import {
 } from '../../../../packages/client/src/extraction/entity-policy';
 
 export type SmartCandidate = {
+  floors?: number;
   recommendedPins?: number;
   suggested?: { positive: number[]; negative: number[]; shared: number[] };
   guidance?: { positive: number[]; negative: number[]; shared: number[]; edited?: boolean };
@@ -278,7 +279,7 @@ export class SmartJob {
       // Candidate ids are positional. Never replay older scan history against
       // a different building partition, including strict and editor snapshots.
       this.digest = hash;
-      this.key = 'owf.p134.topology-v3.' + hash;
+      this.key = 'owf.p134.topology-v4.' + hash;
       let last = (!fresh ? await loadCheckpoint(this.key) : null) as Checkpoint | null;
       if (last?.version !== 1 || (await this.library.extractionUndone(last.batchId))) last = null;
       if (scope !== this.scope) return;

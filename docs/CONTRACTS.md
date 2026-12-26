@@ -61,6 +61,12 @@
 - 每片为 `{min,size,palette,values,restricted?}`。X 最快，`values` 全长，0 是显式空气，正数为调色板索引，−1 为扣除，−2 为受阻未知。可识别但不能直接迁移的实心格另列在 `restricted`。各片必须连通、完整覆盖，重叠位置的方块状态、扣除和限制必须一致。
 - 只读返回 `{items,known,holes,blocked,overlap,tiles}`，每项包含 `id,parent,kind,name,count,box,incomplete,restricted,notes`。ID 仅在本次分析中定位，不能用作候选 ID 提交或保存。回框后必须重新走单件读取、实体检查和识别。见[测试和范围](qa/P0-DISTRICT.md)。
 
+### 自动补读与分层候选
+
+- `autoScope` 只在地图提取面板主动选择「自动扩框并核对」后运行。在授权 MCP 前按中心附近的原始楼栋，使用实际成员在世界坐标中的交集跟踪目标，最多补读三次。各次保持旧框、扣除、模式及完整重叠区状态，单次仍为 65,536 格上限。若外扩引起重叠冲突，丢弃全部扩框结果。只有再次观察原框与起始数据一致，才允许重新核对原框。受阻、超预算、截断和归属未决仍分别处理。
+- 返回的 `selection`、`rounds`、`reason` 只描述选框。会话在该框另做正式提取，交接工作台时复查指纹。扩框不会续用上一次会话、蒙版或授权。MCP 的三个动作均不能触发跨窗口读取。
+- 局部分层候选可附 `floors`，表示从观察数据得到的层数。仅在有待核楼栋、没有未知格的场景中补充，原有楼栋和子单元保留。相邻实体、共用地面及悬挑连接不自动获得某一栋的归属。新候选与公共铺面默认待核。
+
 ### 三维蒙版与本地纠错记录
 
 - 可选的候选 `suggested` 使用原窗口的 `positive`、`negative`、`shared` 索引。用户发起 `op="suggest"` 并给出一个原候选 ID，无需附带点位。Rust 复制原候选的成员与约束，新蒙版独立待核，不覆盖原件。撤销与重做保持原始分支。轨迹中建议步骤的来源为 `automatic`。MCP 可以经对象详情读取对应的 `suggestedPins` 世界坐标并使用 `guide_mask`，也可使用下述编号路径。
@@ -68,7 +74,8 @@
 - `review` 按实际成员计算增删、触边、孤立部件和顶底柱差异。原候选只作为对照，`consistent` 不等于批准。重复操作返回原回执，若修订已改变，蒙版回执额外带 `stale=true` 与 `currentRevision`。不得沿用此时可能已被复用的编号。
 - 候选与 MCP 对象详情可返回 `recommendedPins`。仅桌面人工发起的 `suggest` 接受可选 `pinBudget`，整数 1–64，表示三类点的目标总数。未修改的建筑或单元生成独立副本。未确认且未逐格改动的引导蒙版可在原位增加点数，不得覆写旧点。实际数量以返回的 `guidance` 三组长度为准。自动动作、过期修订、无效数量和无可用位置均不改历史。
 - 连续自动补点以开始补点的蒙版为基线。只接受完整范围内的一格相邻边界变化，累计增删格的对称差最多为基线的 10%。超限时保留原成员与新增点，提示手动修正。基线仅在会话中维护，撤销、重做和恢复由动作重建。人工重新提交三类点后可重新指定目标范围。
-- 有模式的标注在 `source` 中附带 `mode` 与非空的 `restricted`、`stripped` 和 `entityTypes`。这些索引保留局部上下文，确认集合不得包含受阻格，标注不写入实体 NBT。工作台使用 `owf.p134.topology-v3` 的新断点命名空间，旧分栋 ID 不重放到新边界，旧断点不自动迁移。
+- 在 `observe(targetId)` 和 `review` 的 `questions` 中，`priority` 从 1 开始，`regionSize` 是待判断区域的实心格数，`reason` 说明该处的歧义。最多 5 个真实格，沿用同一套编号。优先级不代表概率，调用者自行决定采纳、改变角色或跳过。当前快照和修订下的点才可使用，历史重放时按原位置重新生成。
+- 有模式的标注在 `source` 中附带 `mode` 与非空的 `restricted`、`stripped` 和 `entityTypes`。这些索引保留局部上下文，确认集合不得包含受阻格，标注不写入实体 NBT。工作台使用 `owf.p134.topology-v4` 的新断点命名空间，旧分栋 ID 不重放到新边界，旧断点不自动迁移。
 - `start_recognition` 可绑定 `benchmarkSource={snapshotDigest,restricted}`。`review_benchmark` 只接受当前会话、修订和匹配快照，按[本地人工基准](qa/P0-BENCHMARK.md)返回或另存 `owf-benchmark-v1`。手工参考的 `exposure` 为 `blind`、`practice` 或 `unknown`。可选 `assisted.pins` 为最终三类点数和总数。`pointCurve` 只含可安全重放的实际引导步骤，未记录的点数不补算。基准文件不携带原始世界、调色板或方块实体内容。
 
 - `review_candidates` 新增 `op="guide"`。空 `ids` 创建独立候选，单个蒙版 ID 在原位细化。每次提交全部约束，`slots` 为正点，`negative` 为排除点，`shared` 为共享点。后两者缺省为空。至少一个正点，合计不超过 64 个已观测实心格，三组独立且不重复。三维视口和 [MCP](qa/P1-34-MCP.md#三维蒙版) 在同一个会话中求解。

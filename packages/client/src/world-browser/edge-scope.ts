@@ -21,7 +21,7 @@ export function intersection(a: ExtractionBox, b: ExtractionBox): ExtractionBox 
 
 // Compare world coordinates and actual states, never window-local palette
 // indices. Entity payloads stay out of this geometry-only consistency check.
-function snapshot(data: ObservedWindow, scope: ExtractionSelection) {
+export function snapshot(data: ObservedWindow, scope: ExtractionSelection) {
   validateObservation(data, scope);
   const [w, h, d] = data.size;
   const [x, y, z] = data.min;
@@ -38,7 +38,7 @@ function snapshot(data: ObservedWindow, scope: ExtractionSelection) {
   };
 }
 
-function matches(a: ReturnType<typeof snapshot>, b: ReturnType<typeof snapshot>) {
+export function matches(a: ReturnType<typeof snapshot>, b: ReturnType<typeof snapshot>) {
   const common = intersection(a.bounds, b.bounds);
   if (!common) return;
   const [lo, hi] = common;

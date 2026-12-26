@@ -200,3 +200,32 @@ fn sparse_large_frame_uses_the_same_number_on_both_sides_of_the_protocol() {
     assert_eq!(feedback["verdict"], "reframe");
     assert!(feedback["boundary"]["adjacentUnknown"].as_u64().unwrap() > 0);
 }
+
+#[test]
+fn ranked_questions_are_actionable_and_move_after_a_label() {
+    let mut r = Review::open(street(), || false).unwrap();
+    let src = r.view().candidates[1].clone();
+    let frame = r.advice(1, Some(&src.id), None, || false).unwrap();
+    let questions = frame["questions"].as_array().unwrap();
+    assert_eq!(questions[0]["priority"], 1);
+    let wall = questions.iter().find(|q| q["role"] == "shared").unwrap();
+    assert_eq!(wall["regionSize"], 54);
+    let s = wall["id"].as_u64().unwrap() as usize - 1;
+    let mut a = point(&src.id, &[pick(&frame, "positive")], 2);
+    a.shared = vec![s];
+    let after = apply(&mut r, a);
+    let mask = after.candidates.last().unwrap();
+    assert_eq!(mask.cells, src.cells);
+    let rated = r
+        .advice(2, Some(&src.id), Some(&mask.id), || false)
+        .unwrap();
+    let follow = rated["questions"].as_array().unwrap();
+    assert!(!follow.is_empty() && follow.len() <= 5);
+    assert!(follow.iter().all(|q| q["id"] != wall["id"]));
+    let mut order = BTreeSet::new();
+    for (i, q) in follow.iter().enumerate() {
+        assert_eq!(q["priority"], i + 1);
+        assert!(order.insert(q["id"].as_u64().unwrap()));
+    }
+    verify_replay(&after);
+}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Scissors, X } from 'lucide-react';
+import { Expand, Scissors, X } from 'lucide-react';
 import { ToolButton } from '@owf/ui';
 import type { XYZ } from '@owf/client';
 import {
@@ -14,7 +14,11 @@ import {
   type WindowBookmark,
   type WorldExtraction,
 } from '../../../../packages/client/src/world-browser';
-import type { BrowserView } from '../../../../packages/client/src/world-browser/desktop';
+import type {
+  BrowserView,
+  DesktopWorld,
+} from '../../../../packages/client/src/world-browser/desktop';
+import { autoScope } from '../../../../packages/client/src/world-browser/auto-scope';
 import { suggestHeight } from '../../../../packages/client/src/world-browser/estimate';
 import type { RoofScope } from '../../../../packages/client/src/world-browser/roof-scope';
 import type { Inspection, Outline } from '../../../../packages/client/src/world-browser/preflight';
@@ -24,6 +28,27 @@ import { entityReport } from '../../../../packages/client/src/extraction/entity-
 import { EntityDetails, modeHint } from '../extraction/EntityReport';
 
 const storageKey = 'owf.browser.selection.v1';
+type Expansion = Awaited<ReturnType<typeof autoScope>>;
+type Checked = { snapshot: WorldExtraction; expansion?: Expansion };
+
+// Publish a replacement box only after the same live reader verifies the full
+// selection. No intermediate observation can be opened as a workbench source.
+export async function checkAutoScope(
+  reader: Pick<DesktopWorld, 'observe' | 'extract'>,
+  view: BrowserView,
+  scope: ExtractionSelection,
+  signal: AbortSignal,
+  onVerify: () => void,
+) {
+  signal.throwIfAborted();
+  const expansion = await autoScope(reader, view, scope, signal);
+  signal.throwIfAborted();
+  onVerify();
+  const snapshot = await reader.extract(view, expansion.selection, signal);
+  signal.throwIfAborted();
+  return { snapshot, expansion };
+}
+
 export interface ExtractionControls {
   pickRoof?: (point: Pair) => void;
   inspection?: Inspection;
@@ -104,6 +129,9 @@ export function useWorldExtraction(
   tools?: {
     map: boolean;
     bedrock: boolean;
+    auto: (
+      scope: ExtractionSelection,
+    ) => Promise<Awaited<ReturnType<typeof checkAutoScope>> | undefined>;
     expand: (scope: ExtractionSelection, item: Outline) => Promise<ExtractionSelection | undefined>;
     locate: (point: Pair) => Promise<RoofScope | undefined>;
     inspect: (scope: ExtractionSelection) => Promise<Inspection | undefined>;
@@ -124,13 +152,19 @@ export function useWorldExtraction(
   const [open, setOpen] = useState(false);
   const [cutting, setCutting] = useState(false);
   const [selection, setSelection] = useState<ExtractionSelection>();
-  const [check, setCheck] = useState<WorldExtraction>();
+  const [checked, setChecked] = useState<Checked>();
+  const autoResult = useRef<HTMLParagraphElement>(null);
+  const check = checked?.snapshot;
   const [notice, setNotice] = useState('');
   useEffect(() => {
-    setCheck(undefined);
+    if (checked?.expansion) autoResult.current?.scrollIntoView({ block: 'nearest' });
+  }, [checked]);
+  useEffect(() => {
+    setChecked(undefined);
     setNotice('');
     setInspection(undefined);
     setPrevious(undefined);
+    setBefore(undefined);
   }, [view]);
   useEffect(() => {
     if (!tools?.map) setRoof(false);
@@ -141,7 +175,7 @@ export function useWorldExtraction(
     setRoof(false);
     setBefore(undefined);
     setSelection(value);
-    setCheck(undefined);
+    setChecked(undefined);
     setNotice('');
   }
   function draw(box: ExtractionBox, subtract = cutting) {
@@ -186,7 +220,7 @@ export function useWorldExtraction(
   }
   async function inspect(wide: boolean) {
     if (!tools || busy || !selection) return;
-    setCheck(undefined);
+    setChecked(undefined);
     setNotice('');
     setInspection(undefined);
     setRoof(false);
@@ -195,6 +229,21 @@ export function useWorldExtraction(
       setInspection(next);
       setWhich(0);
     }
+  }
+  async function autoCheck() {
+    if (!tools || !selection || busy || !dims) return;
+    setChecked(undefined);
+    setNotice('');
+    setRoof(false);
+    const result = await tools.auto(selection);
+    if (!result) return;
+    if (result.expansion.rounds > 0) {
+      update(result.expansion.selection);
+      setBefore(selection);
+      if (district) setPrevious({ report: district, index: which });
+      setCutting(false);
+    }
+    setChecked(result);
   }
   function save() {
     if (!view || !check || !selection) return;
@@ -219,12 +268,12 @@ export function useWorldExtraction(
         return;
       }
       const saved = parseBookmark(raw);
-      setCheck(undefined);
+      setChecked(undefined);
       setNotice('');
       const result = await review(saved.selection, saved);
       if (result) {
         update(saved.selection);
-        setCheck(result);
+        setChecked({ snapshot: result });
         setCutting(false);
       }
     } catch {
@@ -418,14 +467,24 @@ export function useWorldExtraction(
             <button disabled={!dims} onClick={() => void inspect(false)}>
               预检边界
             </button>
+            <button
+              className="wb-auto-check"
+              disabled={!dims}
+              title="只读补查框选中心建筑触边的方向，保留扣除和提取模式。核对成功后可恢复原框。"
+              onClick={() => void autoCheck()}
+            >
+              <Expand size={14} aria-hidden="true" />
+              自动扩框并核对
+            </button>
           </>
         )}
         <button
           disabled={!dims}
           onClick={async () => {
             setNotice('');
-            setCheck(undefined);
-            setCheck(await review(selection));
+            setChecked(undefined);
+            const snapshot = await review(selection);
+            if (snapshot) setChecked({ snapshot });
           }}
         >
           核对选区
@@ -455,6 +514,19 @@ export function useWorldExtraction(
           </>
         )}
       </div>
+      {checked?.expansion && (
+        <p
+          ref={autoResult}
+          role="status"
+          className="wb-auto-result"
+          data-auto-rounds={checked.expansion.rounds}
+          data-auto-reason={checked.expansion.reason}
+        >
+          <strong>{checked.expansion.rounds ? '已核对扩展范围' : '已核对原框'}</strong>
+          {' · '}
+          {checked.expansion.reason}
+        </p>
+      )}
       {check?.mode && <EntityDetails src={check} report={entityReport(check)} />}
       {inspection && (
         <>

@@ -3579,11 +3579,13 @@ async function enterTopologyWindow(
   bounds: number[][],
   mode?: 'lossless' | 'training' | 'building',
   locate?: number[],
+  trial?: { platform: string; frame: { bounds: number[][]; rounds: number } },
 ) {
   const btn = (name: string) => page.getByRole('button', { name, exact: true });
   const field = (name: string) => page.getByLabel(name, { exact: true });
   await btn('浏览完整世界').click();
-  await page.locator(mode ? '[data-mcworld]' : '[data-world-folder]').setInputFiles(input);
+  const bedrock = trial ? trial.platform === 'Bedrock' : !!mode;
+  await page.locator(bedrock ? '[data-mcworld]' : '[data-world-folder]').setInputFiles(input);
   await expect(field('主世界地图')).toBeVisible({ timeout: 35000 });
   for (const [k, axis] of [
     [0, 'X'],
@@ -3598,13 +3600,23 @@ async function enterTopologyWindow(
     for (const [k, axis] of ['X', 'Y', 'Z'].entries())
       await field(label + axis).fill(String(bounds[i]![k]));
   if (mode) {
-    await expect(field('提取模式')).toHaveValue('lossless');
+    if (bedrock) await expect(field('提取模式')).toHaveValue('lossless');
     await expect(field('几何识别')).not.toBeChecked();
     if (mode === 'lossless') await field('几何识别').check();
     else await field('提取模式').selectOption(mode);
     await expect(field('几何识别')).toBeChecked();
   }
-  await btn('核对选区').click();
+  if (trial) {
+    await btn('自动扩框并核对').click();
+    const ready = page.locator('[data-auto-rounds]');
+    await expect(ready).toBeVisible({ timeout: 45000 });
+    trial.frame.rounds = Number(await ready.getAttribute('data-auto-rounds'));
+    trial.frame.bounds = await Promise.all(
+      ['范围起点', '范围终点'].map((label) =>
+        Promise.all(['X', 'Y', 'Z'].map(async (k) => Number(await field(label + k).inputValue()))),
+      ),
+    );
+  } else await btn('核对选区').click();
   if (mode) await btn('送入智能工作台').click();
   else {
     await btn('送入单栋工作台').click();
@@ -4101,12 +4113,19 @@ if (process.env.OWF_BLIND_CASES && process.env.OWF_BLIND_RUNNER && process.env.O
         c.platform === 'Java' ? process.env.OWF_P0_JAVA_ROOT : process.env.OWF_P0_BEDROCK_FILE
       )!;
       await withDesktop(info.outputPath('trial'), async (page) => {
+        const frame = {
+          bounds: c.bounds,
+          center: c.locate.map((n) => Math.floor(n / 16)),
+          geometry: c.geometry,
+          rounds: 0,
+        };
         await enterTopologyWindow(
           page,
           input,
           c.bounds,
           c.geometry ? 'lossless' : undefined,
           c.locate,
+          { platform: c.platform, frame },
         );
         const { port, secret } = await grantTestMcp(page);
         await withMcp34(
@@ -4118,9 +4137,42 @@ if (process.env.OWF_BLIND_CASES && process.env.OWF_BLIND_RUNNER && process.env.O
               process.env.OWF_BLIND_RUNNER!,
               c.prompt,
               resolve(process.env.OWF_BLIND_OUTPUT!, c.id + '.json'),
+              frame,
             ),
           'guided',
         );
       });
     });
 }
+
+test('P0 automatically rereads a clipped wall before opening a new recognition session', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(85000);
+  const root = info.outputPath('crop');
+  await writeExtractionFixture(root, false, true);
+  await withDesktop(info.outputPath('p'), async (page) => {
+    const btn = (name: string) => page.getByRole('button', { name, exact: true });
+    const label = (name: string) => page.getByLabel(name, { exact: true });
+    await btn('浏览完整世界').click();
+    await page.locator('[data-world-folder]').setInputFiles(root);
+    await btn('提取建筑').click();
+    for (const [prefix, box] of [
+      ['范围起点', [-5, 66, 507]],
+      ['范围终点', [4, 79, 517]],
+    ] as const)
+      for (const [i, axis] of ['X', 'Y', 'Z'].entries())
+        await label(prefix + axis).fill(String(box[i]));
+    await btn('自动扩框并核对').click();
+    await expect(page.locator('[data-auto-rounds]')).toHaveAttribute('data-auto-rounds', '1');
+    await expect(label('范围终点X')).toHaveValue('7');
+    await btn('恢复原框').click();
+    await expect(label('范围终点X')).toHaveValue('4');
+    await expect(btn('送入单栋工作台')).toHaveCount(0);
+    await btn('自动扩框并核对').click();
+    await btn('送入单栋工作台').click();
+    await btn('智能识别').click();
+    await expect(page.locator('.smart-item[data-kind=building][data-pending=false]')).toHaveCount(
+      1,
+    );
+  });
+});

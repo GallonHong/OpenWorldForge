@@ -8,7 +8,7 @@ import {
   type BrowserView,
   type BrowserTile,
 } from '../../../../packages/client/src/world-browser/desktop';
-import { useWorldExtraction } from './WorldExtraction';
+import { checkAutoScope, useWorldExtraction } from './WorldExtraction';
 import { inspectDistrict } from '../../../../packages/client/src/world-browser/district';
 import { suggestRoof } from '../../../../packages/client/src/world-browser/roof-scope';
 import {
@@ -182,6 +182,7 @@ export function WorldBrowser({
     try {
       const result = await run(controller.signal);
       controller.signal.throwIfAborted();
+      if (active.current !== loaded.session || pending.current !== controller) return;
       return result;
     } catch (e) {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
@@ -236,6 +237,12 @@ export function WorldBrowser({
       ? {
           map: loaded.mode === 'map',
           bedrock: loaded.session.source.descriptor.platform !== 'java',
+          auto: (scope) =>
+            probe('正在检查框选中心的建筑并沿触边方向补读…', (signal) =>
+              checkAutoScope(loaded.session, loaded.view, scope, signal, () =>
+                setProgress('正在核验原始窗口与最终选区…'),
+              ),
+            ),
           district: (selection) =>
             probe('正在准备街区分析…', (signal) =>
               inspectDistrict(loaded.session, loaded.view, selection, signal, (text) => {

@@ -73,7 +73,7 @@ pub(super) fn total(g: &Guidance) -> usize {
 
 /// Use only unambiguous peers. A parent covering the object is not a negative
 /// region. Overlap evidence is deliberately unavailable for arbitrary overlays.
-fn peers<'a>(items: &'a [Item], source: &'a Item) -> impl Iterator<Item = &'a Item> {
+pub(super) fn peers<'a>(items: &'a [Item], source: &'a Item) -> impl Iterator<Item = &'a Item> {
     let base = if source.guidance.is_none() {
         Some(source)
     } else {
@@ -359,6 +359,7 @@ mod tests {
             .filter(|s| s % 18 < 4 && (s / 18) % 12 < 3)
             .collect();
         let mut objects = vec![Item {
+            floors: None,
             id: "partial".into(),
             name: "街角".into(),
             kind: "building".into(),

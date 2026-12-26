@@ -4,6 +4,7 @@
 use super::prompts::{self, at, total};
 use super::*;
 use serde_json::{Value, json};
+mod questions;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -75,6 +76,7 @@ fn descriptor(item: &Item, size: [i32; 3]) -> Value {
     let dims: [i32; 3] = std::array::from_fn(|k| hi[k] - lo[k] + 1);
     let center: [i32; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) / 2);
     json!({"id":item.id,"kind":item.kind,"parent":item.parent,"count":item.cells.len(),
+        "floors":item.floors, "reasons":item.reasons.iter().take(3).collect::<Vec<_>>(),
         "centerPct":pct(center,size),"sizeXYZ":dims,
         "status":if item.incomplete {"truncated"} else if !item.reasons.is_empty() {"pending"} else {"complete"}})
 }
@@ -145,6 +147,7 @@ fn patches(mut slots: BTreeSet<usize>, size: [i32; 3]) -> Vec<(usize, usize)> {
 
 fn reference(c: &Item) -> Candidate {
     Candidate {
+        floors: c.floors,
         kind: c.kind.clone(),
         name: c.name.clone(),
         parent: None,
@@ -157,6 +160,7 @@ fn reference(c: &Item) -> Candidate {
 }
 fn as_item(c: &Candidate) -> Item {
     Item {
+        floors: c.floors,
         id: String::new(),
         name: String::new(),
         kind: c.kind.clone(),
@@ -258,6 +262,7 @@ impl Review {
             // Coarse surfaces remain available even when no building passed
             // preflight. Do not mark them as definite positive labels.
             scene = Item {
+                floors: None,
                 id: String::new(),
                 kind: "scene".into(),
                 parent: None,
@@ -402,6 +407,7 @@ impl Review {
             }
             let ids = |group: &Vec<usize>| group.iter().map(|i| i + 1).collect::<Vec<_>>();
             json!({"targetId":target,"mask":descriptor(item,size),
+                "questions": questions::rank(self,items,base,Some(item)),
                 "pins":{"positive":ids(&g.positive),"negative":ids(&g.negative),"shared":ids(&g.shared)},
                 "components":connected.len(),"comparison":stats,"boundary":boundary(&self.scene,src,item),"risks":risks,
                 "suggestions":suggestions,"verdict":if item.incomplete {"reframe"} else if !risks.is_empty() {"inspect"} else {"consistent"},
@@ -425,6 +431,7 @@ impl Review {
                 .map(|t| descriptor(t, size))
                 .collect();
             json!({"sizeXYZ":size,"targetId":target,"total":n,"candidates":candidates,"anchors":anchors,
+                "questions": questions::rank(self,items,base,None),
                 "recommendedPins":src.and_then(|c|c.recommended_pins),
                 "axes":"atPct 和 centerPct 按西到东、下到上、北到南，0 到 100。uncertain 表示归属未知。"})
         };
@@ -454,6 +461,11 @@ impl Review {
             .into_iter()
             .map(|a| a.id - 1)
             .collect();
+        offered.extend(
+            questions::rank(self, items, index, None)
+                .into_iter()
+                .map(|q| q.point.id - 1),
+        );
         let all = |g: &Guidance| {
             g.positive
                 .iter()
@@ -464,6 +476,11 @@ impl Review {
         };
         if let Some(i) = existing {
             let old = &items[i];
+            offered.extend(
+                questions::rank(self, items, index, Some(old))
+                    .into_iter()
+                    .map(|q| q.point.id - 1),
+            );
             offered.extend(all(old.guidance.as_ref().ok_or("需要一个有效的蒙版")?));
             if let Some(c) = original {
                 offered.extend(differences(c, old, size).1.into_iter().map(|a| a.id - 1));

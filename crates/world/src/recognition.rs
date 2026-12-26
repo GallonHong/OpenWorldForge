@@ -22,6 +22,8 @@ pub struct SuggestedPins {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub kind: String,
+    /// Observed vertical stack depth. Absent when no grouping was inferred.
+    pub floors: Option<usize>,
     pub name: String,
     /// Index in this result, independent of display order.
     pub parent: Option<usize>,
@@ -262,6 +264,7 @@ fn candidate(kind: &str, name: String, mut cells: Vec<usize>, evidence: String) 
     cells.sort_unstable();
     Candidate {
         kind: kind.into(),
+        floors: None,
         name,
         parent: None,
         cells,

@@ -249,7 +249,10 @@ export function dispatcher(job: SmartJob) {
         source.cells,
         job.src.min,
         job.src.size,
-        (advice.anchors ?? advice.suggestions ?? []) as { id: number; role: string }[],
+        [
+          ...((advice.anchors ?? advice.suggestions ?? []) as { id: number; role: string }[]),
+          ...((advice.questions ?? []) as { id: number; role: string }[]),
+        ],
         mask && comparison
           ? { mask: new Set(mask.cells), source: new Set(comparison.cells) }
           : undefined,
