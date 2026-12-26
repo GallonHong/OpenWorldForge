@@ -155,6 +155,90 @@ fn district_reads_eight_java_chunks_once_and_keeps_the_interactive_window() {
 }
 
 #[test]
+fn repeated_bedrock_entities_can_be_located_but_not_extracted() {
+    use owf_formats::{structure::write_le_root, world_index::BedrockIndex};
+    let nbt = |entries| {
+        write_le_root(&NbtRoot {
+            name: String::new(),
+            entries,
+        })
+        .unwrap()
+    };
+    let mut section = vec![9, 1, 4, 0];
+    section.extend(nbt(vec![
+        ("name".into(), N::String("minecraft:stone".into())),
+        ("states".into(), N::Compound(vec![])),
+        ("version".into(), N::Int(18087969)),
+    ]));
+    let mut entities = vec![];
+    for flag in [1, 2] {
+        entities.extend(nbt(vec![
+            ("id".into(), N::String("Sign".into())),
+            ("x".into(), N::Int(2)),
+            ("y".into(), N::Int(65)),
+            ("z".into(), N::Int(1)),
+            ("flag".into(), N::Int(flag)),
+        ]));
+    }
+    let key = |x: u8, tag: &[u8]| {
+        let mut bytes = vec![0; 8];
+        bytes[0] = x;
+        bytes.extend(tag);
+        bytes
+    };
+    let files = db::files(&[
+        (key(0, &[47, 4]), Some(section.clone())),
+        (key(1, &[47, 4]), Some(section)),
+        (key(0, &[49]), Some(entities)),
+    ]);
+    let members = files
+        .iter()
+        .map(|(name, v)| (name, v.len()))
+        .collect::<Vec<_>>();
+    let bytes = files.values().flatten().copied().collect::<Vec<_>>();
+    let browser = Browser::default();
+    browser
+        .open(&frame(
+            json!({"generation":1,"bedrock":true,"files":members}),
+            &bytes,
+        ))
+        .unwrap();
+    let interactive = browser.window(&window(1, 2, true, json!([]), &[])).unwrap();
+    assert!(interactive.preview.is_some());
+    let surface = browser
+        .surface(&window(1, 22, false, json!([]), &[]), |_| false)
+        .unwrap();
+    for response in [interactive, surface] {
+        let t = &response.tiles[4];
+        assert_eq!(t.status, "loaded");
+        assert_eq!(t.top, [79; 256]);
+        assert_eq!(t.diagnostic, Some(BedrockIndex::DUPLICATE_ENTITY));
+        assert_eq!(response.tiles[5].diagnostic, None);
+    }
+    let request = |generation, x, district| {
+        browser.window(&frame(json!({
+        "generation":generation, "token":1, "center":[0,0], "records":[], "mesh":false, "district":district,
+        "extract":{"generation":2, "bounds":[[x,65,0],[x,65,0]],"subtract":[]}
+    }),&[]))
+    };
+    let denied = request(3, 0, json!(null))
+        .unwrap()
+        .extraction
+        .unwrap()
+        .err()
+        .unwrap();
+    assert_eq!(denied, BedrockIndex::DUPLICATE_ENTITY);
+    assert!(
+        request(4, 16, json!(null))
+            .unwrap()
+            .extraction
+            .unwrap()
+            .is_ok()
+    );
+    assert!(request(5, 0, json!([])).err().unwrap().contains("损坏"));
+}
+
+#[test]
 fn district_uses_the_pinned_bedrock_index_and_never_accepts_missing_sections() {
     use owf_formats::structure::write_le_root;
     let mut rows = Vec::new();

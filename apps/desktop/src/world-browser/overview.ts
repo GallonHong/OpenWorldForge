@@ -1,3 +1,7 @@
+import type {
+  SurfaceAtlas,
+  Sheet,
+} from '../../../../packages/client/src/world-browser/surface-atlas';
 import {
   chunkKey,
   locateWorldCoord,
@@ -33,6 +37,7 @@ export function readPoint(
   [x, z]: Pair,
   tiles: ReadonlyMap<string, MapTile>,
   regions: ReadonlySet<string>,
+  atlas?: SurfaceAtlas,
 ) {
   const { chunkX, chunkZ, regionX, regionZ } = locateWorldCoord(x, z);
   const tile = tiles.get(chunkKey(chunkX, chunkZ));
@@ -40,8 +45,23 @@ export function readPoint(
   const top = tile?.top?.[offset];
   const color = tile?.colors?.[offset];
   let label: string;
-  if (!tile) label = regions.has(chunkKey(regionX, regionZ)) ? '尚未读' : '未索引';
-  else if (tile.status === 'evicted') label = '已回收 · 待读取';
+  if (!tile) {
+    const key = chunkKey(regionX, regionZ);
+    const status = atlas?.sheets.get(key)?.status[(chunkX & 31) + 32 * (chunkZ & 31)];
+    label =
+      status === undefined
+        ? regions.has(key)
+          ? '尚未读'
+          : '未索引'
+        : [
+            legend.ungenerated[0],
+            legend.unread[0],
+            '地表概览 · 双击精查',
+            legend.corrupted[0],
+            legend.unsupported[0],
+            '仅可浏览 · 方块实体冲突',
+          ][status]!;
+  } else if (tile.status === 'evicted') label = '已回收 · 待读取';
   else if (tile.status !== 'loaded') label = legend[tile.status][0];
   else if (top === air) label = '空白';
   else if (top === undefined || !Number.isFinite(top)) label = '尚未读';
@@ -74,6 +94,58 @@ function raster(tile: MapTile) {
   return image;
 }
 
+const images = new WeakMap<Uint8ClampedArray, { revision: number; canvas: HTMLCanvasElement }>();
+function sheetImage(sheet: Sheet) {
+  const data = sheet.detail ?? sheet.colors;
+  const old = images.get(data);
+  if (old?.revision === sheet.revision) return old.canvas;
+  const canvas = old?.canvas ?? document.createElement('canvas');
+  const size = sheet.detail ? 128 : 32;
+  if (canvas.width !== size) canvas.width = canvas.height = size;
+  const c = canvas.getContext('2d')!;
+  const image = c.createImageData(size, size);
+  image.data.set(data);
+  c.putImageData(image, 0, 0);
+  const unit = size / 32;
+  for (let i = 0; i < 1024; i++) {
+    const status = sheet.status[i];
+    if (status === 1 || status === 2) continue;
+    if (status === 5) {
+      c.fillStyle = '#f4b756';
+      c.fillRect((i % 32) * unit, (i >> 5) * unit, 1, 1);
+      continue;
+    }
+    c.fillStyle =
+      status === 0
+        ? legend.ungenerated[1]
+        : status === 4
+          ? legend.unsupported[1]
+          : legend.corrupted[1];
+    c.fillRect((i % 32) * unit, (i >> 5) * unit, unit, unit);
+  }
+  images.set(data, { canvas, revision: sheet.revision });
+  return canvas;
+}
+function* visibleRegions(
+  regions: ReadonlySet<string>,
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+): Generator<Pair> {
+  const a = Math.floor(x0 / 512),
+    b = Math.floor(z0 / 512),
+    u = Math.floor(x1 / 512),
+    v = Math.floor(z1 / 512);
+  if ((u - a + 1) * (v - b + 1) > regions.size) {
+    for (const key of regions) {
+      const [x, z] = key.split(',').map(Number) as [number, number];
+      if (x >= a && x <= u && z >= b && z <= v) yield [x, z];
+    }
+  } else
+    for (let z = b; z <= v; z++)
+      for (let x = a; x <= u; x++) if (regions.has(chunkKey(x, z))) yield [x, z];
+}
 export function drawOverview(
   canvas: HTMLCanvasElement,
   center: Pair,
@@ -83,6 +155,8 @@ export function drawOverview(
   spawn: Pair,
   marks?: ExtractionSelection,
   rubber?: [Pair, Pair],
+  atlas?: SurfaceAtlas,
+  heat = true,
 ) {
   const w = canvas.clientWidth,
     h = canvas.clientHeight;
@@ -106,21 +180,22 @@ export function drawOverview(
   const endX = x0 + w / scale,
     endZ = z0 + h / scale;
   // Scan only visible grid positions, never the world's full bounding box.
-  for (let rz = Math.floor(z0 / 512); rz <= Math.floor(endZ / 512); rz++) {
-    for (let rx = Math.floor(x0 / 512); rx <= Math.floor(endX / 512); rx++) {
-      if (!regions.has(chunkKey(rx, rz))) continue;
-      const x = px(rx * 512),
-        y = py(rz * 512),
-        edge = 512 * scale;
-      c.fillStyle = legend.unread[1];
-      c.fillRect(x, y, edge, edge);
+  for (const [rx, rz] of visibleRegions(regions, x0, z0, endX, endZ)) {
+    const x = px(rx * 512),
+      y = py(rz * 512),
+      edge = Math.max(1, 512 * scale);
+    c.fillStyle = legend.unread[1];
+    c.fillRect(x, y, edge, edge);
+    const sheet = atlas?.sheets.get(chunkKey(rx, rz));
+    if (sheet) c.drawImage(sheetImage(sheet), x, y, edge, edge);
+    if (edge >= 16) {
       c.strokeStyle = '#637486';
       c.strokeRect(x, y, edge, edge);
-      if (edge >= 112) {
-        c.fillStyle = '#b4bfce';
-        c.font = '11px Consolas, monospace';
-        c.fillText('R ' + rx + ', ' + rz, x + 6, y + 15);
-      }
+    }
+    if (edge >= 112) {
+      c.fillStyle = '#b4bfce';
+      c.font = '11px Consolas, monospace';
+      c.fillText('R ' + rx + ', ' + rz, x + 6, y + 15);
     }
   }
   const edge = scale * 16;
@@ -140,7 +215,8 @@ export function drawOverview(
       }
     }
   }
-  const step = scale >= 2 ? 16 : scale >= 0.25 ? 128 : 512;
+  const step =
+    scale >= 2 ? 16 : scale >= 0.25 ? 128 : Math.max(512, 2 ** Math.ceil(Math.log2(28 / scale)));
   c.beginPath();
   for (let x = Math.ceil(x0 / step) * step; x <= endX; x += step) {
     c.moveTo(px(x), 0);
@@ -163,6 +239,23 @@ export function drawOverview(
     c.lineWidth = 2;
     c.strokeStyle = '#17191d';
     c.stroke();
+  }
+  if (heat && atlas && !marks) {
+    for (const p of atlas.hotspots()) {
+      const x = px(p.x + 0.5),
+        y = py(p.z + 0.5);
+      if (x < 0 || y < 0 || x > w || y > h) continue;
+      c.beginPath();
+      c.arc(x, y, Math.min(22, 5 + Math.sqrt(p.chunks) * 2), 0, Math.PI * 2);
+      c.fillStyle = '#ff976834';
+      c.fill();
+      c.strokeStyle = '#201b16';
+      c.lineWidth = 3;
+      c.stroke();
+      c.strokeStyle = '#ffa565';
+      c.lineWidth = 1.5;
+      c.stroke();
+    }
   }
   if (marks) {
     const frame = ([x, z]: Pair, [u, v]: Pair, color: string) => {

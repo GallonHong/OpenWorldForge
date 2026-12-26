@@ -2943,3 +2943,238 @@ test('P1-34 browser reads beyond the active 3x3 window and reopens a sparse sele
     await expect(page.locator('.ex-head')).toContainText('64 × 2 × 32');
   });
 });
+
+test('P0 surface resume, revision invalidation and manual layers use the same read-only source', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(110000);
+  await withDesktop(info.outputPath('surface'), async (page) => {
+    const root = info.outputPath('Harbor'),
+      other = info.outputPath('Updated');
+    await writeExtractionFixture(root);
+    await writeExtractionFixture(other, true);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const label = (name: string) => page.getByLabel(name, { exact: true });
+    const surface = page.locator('[data-surface-done]');
+    const open = async (path: string, restored: number) => {
+      await button('浏览完整世界').click();
+      await page.locator('[data-world-folder]').setInputFiles(path);
+      await expect(surface).toHaveAttribute('data-surface-done', '4', { timeout: 15000 });
+      await expect(surface).toHaveAttribute('data-surface-restored', String(restored));
+      await expect(surface).toContainText('底图完成');
+    };
+    await open(root, 0);
+    await button('全图适配').click();
+    await expect(page.locator('.wb-progress')).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath('overview.png') });
+    await button('返回出生点').click();
+    await expect(page.locator('.wb-progress')).toHaveCount(0);
+    await button('进入三维').click();
+    const scene = label('只读世界三维视口');
+    await expect(scene).toHaveAttribute('data-ready', 'true', { timeout: 15000 });
+    await expect(scene).toHaveAttribute('data-layer', 'surface');
+    await label('锁定高度 Y').fill('64');
+    await button('锁定高度').click();
+    await expect(scene).toHaveAttribute('data-layer', 'locked');
+    await expect(scene).toHaveAttribute('data-mesh-y', '64');
+    await button('恢复自动').click();
+    await expect(scene).toHaveAttribute('data-layer', 'surface');
+    await button('退出浏览').click();
+    await open(root, 4);
+    await label('世界 X').fill('-1');
+    await button('定位').click();
+    await expect(button('返回上一处')).toBeEnabled();
+    await button('返回上一处').click();
+    await expect(label('世界 X')).toHaveValue('0');
+    const map = label('主世界地图');
+    const rect = (await map.boundingBox())!;
+    await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    await page.mouse.wheel(0, -200);
+    await expect(button('放大地图')).toBeDisabled();
+    await page.mouse.wheel(0, -200);
+    await expect(scene).toHaveAttribute('data-ready', 'true');
+    await expect(scene).toHaveAttribute('data-center', '0,512');
+    await page.mouse.wheel(0, 200);
+    await expect(map).toBeVisible();
+    await button('退出浏览').click();
+    await open(other, 3);
+    await button('退出浏览').click();
+  });
+});
+
+// Local-only smoke route. Supply disposable copies outside the working tree.
+for (const [platform, key] of [
+  ['Java', 'OWF_P0_JAVA_ROOT'],
+  ['Bedrock', 'OWF_P0_BEDROCK_FILE'],
+] as const) {
+  const path = process.env[key];
+  if (path)
+    test('P0 local world ' + platform, async ({}, info) => {
+      const full = process.env.OWF_P0_FINISH === '1';
+      test.setTimeout(full ? 600000 : 195000);
+      await withDesktop(info.outputPath('private-profile'), async (page) => {
+        const button = (name: string) => page.getByRole('button', { name, exact: true });
+        const surface = page.locator('[data-surface-done]');
+        await button('浏览完整世界').click();
+        const started = Date.now();
+        await page
+          .locator(platform === 'Java' ? '[data-world-folder]' : '[data-mcworld]')
+          .setInputFiles(path);
+        const message = page.locator('.wb-intro [role=alert]');
+        await expect(surface.or(message)).toBeVisible({ timeout: 45000 });
+        if (await message.isVisible()) throw Error(await message.innerText());
+        const firstMs = Date.now() - started;
+        const speed = page.getByLabel('后台补图速度');
+        if (await speed.isVisible()) await speed.selectOption('fast');
+        const heat = page.getByLabel('建筑热区', { exact: true });
+        await expect
+          .poll(async () => Number(await surface.getAttribute('data-surface-done')), {
+            timeout: 45000,
+          })
+          .toBeGreaterThan(0);
+        await expect
+          .poll(
+            async () =>
+              (await heat.isEnabled()) || /底图完成|扫描结束/.test(await surface.innerText()),
+            { timeout: 85000 },
+          )
+          .toBeTruthy();
+        if (full)
+          await expect(surface.locator('.wb-coverage')).toContainText(/底图完成|扫描结束/, {
+            timeout: 550000,
+          });
+        const count = (await heat.locator('option').count()) - 1;
+        if (await button('暂停补图').isVisible()) {
+          await button('暂停补图').click();
+          await expect(button('继续补图')).toBeVisible();
+          await button('继续补图').click();
+        }
+        if (count) {
+          await heat.selectOption('0');
+          await expect(page.locator('.wb-progress')).toHaveCount(0);
+        }
+        console.log(
+          'P0_LOCAL',
+          platform,
+          JSON.stringify({
+            firstMs,
+            elapsed: Date.now() - started,
+            count,
+            warnings: await surface.locator('.wb-warning').allTextContents(),
+            summary: await surface.locator('.wb-coverage').innerText(),
+            diagnostic: await surface
+              .locator('.wb-warning')
+              .evaluateAll((nodes) => nodes.map((n) => n.getAttribute('title'))),
+          }),
+        );
+        await button('进入三维').click();
+        const scene = page.getByLabel('只读世界三维视口');
+        await expect(scene.or(page.locator('.wb-panel [role=alert]')).first()).toBeVisible({
+          timeout: 15000,
+        });
+        if (!(await scene.isVisible()))
+          throw Error(await page.locator('.wb-panel [role=alert]').first().innerText());
+        await expect(scene).toHaveAttribute('data-ready', 'true', { timeout: 20000 });
+        console.log(
+          'P0_VIEW',
+          platform,
+          JSON.stringify({
+            elapsed: Date.now() - started,
+            horizon: await scene.getAttribute('data-horizon'),
+          }),
+        );
+        if (full) {
+          const known = await surface.count();
+          expect(known).toBe(0);
+          await button('地图').click();
+          const done = await surface.getAttribute('data-surface-done');
+          await button('退出浏览').click();
+          await button('浏览完整世界').click();
+          await page
+            .locator(platform === 'Java' ? '[data-world-folder]' : '[data-mcworld]')
+            .setInputFiles(path);
+          await expect(surface).toHaveAttribute('data-surface-restored', done!, { timeout: 45000 });
+        }
+        await button('退出浏览').click();
+      });
+    });
+}
+
+if (process.env.OWF_P0_LOCAL_PART && process.env.OWF_P0_BEDROCK_FILE)
+  test('P0 local prop uses native snapshot through guided MCP and reversible library', async ({}, info) => {
+    test.setTimeout(100000);
+    const { bounds, seed, count } = JSON.parse(process.env.OWF_P0_LOCAL_PART!) as {
+      bounds: number[][];
+      seed: number[];
+      count: number;
+    };
+    await withDesktop(info.outputPath('private-prop'), async (page) => {
+      const button = (name: string) => page.getByRole('button', { name, exact: true });
+      const field = (name: string) => page.getByLabel(name, { exact: true });
+      await button('浏览完整世界').click();
+      await page.locator('[data-mcworld]').setInputFiles(process.env.OWF_P0_BEDROCK_FILE!);
+      await expect(field('主世界地图')).toBeVisible({ timeout: 30000 });
+      await field('世界 X').fill(String(seed[0]));
+      await field('世界 Z').fill(String(seed[2]));
+      await button('定位').click();
+      await button('提取建筑').click();
+      for (const [corner, label] of ['范围起点', '范围终点'].entries())
+        for (const [axis, key] of ['X', 'Y', 'Z'].entries())
+          await field(label + key).fill(String(bounds[corner]![axis]));
+      await button('核对选区').click();
+      await button('送入单栋工作台').click();
+      await button('智能识别').click();
+      const studio = page.locator('.smart-studio');
+      await expect(studio).toHaveAttribute('data-busy', 'false');
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+          value: {
+            writeText: async (s: string) => {
+              (window as Window & { testGrant?: string }).testGrant = s;
+            },
+          },
+        });
+      });
+      await button('启用 MCP').click();
+      const port = Number(await studio.locator('.smart-port').getAttribute('data-port'));
+      await button('复制临时密钥').click();
+      const secret = await page.evaluate(() => {
+        const w = window as Window & { testGrant?: string };
+        const key = w.testGrant;
+        delete w.testGrant;
+        return key;
+      });
+      if (!secret) throw Error('Missing isolated MCP test grant');
+      await withMcp34(
+        port,
+        secret,
+        async (client) => {
+          const help = await client.call('owf_help', { query: '选择小内饰' });
+          const select = help.actions[0].arguments;
+          expect(select.action).toBe('select_by_seeds');
+          const picked = await client.call('owf_run', {
+            action: select.action,
+            input: { ...select.input, seeds: [seed] },
+          });
+          const row = picked.candidates.find(
+            (c: { count: number; ready: boolean }) => c.ready && c.count === count,
+          );
+          expect(row).toBeDefined();
+          const store = await client.call('owf_help', { query: '保存 ' + row.id });
+          const args = store.actions[0].arguments;
+          expect(args.input.candidateIds).toEqual([row.id]);
+          const accepted = await client.call('owf_run', args);
+          expect(accepted.skipped).toEqual([]);
+          expect(accepted.stored).toEqual([row.id]);
+          const listed = await client.call('owf_help', { query: '只看对象' });
+          expect(
+            listed.candidates.some(
+              (c: { id: string; saved: boolean }) => c.id === row.id && c.saved,
+            ),
+          ).toBe(true);
+          const undo = await client.call('owf_help', { query: '撤回本批' });
+          expect((await client.call('owf_run', undo.actions[0].arguments)).undone).toBe(true);
+        },
+        'guided',
+      );
+    });
+  });

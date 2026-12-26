@@ -494,3 +494,31 @@
     min-width: 48px;
   }
 }
+
+.wb-survey {
+  flex-wrap: wrap;
+  background: var(--ui-bar);
+  padding: 4px 8px;
+  border-top: 1px solid var(--ui-edge);
+  border-bottom: 1px solid var(--ui-edge);
+  color: var(--ui-muted);
+  gap: 5px;
+}
+.wb-survey select[aria-label='建筑热区'] {
+  width: 121px;
+}
+.wb-coverage {
+  display: flex;
+  align-items: center;
+  flex: 1 0 auto;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.wb-coverage progress {
+  min-width: 22px;
+  width: 42px;
+  flex: 1 1 90px;
+  max-width: 240px;
+  height: 5px;
+  accent-color: var(--ui-focus);
+}

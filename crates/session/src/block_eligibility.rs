@@ -294,6 +294,29 @@ pub fn bedrock_entry(m: &Material) -> Option<BedrockPaletteEntry> {
     row_entry(row?)
 }
 
+/// A native gate in a sparse snapshot is a single, entity-free cell. A copy
+/// preserves its authored wall bit and direction verbatim. This says nothing
+/// about placement, neighbour updates or a new orientation in another scene.
+pub(crate) fn snapshot_entry(m: &Material) -> Option<BedrockPaletteEntry> {
+    if m.id == "minecraft:fence_gate" || m.id.ends_with("_fence_gate") {
+        let row = validate(m, false).ok()??;
+        if m.properties.len() != 3
+            || !matches!(
+                m.properties.get("direction").and_then(Value::as_i64),
+                Some(0..=3)
+            )
+            || !["in_wall_bit", "open_bit"]
+                .iter()
+                .all(|k| m.properties.get(*k).is_some_and(Value::is_boolean))
+        {
+            return None;
+        }
+        row_entry(row)
+    } else {
+        bedrock_entry(m)
+    }
+}
+
 fn check(m: &Material, partial: bool) -> (Verdict, Option<usize>) {
     let row = match validate(m, partial) {
         Ok(row) => row,

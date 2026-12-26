@@ -3,10 +3,33 @@ import { join } from 'node:path';
 import { ZipReader, BlobReader, Uint8ArrayWriter } from '@zip.js/zip.js/lib/zip-core-native.js';
 import { Int32, write } from 'nbtify';
 import { expect, it, vi, beforeEach } from 'vitest';
-import { DesktopWorld, tileBudget } from './desktop';
+import { DesktopWorld, frame, tileBudget, surfaceOrder } from './desktop';
+import { digest } from './source';
 const ipc = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: ipc, isTauri: () => true }));
 const live = new AbortController().signal;
+it('prioritizes the new camera region before an old indexing queue without starving distant regions', () => {
+  const list: [number, number][] = [
+    [-400, 0],
+    [0, 0],
+    [1, 0],
+    [2, 0],
+    [3, 0],
+    [5, 0],
+  ];
+  let x = 12;
+  const order = surfaceOrder(list, () => [x, 1]);
+  expect(order.next().value).toEqual([0, 0]);
+  x = 5 * 512 + 128;
+  expect(order.next().value).toEqual([5, 0]);
+  x = 2 * 512 + 128;
+  expect(order.next().value).toEqual([2, 0]);
+  expect(order.next().value).toEqual([-400, 0]);
+  expect(Array.from(order)).toEqual([
+    [1, 0],
+    [3, 0],
+  ]);
+});
 function file(path: string, bytes: Uint8Array) {
   return Object.defineProperty(
     new File([new Uint8Array(bytes)], path.split('/').at(-1)!),
@@ -57,6 +80,159 @@ function gate() {
   });
   return { promise, resolve };
 }
+it('does not restore a matching Bedrock bookmark over a browse-only chunk', async () => {
+  const root = await write(
+    { StorageVersion: new Int32(10) },
+    { endian: 'little', rootName: '', compression: null, bedrockLevel: false },
+  );
+  const level = new Uint8Array(8 + root.length);
+  const header = new DataView(level.buffer);
+  header.setUint32(0, 10, true);
+  header.setUint32(4, root.length, true);
+  level.set(root, 8);
+  const session = await DesktopWorld.open(
+    [
+      file('level.dat', level),
+      file('db/CURRENT', new TextEncoder().encode('MANIFEST-000001\n')),
+      file('db/MANIFEST-000001', Uint8Array.of(1)),
+      file('db/000002.ldb', Uint8Array.of(2)),
+    ],
+    live,
+    () => {},
+  );
+  const { sourceId, dimension } = session.source.descriptor;
+  const fingerprint = await digest(
+    frame(
+      { version: 1, center: [0, 0], records: [], dimension, scope: 'bedrock', content: sourceId },
+      [],
+    ),
+  );
+  ipc.mockImplementation(async (cmd, body) => {
+    const result = echo(cmd, body);
+    if (cmd !== 'world_surface' || !result?.tiles) return result;
+    return {
+      ...result,
+      tiles: result.tiles.map((t) => ({
+        ...t,
+        status: 'loaded',
+        ids: Array(256).fill(0),
+        top: Array(256).fill(0),
+        diagnostic: t.chunkX === 0 ? '方块实体冲突，仅可浏览' : null,
+      })),
+    };
+  });
+  const verify = (x: number) =>
+    session.verifyBookmark(
+      {
+        version: 1,
+        center: [0, 0],
+        fingerprint,
+        selection: {
+          bounds: [
+            [x, 0, 0],
+            [x, 0, 0],
+          ],
+          subtract: [],
+        },
+      },
+      live,
+    );
+  await expect(verify(0)).rejects.toThrow('仅可浏览');
+  await expect(verify(16)).resolves.toBeUndefined();
+  session.close();
+});
+it('isolates surface scans, including cancellation and closing, from interactive generations', async () => {
+  const session = await source();
+  const original = await session.jump(0, 0, false, live);
+  const hold = gate(),
+    started = gate();
+  ipc.mockImplementationOnce(async (cmd, body) => {
+    expect(cmd).toBe('world_surface');
+    started.resolve();
+    await hold.promise;
+    return echo(cmd, body);
+  });
+  const scan = session.scanWindow(30_000_008, -30_000_008, live);
+  await started.promise;
+  const next = await session.jump(128, 128, false, live);
+  expect(next.tiles).toHaveLength(original.tiles.length + 9);
+  const before = session.stats();
+  hold.resolve();
+  expect((await scan)[4]).toMatchObject({ chunkX: 1875000, chunkZ: -1875000 });
+  expect(session.stats()).toEqual(before);
+  const controller = new AbortController();
+  ipc.mockImplementationOnce(async (cmd, bytes) => {
+    controller.abort();
+    return echo(cmd, bytes);
+  });
+  await expect(session.scanWindow(0, 0, controller.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(ipc).toHaveBeenCalledWith('world_surface_cancel', expect.anything());
+  expect(ipc).not.toHaveBeenCalledWith('world_cancel', expect.anything());
+  session.close();
+  await expect(session.scanWindow(0, 0, live)).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+it('enumerates real slots in negative regions and awaits the caller before indexing the next region', async () => {
+  const level = await write(
+    { Data: { DataVersion: new Int32(3465) } },
+    { rootName: '', endian: 'big', compression: 'gzip' },
+  );
+  const region = (rx: number, marker: number) => {
+    const bytes = new Uint8Array(12288);
+    new DataView(bytes.buffer).setUint32(1023 * 4, 513);
+    bytes[9000] = marker;
+    return file(`dimensions/minecraft/overworld/region/r.${rx}.-1.mca`, bytes);
+  };
+  const second = region(0, 2);
+  const spy = vi.spyOn(second, 'slice');
+  const session = await DesktopWorld.open(
+    [file('level.dat', level), region(-1, 1), second],
+    live,
+    () => {},
+  );
+  const hold = gate(),
+    started = gate();
+  const pending = session.surfaceIndex(live, async (r) => {
+    if (r.region[0] === -1) {
+      started.resolve();
+      await hold.promise;
+    }
+  });
+  await started.promise;
+  expect(spy).not.toHaveBeenCalled();
+  hold.resolve();
+  const list = await pending;
+  expect(list.map((r) => r.chunks)).toEqual([[[-1, -1]], [[31, -1]]]);
+  expect(list[0]!.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+  const changed = await DesktopWorld.open(
+    [file('level.dat', level), region(-1, 3), second],
+    live,
+    () => {},
+  );
+  expect(await changed.verifySurfaceRegion(list[0]!, live)).toBe(false);
+  expect(await changed.verifySurfaceRegion(list[1]!, live)).toBe(true);
+  const stop = new AbortController();
+  await expect(changed.surfaceIndex(stop.signal, () => stop.abort())).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  session.close();
+  changed.close();
+});
+
+it('forwards slice height and retains the active window when a flight has no visible mesh', async () => {
+  const session = await source();
+  await session.jump(0, 0, false, live);
+  const before = session.stats();
+  ipc.mockImplementationOnce(async (cmd, body) => {
+    expect(metadata(body)).toMatchObject({ mesh: true, meshY: 47, keepOnEmpty: true });
+    return { ...echo(cmd, body), meshError: '剖层为空' };
+  });
+  await expect(session.jump(128, 0, true, live, 47, true)).rejects.toThrow('剖层为空');
+  expect(session.stats().tiles).toBe(before.tiles);
+  session.close();
+});
 it('ignores a late native reply, sends cancellation and bounds the live tile payloads', async () => {
   const session = await source();
   const wait = gate();

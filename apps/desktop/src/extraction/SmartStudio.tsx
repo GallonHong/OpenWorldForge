@@ -43,7 +43,7 @@ import './smart-studio.css';
 
 const grantText = '授权整个提取窗口，可自动入库和撤回本批。关闭工作台或停用 MCP 即撤权。';
 const needsReview = (item: SmartCandidate) => item.incomplete || item.reasons.length > 0;
-const kinds = { building: '建筑', unit: '店铺', object: '内饰', set: '组合' };
+const kinds = { building: '建筑', unit: '店铺', space: '共用空间', object: '内饰', set: '组合' };
 type Props = { src: Snapshot; library: AssetLibraryStore; onClose: () => void };
 
 export function SmartStudio({ src, library, onClose }: Props) {

@@ -1,6 +1,8 @@
 //! Read-only file snapshots, wholly independent of the editable desktop workspace.
 //! Binary request: u32 LE JSON length, UTF-8 metadata, then ordered raw members.
+mod background;
 mod district;
+mod exposure;
 mod extraction;
 use crate::voxels::{Preview, render_cached};
 use owf_formats::{
@@ -35,6 +37,10 @@ struct Query {
     token: u64,
     center: Coord,
     mesh: bool,
+    #[serde(rename = "meshY")]
+    mesh_y: Option<i32>,
+    #[serde(rename = "keepOnEmpty", default)]
+    keep_on_empty: bool,
     records: Vec<(Coord, usize)>,
     /// Extra Java records after the exact published-window byte prefix.
     /// An empty list requests a wider pull from a pinned Bedrock index.
@@ -57,6 +63,8 @@ pub struct Surface {
     pub status: &'static str,
     pub diagnostic: Option<&'static str>,
     pub top: Vec<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_y: Option<Vec<i32>>,
     pub ids: Vec<u16>,
 }
 #[derive(Serialize)]
@@ -236,6 +244,9 @@ impl Browser {
 
     pub fn window(&self, data: &[u8]) -> Result<Snapshot> {
         let (query, mut body) = frame::<Query>(data, MAX_WINDOW)?;
+        if (query.mesh_y.is_some() || query.keep_on_empty) && !query.mesh {
+            return Err("高度层仅用于只读三维预览");
+        }
         if query.district.is_some() {
             return self.district(query, body);
         }
@@ -244,6 +255,8 @@ impl Browser {
             token,
             center,
             mesh,
+            mesh_y,
+            keep_on_empty,
             records,
             extract,
             ..
@@ -269,7 +282,11 @@ impl Browser {
             if !records.is_empty() || !body.is_empty() {
                 return Err("基岩窗口不接受 Java 记录");
             }
-            index.window(center, cancelled)?
+            if extract.is_some() {
+                index.window(center, cancelled)?
+            } else {
+                index.browse_window(center, cancelled)?
+            }
         } else {
             let mut inputs = Vec::new();
             for &(at, size) in &records {
@@ -284,7 +301,17 @@ impl Browser {
             java_window(center, inputs, cancelled)?
         };
         let volume = result.volume;
-        let extraction = extract.map(|req| extraction::extract(&volume, req, cancelled));
+        let extraction = extract.map(|req| {
+            let [lo, hi] = req.bounds;
+            if result.tiles.iter().any(|t| {
+                t.diagnostic == Some(BedrockIndex::DUPLICATE_ENTITY)
+                    && (lo[0].div_euclid(16)..=hi[0].div_euclid(16)).contains(&t.at[0])
+                    && (lo[2].div_euclid(16)..=hi[2].div_euclid(16)).contains(&t.at[1])
+            }) {
+                return Err(BedrockIndex::DUPLICATE_ENTITY.to_owned());
+            }
+            extraction::extract(&volume, req, cancelled)
+        });
         let mut tiles = Vec::with_capacity(9);
         for tile in result.tiles {
             if cancelled() {
@@ -296,6 +323,7 @@ impl Browser {
                 status: tile.status,
                 diagnostic: tile.diagnostic,
                 top: vec![],
+                open_y: None,
                 ids: vec![],
             };
             if tile.status == "loaded" {
@@ -305,7 +333,27 @@ impl Browser {
         }
         let palette = volume.states.iter().map(|s| s.id().to_owned()).collect();
         let (preview, mesh_error) = if mesh && !volume.pages.is_empty() {
-            match render_cached(volume, i32::MIN, i32::MAX, &[], &BTreeSet::new(), false) {
+            let visibility = exposure::Exposure::build(&volume, center, &mut tiles, cancelled)?;
+            let rendered = match mesh_y {
+                Some(y) => render_cached(
+                    volume,
+                    y.saturating_sub(23),
+                    y,
+                    &[],
+                    &BTreeSet::new(),
+                    false,
+                ),
+                None => crate::voxels::render_filtered(
+                    volume,
+                    i32::MIN,
+                    i32::MAX,
+                    &[],
+                    &BTreeSet::new(),
+                    false,
+                    |at, face, kind| visibility.visible(at, face, kind),
+                ),
+            };
+            match rendered {
                 Ok(v) => (Some(v), None),
                 Err(reason) => (None, Some(reason)),
             }
@@ -316,7 +364,7 @@ impl Browser {
         if current.generation != generation || generation <= current.cancelled {
             return Err(CANCELLED);
         }
-        if extraction.is_none() {
+        if extraction.is_none() && ((mesh_y.is_none() && !keep_on_empty) || preview.is_some()) {
             current.published = Some(Published {
                 generation,
                 center,

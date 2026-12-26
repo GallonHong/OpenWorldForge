@@ -68,3 +68,55 @@ test('invalid dispatch and missing arguments give the model a recovery path', as
     assert.equal(err.next.tool, 'owf_help');
   }
 });
+
+test('P0 respects action-scoped negatives, Unicode and paired section parameters', async () => {
+  assert.equal((await help('识别建筑')).actions[0].arguments.action, 'scan_region');
+  const chained = await help('先识别店铺，再入库');
+  assert.equal(chained.actions[0].arguments.action, 'scan_region');
+  assert.ok(!chained.actions.some((a) => a.arguments.action === 'store_candidates'));
+  assert.ok(
+    (await help('把前两家店铺入库')).actions[0].needs.some((n) => n.field === 'candidateIds'),
+  );
+  assert.equal((await help('分别保存店铺')).actions[0].arguments.action, 'store_candidates');
+  const split = await help('重新分割前两家，不要入库');
+  assert.equal(split.actions[0].arguments.action, 'select_by_seeds');
+  assert.ok(split.actions[0].needs.some((n) => n.field === 'candidateId'));
+  assert.ok(!split.actions.some((a) => a.arguments.action === 'store_candidates'));
+  const status = await help('别撤销，只查状态');
+  assert.equal(status.actions[0].arguments.action, 'get_batch');
+  assert.ok(!status.actions.some((a) => a.arguments.action === 'undo_batch'));
+  const pic = await help('取图 Ｙ＝－６４');
+  assert.deepEqual(pic.actions[0].arguments, {
+    action: 'capture_slice',
+    input: { view: 'top', axis: 'Y', level: -64 },
+  });
+  assert.ok(pic.actions[0].options.axis.includes('Z'));
+  for (const input of [
+    { view: 'top', axis: 'X' },
+    { view: 'top', level: 17 },
+  ]) {
+    const r = await guidedCall('owf_run', { action: 'capture_slice', input }, tools, () =>
+      assert.fail('no partial plane'),
+    );
+    assert.match(r.error.message, /axis.*level/);
+  }
+});
+test('P0 does not include shared spaces or intermediate partitions in shop batches', async () => {
+  const result = await guidedCall('owf_help', { query: '店铺入库' }, tools, async () => ({
+    batchId: 'test',
+    revision: 2,
+    total: 3,
+    leafTotal: 2,
+    candidates: [
+      { id: 'a', kind: 'unit', ready: true, leaf: false },
+      { id: 'b', kind: 'unit', ready: true, leaf: true, count: 210 },
+      { id: 'c', kind: 'space', ready: true, leaf: true },
+    ],
+  }));
+  assert.deepEqual(result.actions[0].arguments.input.candidateIds, ['b']);
+  assert.equal(result.leafTotal, 2);
+  assert.equal(result.candidates[1].count, 210);
+  for (const q of ['商铺入库，除了 p0_1', '把 p0_99 店铺入库']) {
+    assert.ok((await help(q)).actions[0].needs.some((n) => n.field === 'candidateIds'));
+  }
+});

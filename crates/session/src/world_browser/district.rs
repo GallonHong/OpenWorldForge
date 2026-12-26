@@ -13,6 +13,7 @@ impl Browser {
             records,
             district,
             extract,
+            ..
         } = query;
         let req = extract.ok_or("街区读取需要提取选区")?;
         let extra = district.ok_or("街区读取缺少区块清单")?;

@@ -1,6 +1,6 @@
 //! Read-only render snapshots. Surface IDs point into this response's palette only.
 use owf_formats::Volume;
-use owf_geometry::{Kind, Quad, mesh_visible};
+use owf_geometry::{Kind, Quad, mesh_visible_if};
 use owf_world::block::{BlockState, PropertyValue};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -94,12 +94,24 @@ pub fn preview_range(bytes: &[u8], low: i32, high: i32) -> Result<Preview, &'sta
 }
 
 pub(crate) fn render_cached(
+    world: Volume,
+    low: i32,
+    high: i32,
+    cache: &[Page],
+    dirty: &std::collections::BTreeSet<[i32; 3]>,
+    allow_empty: bool,
+) -> Result<Preview, &'static str> {
+    render_filtered(world, low, high, cache, dirty, allow_empty, |_, _, _| true)
+}
+
+pub(crate) fn render_filtered(
     mut world: Volume,
     low: i32,
     high: i32,
     cache: &[Page],
     dirty: &std::collections::BTreeSet<[i32; 3]>,
     allow_empty: bool,
+    visible: impl Fn([i32; 3], usize, Kind) -> bool,
 ) -> Result<Preview, &'static str> {
     if low > high {
         return Err("起始高度不能大于结束高度");
@@ -154,7 +166,7 @@ pub(crate) fn render_cached(
             continue;
         }
         let mut parts = Vec::new();
-        let quads = mesh_visible(&world.grid, at, budget, &kinds, &mut parts)?;
+        let quads = mesh_visible_if(&world.grid, at, budget, &kinds, &mut parts, &visible)?;
         special += parts.len();
         budget -= quads.len() + parts.len();
         if !quads.is_empty() || !parts.is_empty() {

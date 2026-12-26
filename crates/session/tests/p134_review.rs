@@ -367,3 +367,75 @@ fn ambiguous_entrance_is_local_and_parent_confirmation_does_not_approve_children
         }
     }
 }
+
+#[test]
+fn production_resplit_rechecks_both_trial_seed_pairs_and_preserves_unrelated_locks() {
+    for (seeds, correction) in [
+        ([slot(3, 1, 4), slot(8, 1, 4)], true),
+        ([slot(1, 1, 5), slot(11, 1, 5)], false),
+    ] {
+        let mut input = street();
+        input.palette.push("minecraft:glass".into());
+        for x in 2..31 {
+            if matches!(x % 5, 2 | 4) {
+                input.cells[slot(x, 3, 1)].1 = 2;
+            }
+        }
+        let mut r = Review::open(input, || false).unwrap();
+        let original = r.view();
+        let shops = &original.candidates[1..];
+        let a = &shops[0].id;
+        let b = &shops[1].id;
+        let f = &shops[5].id;
+        let locked = apply(&mut r, edit("confirm", &[f], &[]));
+        let merged = apply(&mut r, automatic(edit("merge", &[a, b], &[])));
+        assert_eq!(item(&merged, a).cells.len(), 366);
+        assert!(!item(&merged, a).reasons.is_empty());
+        let after = apply(&mut r, automatic(edit("split", &[a], &seeds)));
+        let parts: Vec<_> = after
+            .candidates
+            .iter()
+            .filter(|c| c.parent.as_ref() == Some(a))
+            .collect();
+        assert_eq!(parts.len(), 2);
+        for (i, t) in parts.iter().enumerate() {
+            assert!(t.reasons.is_empty() && !t.manual && !t.incomplete);
+            assert_eq!(t.cells.len(), 210);
+            assert!(t.cells.iter().all(|s| {
+                let x = s % WIDTH;
+                (1 + 5 * i..=6 + 5 * i).contains(&x)
+            }));
+            assert_eq!(
+                t.evidence.iter().any(|e| e.contains("纠正距离分界")),
+                correction
+            );
+        }
+        let shared: Vec<_> = parts[0]
+            .cells
+            .iter()
+            .filter(|s| parts[1].cells.contains(s))
+            .copied()
+            .collect();
+        assert_eq!(shared.len(), 54);
+        assert!(shared.iter().all(|s| s % WIDTH == 6));
+        for t in &shops[2..] {
+            assert_eq!(item(&after, &t.id), item(&locked, &t.id));
+        }
+        let changed = apply(
+            &mut r,
+            automatic(edit("subtract", &[&parts[0].id], &[shared[0]])),
+        );
+        assert!(!item(&changed, &parts[0].id).reasons.is_empty());
+        assert_eq!(item(&changed, &parts[1].id), parts[1]);
+        reject(
+            &mut r,
+            changed.revision,
+            automatic(edit("confirm", &[&parts[0].id], &[])),
+            || false,
+        );
+        assert_eq!(
+            apply(&mut r, edit("undo", &[], &[])).candidates,
+            after.candidates
+        );
+    }
+}

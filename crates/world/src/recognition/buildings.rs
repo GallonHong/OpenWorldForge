@@ -1,6 +1,9 @@
 //! Split independent masses before looking for storeys and frontage divisions.
 //! Projecting the entire selection to XZ would lose upper residences and eaves.
 use super::*;
+mod audit;
+mod lower;
+pub(super) use audit::verify_split;
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy)]
@@ -21,6 +24,22 @@ impl Bounds {
         }
         Self { lo, hi }
     }
+    fn contains(self, p: Point) -> bool {
+        (0..3).all(|k| (self.lo[k]..=self.hi[k]).contains(&p[k]))
+    }
+    fn has_unknown(self, g: &Grid, work: &mut Work) -> Result<bool, String> {
+        for y in self.lo[1]..=self.hi[1] {
+            for z in self.lo[2]..=self.hi[2] {
+                for x in self.lo[0]..=self.hi[0] {
+                    work.tick()?;
+                    if g.slots[g.slot([x, y, z]).unwrap()] == UNKNOWN {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
     fn span(self, k: usize) -> i32 {
         self.hi[k] - self.lo[k] + 1
     }
@@ -34,12 +53,63 @@ fn foliage(name: &str) -> bool {
         )
 }
 
+/// Peel a solid base from the first observed solid upwards. Some imported
+/// flat maps have several fully observed air layers below their foundation.
+/// A mostly paved surface can be the last layer only: a known opening may
+/// lead below it. The complete perimeter prevents mistaking a local building
+/// footprint for a terrain layer. No unknown or vertical access is discarded.
+fn base_layers(g: &Grid, work: &mut Work) -> Result<(i32, i32), String> {
+    let start = (g.solids[0] / g.plane) as i32;
+    for &id in &g.slots[..start as usize * g.plane] {
+        work.tick()?;
+        if id != 0 {
+            return Ok((0, 0));
+        }
+    }
+    let mut layers = 0;
+    'layer: for y in start..g.size[1] - 3 {
+        let mut gaps = 0;
+        let offset = y as usize * g.plane;
+        for i in offset..offset + g.plane {
+            work.tick()?;
+            if g.slots[i] == UNKNOWN {
+                break 'layer;
+            }
+            if g.solid(i) {
+                let name = g.name(i);
+                if matches!(name, "ladder" | "scaffolding" | "water" | "lava")
+                    || name.ends_with("_stairs")
+                    || name.ends_with("_door")
+                    || name.ends_with("_trapdoor")
+                {
+                    break 'layer;
+                }
+            } else {
+                gaps += 1;
+                let q = g.point(i);
+                if gaps * 10 > g.plane
+                    || [0, 2]
+                        .into_iter()
+                        .any(|a| q[a] == 0 || q[a] == g.size[a] - 1)
+                {
+                    break 'layer;
+                }
+            }
+        }
+        layers += 1;
+        if gaps > 0 {
+            break;
+        }
+    }
+    Ok((start + layers, layers))
+}
+
 pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
     let mut available = vec![false; g.slots.len()];
     // A continuous ground layer under several houses is not a connecting wall.
-    let ground = g.solids.iter().take_while(|&&i| i < g.plane).count() == g.plane && g.size[1] >= 4;
+    let (above, layers) = base_layers(g, work)?;
     for &i in &g.solids {
-        available[i] = (!ground || i >= g.plane) && !foliage(g.name(i));
+        available[i] = i >= above as usize * g.plane && !foliage(g.name(i));
     }
     let mut result = Vec::new();
     let mut active = vec![false; g.slots.len()];
@@ -64,12 +134,19 @@ pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
         if cells.len() < 6 || b.span(1) < 2 || b.span(0).max(b.span(2)) < 2 {
             continue;
         }
-        if ground && b.lo[1] == 1 {
-            b.lo[1] = 0;
+        let ground = layers > 0 && b.lo[1] == above;
+        let mut floor_gap = false;
+        if ground {
+            b.lo[1] -= 1;
             for x in b.lo[0]..=b.hi[0] {
                 for z in b.lo[2]..=b.hi[2] {
                     work.tick()?;
-                    cells.push(g.slot([x, 0, z]).unwrap());
+                    let floor = g.slot([x, b.lo[1], z]).unwrap();
+                    if g.solid(floor) {
+                        cells.push(floor);
+                    } else {
+                        floor_gap = true;
+                    }
                 }
             }
         }
@@ -89,12 +166,24 @@ pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
             "按六面连通主体定位，未用预填栋数".into(),
         ));
         let root = &mut result[parent];
+        if ground {
+            root.evidence.push(format!(
+                "连续基底 {layers} 层，仅保留建筑范围内的实际表层地板"
+            ));
+            if floor_gap {
+                root.reasons.push("基底存在缺口，需核对下层通道".into());
+            }
+        }
         let mut unknown = false;
         let mut heights = vec![0; g.size[1] as usize];
         for &s in &root.cells {
             active[s] = true;
             heights[s / g.plane] += 1;
-            g.neighbors(s, |adj| unknown |= g.slots[adj] == UNKNOWN);
+            // Exterior truncation invalidates the whole mass. Interior
+            // gaps are checked per bay and separately for the whole parent.
+            g.neighbors(s, |adj| {
+                unknown |= g.slots[adj] == UNKNOWN && !b.contains(g.point(adj))
+            });
         }
         if unknown {
             root.incomplete = true;
@@ -114,18 +203,59 @@ pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
             if let Some(&floor) = decks.first()
                 && let Some(&roof) = decks.iter().find(|&&y| y >= floor + 3)
             {
-                let upper = decks.iter().any(|&y| y >= roof + 3);
-                let band = Bounds {
+                let mut band = Bounds {
                     lo: [b.lo[0], floor, b.lo[2]],
                     hi: [b.hi[0], roof, b.hi[2]],
                 };
-                root.evidence
-                    .push(format!("检测到地板和顶板，层间高差 {} 格", roof - floor));
+                let mut p = best_profile(g, &active, band, work)?;
+                let mut below = None;
+                // Only move the storefront band up when the lower storey
+                // lacks a street frontage and the next has independent bays.
+                if p.doors.len() < 2
+                    && let Some(&top) = decks.iter().find(|&&y| y >= roof + 3)
+                {
+                    let mut next = band;
+                    next.lo[1] = roof;
+                    next.hi[1] = top;
+                    let higher = best_profile(g, &active, next, work)?;
+                    if higher.supported() >= 2 {
+                        below = Some(band);
+                        band = next;
+                        p = higher;
+                    }
+                }
+                let upper = decks.iter().any(|&y| y >= band.hi[1] + 3);
+                root.evidence.push(format!(
+                    "检测到地板和顶板，层间高差 {} 格",
+                    band.span(1) - 1
+                ));
                 if upper {
                     root.evidence
                         .push("上层保留在整栋，未沿首层分界继续切分".into());
                 }
-                let units = frontage(g, &active, band, upper, parent, root, work)?;
+                if ground && p.cuts.len() == 2 && below.is_none() {
+                    // A roadside fragment on a slab cannot become a ready
+                    // standalone building merely because its base was peeled.
+                    audit::inspect(g, &active, band, p.axis, false, root, work)?;
+                }
+                let mut units = frontage(
+                    g,
+                    &active,
+                    &p,
+                    Storey {
+                        band,
+                        upper,
+                        below: below.is_some(),
+                        parent,
+                    },
+                    root,
+                    work,
+                )?;
+                if let Some(lower) = below {
+                    root.evidence
+                        .push("按独立入口定位沿街层，下层另核对连通范围和垂直通道".into());
+                    lower::assign(g, &active, lower, &p, root, &mut units, work)?;
+                }
                 if result.len() + units.len() > MAX_GROUPS {
                     return Err("单元候选超过预算，请缩小范围".into());
                 }
@@ -134,6 +264,14 @@ pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
                 root.reasons
                     .push("缺少成对的地板和顶板，保留整体待核".into());
             }
+        }
+        // Interior gaps need not touch a solid. Do this after inspecting
+        // children so a missing cell in C cannot veto an intact, sealed F.
+        if !result[parent].incomplete && b.has_unknown(g, work)? {
+            result[parent].incomplete = true;
+            result[parent]
+                .reasons
+                .push("主体范围含未观测格，请补齐源数据".into());
         }
         for &s in &result[parent].cells {
             active[s] = false;
@@ -229,30 +367,50 @@ fn profile(
     })
 }
 
-fn frontage(
-    g: &Grid,
-    active: &[bool],
-    b: Bounds,
-    upper: bool,
-    parent: usize,
-    root: &mut Candidate,
-    work: &mut Work,
-) -> Proposals {
+impl Profile {
+    fn supported(&self) -> usize {
+        self.cuts
+            .windows(2)
+            .filter(|w| self.doors.iter().any(|&x| w[0] < x && x < w[1]))
+            .count()
+    }
+}
+
+fn best_profile(g: &Grid, active: &[bool], b: Bounds, work: &mut Work) -> Result<Profile, String> {
     let choices = [
         profile(g, active, b, 0, work)?,
         profile(g, active, b, 2, work)?,
     ];
-    let p = choices
+    Ok(choices
         .into_iter()
         .max_by_key(|p| {
-            let supported = p
-                .cuts
-                .windows(2)
-                .filter(|w| p.doors.iter().any(|&x| w[0] < x && x < w[1]))
-                .count();
+            let supported = p.supported();
             (supported >= 2, p.cuts.len(), supported)
         })
-        .unwrap();
+        .unwrap())
+}
+
+struct Storey {
+    band: Bounds,
+    upper: bool,
+    below: bool,
+    parent: usize,
+}
+
+fn frontage(
+    g: &Grid,
+    active: &[bool],
+    p: &Profile,
+    storey: Storey,
+    root: &mut Candidate,
+    work: &mut Work,
+) -> Proposals {
+    let Storey {
+        band: b,
+        upper,
+        below,
+        parent,
+    } = storey;
     root.evidence.push(format!(
         "沿 {} 轴有 {} 处入口线索、{} 道纵深隔墙",
         if p.axis == 0 { "X" } else { "Z" },
@@ -305,6 +463,15 @@ fn frontage(
         if !root.reasons.is_empty() {
             part.reasons.push("所属建筑的观测范围待核".into());
         }
+        audit::inspect(
+            g,
+            active,
+            b.strip(p.axis, w),
+            p.axis,
+            below,
+            &mut part,
+            work,
+        )?;
         units.push(part);
     }
     Ok(units)

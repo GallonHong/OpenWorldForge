@@ -106,7 +106,7 @@ pub(super) fn divide(g: &Grid, members: &[usize], seeds: &[usize], work: &mut Wo
             _ => unresolved += 1,
         }
     }
-    Ok(groups
+    let mut proposals: Vec<_> = groups
         .into_iter()
         .enumerate()
         .map(|(side, cells)| {
@@ -130,5 +130,9 @@ pub(super) fn divide(g: &Grid, members: &[usize], seeds: &[usize], work: &mut Wo
             }
             part
         })
-        .collect())
+        .collect();
+    if disconnected == 0 {
+        buildings::verify_split(g, &member, members, seeds, &mut proposals, work)?;
+    }
+    Ok(proposals)
 }

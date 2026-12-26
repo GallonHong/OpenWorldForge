@@ -1,0 +1,58 @@
+.wb-stage .wb-surface-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: calc(100% - 16px);
+  background: var(--ui-bar);
+  color: var(--ui-text);
+  font-size: var(--ui-small);
+  --ui-row: 25px;
+}
+.wb-surface-tools .wb-row {
+  flex-wrap: wrap;
+}
+.wb-surface-tools .wb-row > button:not(.ui-tool) {
+  padding: 4px 7px;
+}
+.wb-surface-tools button[aria-pressed='true'] {
+  background: var(--ui-selected);
+}
+.wb-surface-tools .wb-row + .wb-row {
+  padding-top: 4px;
+  border-top: 1px solid var(--ui-rule);
+}
+.wb-surface-tools .wb-height-mode {
+  color: var(--ui-ok);
+}
+.wb-surface-tools [data-layer-mode='locked'] {
+  color: #fac26e;
+}
+.wb-surface-tools input {
+  width: 76px;
+  font-family: var(--ui-mono);
+  background: var(--ui-field);
+  border: 1px solid var(--ui-rule);
+  border-radius: 3px;
+  padding: 3px 4px;
+}
+.wb-surface-tools .ui-tool:has(span) {
+  padding-inline: 5px;
+  gap: 3px;
+}
+.wb-surface-tools .ui-tool span {
+  padding: 0;
+}
+.wb-surface-tools .wb-height-hint,
+.wb-surface-tools [data-world-pick] {
+  color: var(--ui-muted);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+@container (max-width:820px) {
+  .wb-surface-tools .wb-height-hint {
+    display: none;
+  }
+  .wb-surface-tools .wb-row {
+    gap: 3px;
+  }
+}

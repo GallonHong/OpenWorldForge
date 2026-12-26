@@ -51,19 +51,48 @@ type LastFrame = {
   frame: CaptureFrame;
 };
 
-export function dispatcher(job: SmartJob) {
-  let last: LastFrame | undefined;
+// Use the complete revision, never just the requested page.
+function catalogue(items: SmartCandidate[], stored: string[]) {
+  const parents = new Set(items.map((item) => item.parent));
+  const saved = new Set(stored);
   const summary = (item: SmartCandidate) => ({
     id: item.id,
     kind: item.kind,
     name: item.name,
     parent: item.parent,
     count: item.cells.length,
+    leaf: !parents.has(item.id),
     ready: !item.incomplete && !item.reasons.length,
     reasons: item.reasons,
     manual: item.manual,
-    saved: job.getSnapshot().saved.includes(item.id),
+    saved: saved.has(item.id),
   });
+  const leafTotal = items.filter((item) => !parents.has(item.id)).length;
+  return { summary, leafTotal };
+}
+
+// One pass over sibling references, bounded by the session's 524,288
+// references. Count a three-way intersection once in the aggregate.
+function intersections(c: SmartCandidate, items: SmartCandidate[]) {
+  const own = new Set(c.cells);
+  const shared = new Set<number>();
+  const sharedWith: { id: string; count: number }[] = [];
+  for (const other of items) {
+    if (!c.parent || c.parent !== other.parent || c.id === other.id) continue;
+    let count = 0;
+    for (const s of other.cells) {
+      if (own.has(s)) {
+        count++;
+        shared.add(s);
+      }
+    }
+    if (count) sharedWith.push({ id: other.id, count });
+  }
+  return { sharedCount: shared.size, sharedWith };
+}
+
+export function dispatcher(job: SmartJob) {
+  let last: LastFrame | undefined;
   const slots = (coords: XYZ[]) =>
     coords.map((p) => {
       if (p.some((n, i) => n < job.src.min[i]! || n >= job.src.min[i]! + job.src.size[i]!))
@@ -78,6 +107,7 @@ export function dispatcher(job: SmartJob) {
     signal.throwIfAborted();
     const v = job.getSnapshot();
     const { revision, batchId } = v;
+    const { summary, leafTotal } = catalogue(v.candidates, v.saved);
     if (args.batchId && args.batchId !== batchId) throw Error('批次已切换');
     if (name === 'list_candidates') {
       const start = args.offset ?? 0,
@@ -86,6 +116,7 @@ export function dispatcher(job: SmartJob) {
         revision,
         batchId,
         total: v.candidates.length,
+        leafTotal,
         candidates: v.candidates.slice(start, end).map(summary),
         nextOffset: end < v.candidates.length ? end : null,
         stopped: v.stopped,
@@ -109,6 +140,7 @@ export function dispatcher(job: SmartJob) {
         revision,
         batchId,
         ...summary(c),
+        ...intersections(c, v.candidates),
         bounds: bounds(job.group(c)),
         evidence: c.evidence,
       };
@@ -193,11 +225,13 @@ export function dispatcher(job: SmartJob) {
       }
       const next = await job.edit({ ...action, automatic: true }, signal);
       last = undefined;
+      const changed = catalogue(next.candidates, job.getSnapshot().saved);
       return {
         batchId,
         revision: next.revision,
         total: next.candidates.length,
-        candidates: next.candidates.slice(0, 50).map(summary),
+        leafTotal: changed.leafTotal,
+        candidates: next.candidates.slice(0, 50).map(changed.summary),
       };
     });
   };

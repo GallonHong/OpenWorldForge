@@ -1,5 +1,7 @@
 import * as T from 'three';
 import type { LodStats } from './lod';
+import { horizonMesh, type HorizonTile } from './horizon';
+export type { HorizonTile } from './horizon';
 export type { LodStats } from './lod';
 import type { Workplane } from './workplane';
 export type { Workplane } from './workplane';
@@ -74,6 +76,14 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   controls.zoomToCursor = true;
   const model = createStudy();
   let voxels: ReturnType<typeof buildVoxels> | undefined;
+  let horizon: ReturnType<typeof horizonMesh> | undefined;
+  function clearHorizon() {
+    if (!horizon) return;
+    scene.remove(horizon);
+    horizon.geometry.dispose();
+    horizon.material.dispose();
+    horizon = undefined;
+  }
   let block: BlockHit | null = null;
   let scale = 1;
   let display: Display = 'lit';
@@ -654,13 +664,24 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       mask.draw(summary, voxels?.rangeBox);
       highlight(selection);
     },
-    loadWorld(world: VoxelPreview | null, preserve = false, plane?: Workplane) {
+    loadWorld(world: VoxelPreview | null, preserve: boolean | 'rebase' = false, plane?: Workplane) {
       build.cancel();
       cancelSelectionDrag();
       down = null;
       const next = world
-        ? buildVoxels(world, render, preserve ? voxels?.anchor : undefined, plane)
+        ? buildVoxels(world, render, preserve === true ? voxels?.anchor : undefined, plane)
         : undefined;
+      clearHorizon();
+      if (voxels && next && preserve === 'rebase') {
+        // A streamed window can have a different local origin. Keep the orbit
+        // centre and eye in world space, including while right-button flying.
+        const shift = voxels.anchor.clone().sub(next.anchor);
+        camera.position.add(shift);
+        controls.target.add(shift);
+        range = null;
+        maskSummary = null;
+        mask.draw(null);
+      }
       if (voxels) {
         scene.remove(voxels.group);
         voxels.dispose();
@@ -721,6 +742,57 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     },
     setView,
     setSpeed: flight.setSpeed,
+    setHorizon(tiles: readonly HorizonTile[]) {
+      if (!horizon && !tiles.length) return;
+      clearHorizon();
+      if (voxels && tiles.length) {
+        horizon = horizonMesh(tiles, voxels.anchor);
+        scene.add(horizon);
+      }
+      render();
+    },
+    worldFrame() {
+      const origin: XYZ = voxels?.anchor.toArray() ?? [0, 0, 0];
+      const span =
+        camera === ortho
+          ? (ortho.top - ortho.bottom) / ortho.zoom
+          : 2 *
+            perspective.position.distanceTo(controls.target) *
+            Math.tan(T.MathUtils.degToRad(perspective.getEffectiveFOV() / 2));
+      return {
+        origin,
+        pixelsPerBlock: canvas.clientHeight / Math.max(0.001, span),
+        atZoomLimit:
+          camera === ortho
+            ? ortho.zoom <= controls.minZoom
+            : camera.position.distanceTo(controls.target) >= controls.maxDistance - 0.001,
+      };
+    },
+    // Match the map's north-up transform. The cursor is a fraction of this
+    // canvas's CSS size; projection calculations must not use device pixels.
+    alignMap(at: XYZ, pixelsPerBlock: number, u: number, v: number) {
+      if (
+        !voxels ||
+        !Number.isFinite(pixelsPerBlock) ||
+        pixelsPerBlock <= 0 ||
+        !canvas.clientHeight
+      )
+        return;
+      setView('top');
+      const zoom = (pixelsPerBlock * (ortho.top - ortho.bottom)) / canvas.clientHeight;
+      controls.minZoom = Math.min(controls.minZoom, zoom);
+      controls.maxZoom = Math.max(controls.maxZoom, zoom);
+      ortho.zoom = zoom;
+      ortho.updateProjectionMatrix();
+      const focus = new T.Vector3(...at).sub(voxels.anchor);
+      const dist = ortho.position.distanceTo(controls.target);
+      raycaster.setFromCamera(new T.Vector2(u * 2 - 1, 1 - v * 2), ortho);
+      const shift = focus.clone().sub(raycaster.ray.at(dist, new T.Vector3()));
+      ortho.position.add(shift);
+      controls.target.add(shift);
+      controls.update();
+      render();
+    },
     capture(): CameraPose {
       return {
         view: currentView,
@@ -805,6 +877,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
     dispose() {
+      clearHorizon();
       build.dispose();
       voxels?.dispose();
       flight.dispose();

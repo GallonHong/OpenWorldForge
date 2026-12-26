@@ -1,7 +1,7 @@
 //! New structures, not patches against imported bytes. Only complete rectangular
 //! snapshots are accepted. No unspecified primary cells or inferred extra layers.
 use super::{BuildError, Point};
-use crate::block_eligibility::{Material, bedrock_entry};
+use crate::block_eligibility::{Material, bedrock_entry, evaluate, snapshot_entry};
 use owf_formats::structure::{
     BedrockPaletteEntry, BedrockStructure, CellValue, NbtRoot, NbtValue, SUPPORTED_FORMAT_VERSION,
     StructureLimits, write_le_root,
@@ -124,14 +124,23 @@ pub fn export_bedrock(
     mut read: impl FnMut(Point) -> Result<BlockState, &'static str>,
     cancelled: impl FnMut() -> bool,
 ) -> Result<Vec<u8>, BuildError> {
-    export_sparse_bedrock(bounds, |at| read(at).map(Some), cancelled)
+    encode_cells(bounds, |at| read(at).map(Some), cancelled, bedrock_entry)
 }
 
 /// Only explicit holes in a validated extraction map to unspecified cells (-1).
 pub(crate) fn export_sparse_bedrock(
     bounds: Box3i,
+    read: impl FnMut(Point) -> Result<Option<BlockState>, &'static str>,
+    cancelled: impl FnMut() -> bool,
+) -> Result<Vec<u8>, BuildError> {
+    encode_cells(bounds, read, cancelled, snapshot_entry)
+}
+
+fn encode_cells(
+    bounds: Box3i,
     mut read: impl FnMut(Point) -> Result<Option<BlockState>, &'static str>,
     mut cancelled: impl FnMut() -> bool,
+    lookup: fn(&Material) -> Option<BedrockPaletteEntry>,
 ) -> Result<Vec<u8>, BuildError> {
     if cancelled() {
         return Err(BuildError::cancelled());
@@ -162,8 +171,14 @@ pub(crate) fn export_sparse_bedrock(
             id
         } else {
             let material = Material::from_state("bedrock", &state);
-            let entry = bedrock_entry(&material)
-                .ok_or(BuildError::at(at, "缺少可精确写出的基岩版原生状态"))?;
+            let entry = lookup(&material).ok_or_else(|| {
+                BuildError::at(
+                    at,
+                    evaluate(&material)
+                        .reason
+                        .unwrap_or("缺少可精确写出的基岩版原生状态"),
+                )
+            })?;
             if entry.to_world_block_state().as_ref() != Some(&state) {
                 return Err(BuildError::at(at, "调色板状态与原始方块不一致"));
             }

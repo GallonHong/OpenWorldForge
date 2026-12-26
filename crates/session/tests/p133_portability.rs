@@ -23,6 +23,49 @@ const DEST: [i32; 3] = [14, 64, -18];
 const SIZE: [i32; 3] = [5, 2, 5];
 const HOLE: [i32; 3] = [16, 65, -16];
 
+#[test]
+fn sparse_gate_copy_preserves_all_native_bits_without_authorizing_brush_placement() {
+    use owf_session::block_eligibility::{Material, bedrock_entry, evaluate};
+    for direction in 0..=3 {
+        for in_wall in [false, true] {
+            for open in [false, true] {
+                let properties =
+                    json!({"direction":direction,"open_bit":open,"in_wall_bit":in_wall});
+                let payload = json!({"min":[-3,70,5],"size":[2,1,1],
+                    "palette":[{"id":"minecraft:air"},{"id":"minecraft:dark_oak_fence_gate","properties":properties}],
+                    "cells":[[0,1]],"holes":[1]});
+                let raw = bedrock_copy(serde_json::from_value(payload.clone()).unwrap()).unwrap();
+                let exact = BedrockStructure::from_bytes(&raw, Default::default()).unwrap();
+                let CellValue::Palette(index) = exact.get_cell([-3, 70, 5]).unwrap().primary else {
+                    panic!()
+                };
+                let state = exact.palette()[index].to_world_block_state().unwrap();
+                let material = Material::from_state("bedrock", &state);
+                assert_eq!(material.id, "minecraft:dark_oak_fence_gate");
+                assert_eq!(
+                    serde_json::to_value(&material.properties).unwrap(),
+                    properties
+                );
+                assert!(matches!(
+                    exact.get_cell([-2, 70, 5]).unwrap().primary,
+                    CellValue::Unspecified
+                ));
+                assert!(!evaluate(&material).place);
+                assert!(bedrock_entry(&material).is_none());
+                for invalid in [
+                    json!({}),
+                    json!({"direction":4,"open_bit":false,"in_wall_bit":true}),
+                    json!({"direction":"0","open_bit":false,"in_wall_bit":true}),
+                ] {
+                    let mut bad = payload.clone();
+                    bad["palette"][1]["properties"] = invalid;
+                    assert!(bedrock_copy(serde_json::from_value(bad).unwrap()).is_err());
+                }
+            }
+        }
+    }
+}
+
 fn bedrock_source() -> Vec<u8> {
     // Persistent v9 SubChunk. Each of the four pages contains a glass floor.
     // A native typed stair and the lamp occupy adjacent slots above that floor.

@@ -4,19 +4,25 @@ import { randomUUID } from 'node:crypto';
 
 const hints = {
   list_candidates: ['查找 查看 对象 建筑 店铺 家具 选区 list show', '先看有哪些对象和编号。'],
-  inspect_candidate: ['详情 边界 尺寸 坐标 inspect detail', '查看一个对象的边界和待核原因。'],
+  inspect_candidate: [
+    '详情 边界 尺寸 坐标 归属 交集 共墙格数 inspect detail intersection',
+    '查看边界、与同级对象的实际交集和待核原因。',
+  ],
   scan_region: ['识别 扫描 分栋 找楼 自动 scan detect', '在本次范围重新识别。已有纠错时不要重扫。'],
   select_by_seeds: [
-    '选择 内饰 装饰 桌子 花盆 家具 拆分 分开 split select',
+    '选择 内饰 装饰 桌子 花盆 家具 拆分 分开 重拆 重分 重新分割 split select',
     '一个方块坐标找内饰。多个坐标在给定对象内拆分。',
   ],
   merge_selection: ['合并 附翼 拼回 merge join', '选择同层对象合并。'],
   subtract_selection: [
-    '扣除 去掉 排除 路灯 减去 remove subtract',
+    '扣除 去掉 排除 移除方块 路灯 减去 remove subtract',
     '从一个候选中扣除指定的实心格。',
   ],
   mark_shared: ['共享 共墙 shared wall', '标记相邻单元共同拥有的墙格。'],
-  capture_slice: ['截图 视图 剖面 切片 拍照 楼层 capture image slice', '取得当前范围的正交图。'],
+  capture_slice: [
+    '截图 视图 剖面 剖切 切片 取图 拍照 楼层 俯视 侧视 capture image slice',
+    '取得正交图。剖切时同时给 axis 和世界格 level，不填则看全高。',
+  ],
   resolve_pixel: ['像素 反查 坐标 pixel', '用刚才的图像编号和像素坐标反查方块。'],
   store_candidates: [
     '保存 资产库 素材库 加入 入库 提取 收录 save store collect',
@@ -74,12 +80,47 @@ const mutating = new Set([
   'mark_shared',
   'subtract_selection',
 ]);
-function rank(query, tools) {
-  const q = query.trim().toLowerCase();
-  const readOnly =
-    /只看|只读|别改|不要|先不|不用|不执行|do not|don't|only (show|list)|read.only/i.test(q);
+function intentOf(query) {
+  const q = query.normalize('NFKC').trim().toLowerCase();
+  const onlyRead =
+    /只(?:看|读|查|查询|预览|显示)|别改|不执行|仅(?:查|查看|预览)|哪些(?:可以|能)|是否|only (show|list|inspect)|read.only/.test(
+      q,
+    );
+  const denied = new Set();
+  const positive = [];
+  for (const clause of q.split(/[,。;！!\n]+/)) {
+    const match =
+      /不要|禁止|(?<![识区分特类个级])别|不许|暂不|先不|不用|不(?:保存|入库|撤销|撤回|修改|提交)|do not|don't|never/.exec(
+        clause,
+      );
+    if (!match) {
+      positive.push(clause);
+      continue;
+    }
+    positive.push(clause.slice(0, match.index));
+    const rest = clause.slice(match.index);
+    let known = false;
+    for (const action of mutating) {
+      if (rest.includes(action) || hints[action][0].split(' ').some((k) => rest.includes(k))) {
+        denied.add(action);
+        known = true;
+      }
+    }
+    if (!known) for (const action of mutating) denied.add(action);
+  }
+  // Defer a later save until the model has the resulting revision and IDs.
+  // In particular, 识别 and 分别 contain 别 but are not negation.
+  if (
+    /(?:扫描|分栋|识别|重拆|重分|拆分|合并|拆开|split|scan|merge).*(?:然后|再|之后|随后|then).*(?:入库|保存|收录|store|save)/.test(
+      positive.join(' '),
+    )
+  )
+    denied.add('store_candidates');
+  return { q: positive.join(' ').trim(), onlyRead, denied };
+}
+function rank({ q, onlyRead, denied }, tools) {
   const scored = tools
-    .filter(({ name }) => !readOnly || !mutating.has(name))
+    .filter(({ name }) => !denied.has(name) && (!onlyRead || !mutating.has(name)))
     .map(({ name }) => {
       const score =
         name === q
@@ -117,6 +158,17 @@ export async function guidedCall(name, args, tools, call) {
     if (!object(input)) return failure('input 必须是对象');
     const rule = tools.find((t) => t.name === args.action).inputSchema;
     const missing = (rule.required ?? []).filter((k) => !Object.hasOwn(input, k));
+    if (
+      args.action === 'capture_slice' &&
+      Object.hasOwn(input, 'axis') !== Object.hasOwn(input, 'level')
+    ) {
+      return {
+        ...failure(
+          '剖切需要同时传 axis（X、Y 或 Z）与 level（整数世界坐标），完整视图请同时省略。',
+        ),
+        next: { tool: 'owf_help', arguments: { query: 'capture_slice' } },
+      };
+    }
     if (missing.length)
       return {
         ...failure('缺少 ' + missing.join('、')),
@@ -140,18 +192,22 @@ export async function guidedCall(name, args, tools, call) {
     ...(args.offset === undefined ? {} : { offset: args.offset }),
   });
   if (snapshot.error) return snapshot;
-  const query = args.query ?? '';
+  const original = args.query ?? '';
+  const intent = intentOf(original);
+  const query = original.normalize('NFKC');
   const rows = snapshot.candidates ?? [];
   const ids = rows.filter((r) => r.ready === true).map((r) => r.id);
   const kind = /商铺|单店|店铺|间店|这排店|每家店|shop/i.test(query)
     ? 'unit'
-    : /整栋|整楼|整座|独栋|整幢|building/i.test(query)
-      ? 'building'
-      : /组合|桌椅/.test(query)
-        ? 'set'
-        : /单件|花盆/.test(query)
-          ? 'object'
-          : null;
+    : /共用空间|共用车库|公共车库|shared space/i.test(query)
+      ? 'space'
+      : /整栋|整楼|整座|独栋|整幢|building/i.test(query)
+        ? 'building'
+        : /组合|桌椅/.test(query)
+          ? 'set'
+          : /单件|花盆/.test(query)
+            ? 'object'
+            : null;
   // p0_1 and p0_10 (also “首层单元 1” and “首层单元 10”) are different targets.
   const tokens = new Set(query.match(/[A-Za-z0-9_.:-]+/g) ?? []);
   const specified = rows.filter((r) => {
@@ -161,12 +217,18 @@ export async function guidedCall(name, args, tools, call) {
     return offset >= 0 && !/[0-9]/.test(query[offset + r.name.length] ?? '');
   });
   const pool = specified.length ? specified : rows;
-  const matches = pool.filter((r) => r.ready === true && !r.saved && (!kind || r.kind === kind));
+  const matches = pool.filter(
+    (r) =>
+      r.ready === true &&
+      !r.saved &&
+      (!kind || r.kind === kind) &&
+      (r.kind !== 'unit' || r.leaf !== false || specified.length > 0),
+  );
   const canSuggestGroup =
     specified.length > 0 ||
-    ((kind === 'unit' || kind === 'building') &&
+    ((kind === 'unit' || kind === 'building' || kind === 'space') &&
       !/除了|除外|只要|只取|只保存|except|only|第[一二三四五六七八九0-9]/i.test(query));
-  const actions = rank(query, tools).map((action) => {
+  const actions = rank(intent, tools).map((action) => {
     const schema = tools.find((t) => t.name === action).inputSchema;
     const input = {};
     for (const key of schema.required ?? []) {
@@ -178,18 +240,40 @@ export async function guidedCall(name, args, tools, call) {
       if (
         key === 'candidateIds' &&
         action === 'store_candidates' &&
+        !/除了|除外|except|不含|排除|(?:第|前|后|最后|左边|右边)[一二两三四五六七八九十0-9]|\b(?:first|last)\b/i.test(
+          query,
+        ) &&
+        ![...tokens].some((t) => /^p\d+_\d+$/.test(t) && !rows.some((r) => r.id === t)) &&
         matches.length &&
         (canSuggestGroup || (matches.length === 1 && (kind || rows.length === 1)))
       )
         input.candidateIds = matches.map((m) => m.id);
     }
     const needs = (schema.required ?? []).filter((k) => input[k] === undefined);
-    if (action === 'select_by_seeds' && /拆|分开|split/i.test(query)) {
+    if (action === 'select_by_seeds' && /拆|重分|重新分割|分开|split/i.test(query)) {
       if (pool.length === 1) input.candidateId = pool[0].id;
       else needs.push('candidateId');
     }
+    if (action === 'capture_slice') {
+      if (specified.length === 1) input.candidateId = specified[0].id;
+      const plane = /\b([xyz])\s*[=：:]\s*(-?\d+)\b/i.exec(query);
+      if (plane && Number.isSafeInteger(Number(plane[2]))) {
+        input.axis = plane[1].toUpperCase();
+        input.level = Number(plane[2]);
+      }
+    }
     return {
       purpose: hints[action]?.[1],
+      ...(action === 'capture_slice'
+        ? {
+            options: {
+              view: ['top', 'front', 'back', 'left', 'right', 'bottom'],
+              candidateId: '可选的当前对象编号',
+              axis: ['X', 'Y', 'Z'],
+              level: '与 axis 同时传入的整数世界坐标',
+            },
+          }
+        : {}),
       tool: 'owf_run',
       arguments: { action, input },
       needs: needs.map((field) => ({ field, schema: schema.properties[field] })),
@@ -199,8 +283,10 @@ export async function guidedCall(name, args, tools, call) {
     scope: '当前选区。先核对对象，再执行。只用返回的编号。',
     batchId: snapshot.batchId,
     revision: snapshot.revision,
-    candidates: rows.map(({ id, kind, name, ready, parent, saved, reasons }) => ({
+    candidates: rows.map(({ id, kind, name, ready, parent, saved, reasons, leaf, count }) => ({
       id,
+      leaf,
+      count,
       kind,
       name,
       ready,
@@ -209,6 +295,7 @@ export async function guidedCall(name, args, tools, call) {
       ...(ready ? {} : { reason: reasons?.[0] }),
     })),
     total: snapshot.total,
+    leafTotal: snapshot.leafTotal,
     nextOffset: snapshot.nextOffset,
     actions,
     ...(!query

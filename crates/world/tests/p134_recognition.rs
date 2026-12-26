@@ -323,3 +323,251 @@ fn held_out_layouts_use_geometry_without_given_shop_count() {
         assert_eq!(recognize(&hall, None).unwrap().len(), 1);
     }
 }
+
+#[test]
+fn production_split_verifies_rotated_unequal_bays_and_rejects_unanchored_distance() {
+    let g = row(&[1, 5, 14], &[3, 10], true, false, false);
+    let root = &recognize(&g, None).unwrap()[0];
+    let resplit = |s: [P; 2]| split(&g, &root.cells, &s.map(|p| index(g.size, p))).unwrap();
+    let r = resplit([[3, 1, 6], [6, 1, 4]]);
+    assert!(r.iter().all(|t| t.reasons.is_empty() && !t.incomplete));
+    for (i, t) in r.iter().enumerate() {
+        let expected: Vec<_> = root
+            .cells
+            .iter()
+            .copied()
+            .filter(|s| {
+                let z = (s / 11) % 16;
+                if i == 0 { z >= 5 } else { z <= 5 }
+            })
+            .collect();
+        assert_eq!(t.cells, expected);
+    }
+    assert_ne!(r[0].cells.len(), r[1].cells.len());
+    for invalid in [
+        [[3, 1, 5], [6, 1, 4]], // on the separator
+        [[3, 1, 6], [6, 1, 8]], // both in the same room
+    ] {
+        assert!(resplit(invalid).iter().all(|t| !t.reasons.is_empty()));
+    }
+    let hall = row(&[1, 14], &[3, 10], true, false, false);
+    let parent = &recognize(&hall, None).unwrap()[0];
+    let parts = split(
+        &hall,
+        &parent.cells,
+        &[[3, 1, 6], [6, 1, 4]].map(|p| index(hall.size, p)),
+    )
+    .unwrap();
+    assert!(parts.iter().all(|t| !t.reasons.is_empty()));
+}
+
+#[test]
+fn breach_blocks_only_the_two_bays_on_either_side_of_the_wall() {
+    let mut g = row(
+        &[1, 6, 11, 16, 21, 26, 31],
+        &[3, 8, 13, 18, 23, 28],
+        false,
+        false,
+        false,
+    );
+    for y in [2, 3] {
+        g.cells[index(g.size, [16, y, 5])].1 = 0;
+    }
+    let result = recognize(&g, None).unwrap();
+    assert_eq!(result.len(), 7);
+    for (i, t) in result.iter().enumerate() {
+        assert_eq!(!t.reasons.is_empty(), matches!(i, 3 | 4), "{}", t.name);
+        assert!(!t.incomplete);
+    }
+}
+
+// A shop with a separately enclosed cellar, then two stores above one garage.
+// The world origin intentionally places the street well above sea level.
+fn below_street(private_link: bool) -> Scene {
+    let mut g = scene([18, 13, 11], |[x, y, z]| {
+        if !(1..=16).contains(&x) || !(1..=9).contains(&z) || !(1..=10).contains(&y) {
+            return Some(0);
+        }
+        if y == 1 || y == 10 {
+            return Some(2);
+        }
+        if y <= 5 && z == 2 && matches!(x, 3 | 8 | 13) {
+            return Some(if x != 3 || private_link { 7 } else { 0 });
+        }
+        if y == 5 || z == 9 || matches!(x, 1 | 6 | 16) || (y > 5 && x == 11) {
+            return Some(2);
+        }
+        if z == 1 && !(matches!(x, 3 | 8 | 13) && matches!(y, 6 | 7)) {
+            return Some(2);
+        }
+        Some(0)
+    });
+    g.min = [-33, 117, -55];
+    g.palette.push("minecraft:ladder[facing=south]".into());
+    g
+}
+
+#[test]
+fn enclosed_private_cellar_follows_its_store_but_connected_garage_is_a_sibling() {
+    let g = below_street(true);
+    let r = recognize(&g, None).unwrap();
+    check_hierarchy(&g, &r);
+    assert_eq!(r.len(), 5);
+    assert!(
+        r.iter().all(|c| c.reasons.is_empty() && !c.incomplete),
+        "{:?}",
+        r.iter().map(|c| &c.reasons).collect::<Vec<_>>()
+    );
+    assert_eq!(r[4].kind, "space");
+    assert_eq!(r[4].parent, Some(0));
+    let private = index(g.size, [4, 1, 5]);
+    let garage = index(g.size, [12, 1, 4]);
+    let shaft = index(g.size, [8, 2, 2]);
+    assert!(r[1].cells.contains(&private));
+    assert!(r[4].cells.contains(&garage) && r[4].cells.contains(&shaft));
+    assert!(!r[4].cells.contains(&private));
+    assert!(
+        r[1..4]
+            .iter()
+            .all(|c| !c.cells.contains(&garage) && !c.cells.contains(&shaft))
+    );
+    assert_eq!(
+        r[1..]
+            .iter()
+            .flat_map(|c| c.cells.iter().copied())
+            .collect::<BTreeSet<_>>(),
+        r[0].cells.iter().copied().collect::<BTreeSet<_>>()
+    );
+}
+
+#[test]
+fn a_hole_without_vertical_access_is_not_proof_and_missing_below_is_not_air() {
+    let mut g = below_street(false);
+    let r = recognize(&g, None).unwrap();
+    assert!(r[0].reasons.is_empty());
+    assert!(!r[1].reasons.is_empty());
+    assert!(r[2..4].iter().all(|c| c.reasons.is_empty()));
+    let private = index(g.size, [4, 1, 5]);
+    assert!(!r[1].cells.contains(&private));
+    assert!(
+        r.iter()
+            .any(|t| t.kind == "space" && t.cells.contains(&private) && !t.reasons.is_empty())
+    );
+    g.cells.retain(|(s, _)| s / (18 * 11) >= 5);
+    let clipped = recognize(&g, None).unwrap();
+    assert!(
+        clipped
+            .iter()
+            .all(|t| t.incomplete && !t.reasons.is_empty())
+    );
+    assert!(!clipped.iter().any(|c| c.kind == "space"));
+}
+
+#[test]
+fn hidden_interior_gap_blocks_its_owner_and_parent_without_poisoning_other_rooms() {
+    let mut g = row(&[1, 6, 11, 16], &[3, 8, 13], false, false, false);
+    // Two or more blocks from every observed solid.
+    g.cells.retain(|(s, _)| *s != index(g.size, [8, 3, 5]));
+    let results = recognize(&g, None).unwrap();
+    assert_eq!(results.len(), 4);
+    for (i, t) in results.iter().enumerate() {
+        assert_eq!(t.incomplete, matches!(i, 0 | 2));
+        assert_eq!(!t.reasons.is_empty(), t.incomplete);
+    }
+}
+
+#[test]
+fn entrance_flood_allows_a_counter_but_not_an_inaccessible_rear_room() {
+    let mut g = row(&[1, 6, 11], &[3, 8], false, false, false);
+    for x in 2..=4 {
+        g.cells[index(g.size, [x, 2, 5])].1 = 1;
+    }
+    let with_counter = recognize(&g, None).unwrap();
+    assert!(with_counter.iter().all(|c| c.reasons.is_empty()));
+    g.cells[index(g.size, [5, 2, 5])].1 = 1;
+    let blocked = recognize(&g, None).unwrap();
+    assert!(!blocked[1].reasons.is_empty());
+    assert!(blocked[2].reasons.is_empty());
+}
+
+#[test]
+fn stacked_paving_does_not_join_detached_buildings_or_duplicate_subsoil() {
+    let ground = |gap: Option<[i32; 2]>| {
+        scene([24, 11, 12], |[x, y, z]| {
+            let u = x % 12;
+            if y < 2 {
+                return Some(1);
+            }
+            if y == 2 {
+                return Some(usize::from(gap != Some([x, z])));
+            }
+            if !(2..=9).contains(&u) || !(2..=9).contains(&z) || y > 8 {
+                return Some(0);
+            }
+            if z == 2 && u == 5 && (3..=4).contains(&y) {
+                return Some(0);
+            }
+            Some(usize::from(y == 8 || z == 2 || z == 9 || u == 2 || u == 9))
+        })
+    };
+    for gap in [None, Some([11, 5]), Some([5, 6])] {
+        let g = ground(gap);
+        let r = recognize(&g, None).unwrap();
+        check_hierarchy(&g, &r);
+        assert_eq!(r.len(), 2);
+        for (i, t) in r.iter().enumerate() {
+            assert!(
+                t.cells
+                    .iter()
+                    .all(|s| s / (24 * 12) >= 2 && (s % 24) / 12 == i)
+            );
+            assert!(t.cells.contains(&index(g.size, [5 + 12 * i as i32, 2, 5])));
+            assert_eq!(!t.reasons.is_empty(), i == 0 && gap == Some([5, 6]));
+        }
+    }
+    let mut unobserved = ground(None);
+    unobserved
+        .cells
+        .retain(|(s, _)| *s != index(unobserved.size, [5, 2, 6]));
+    let unknown = recognize(&unobserved, None).unwrap();
+    assert!(unknown.iter().any(|c| c.incomplete));
+    assert!(unknown.iter().all(|c| !c.reasons.is_empty()));
+}
+
+#[test]
+fn a_paved_lower_floor_never_erases_the_cellars_or_an_occupied_intermediate_level() {
+    let mut g = below_street(true);
+    for (s, v) in &mut g.cells {
+        if *s / (18 * 11) <= 1 {
+            *v = 2;
+        }
+    }
+    let result = recognize(&g, None).unwrap();
+    assert_eq!(result.len(), 5);
+    assert!(result[1].cells.contains(&index(g.size, [4, 1, 4])));
+    assert!(result[4].cells.contains(&index(g.size, [11, 1, 4])));
+    assert!(result.iter().all(|t| t.reasons.is_empty()));
+}
+
+#[test]
+fn observed_air_beneath_a_raised_base_is_distinct_from_an_unloaded_page() {
+    let mut g = scene([24, 14, 12], |[x, y, z]| {
+        let u = x % 12;
+        let house = (2..=9).contains(&u) && (2..=9).contains(&z) && (6..=11).contains(&y);
+        let wall = u == 2 || u == 9 || z == 2 || z == 9;
+        let opening = u == 5 && z == 2 && (6..=7).contains(&y);
+        Some(usize::from(
+            y == 4 || y == 5 || (house && (y == 11 || wall && !opening)),
+        ))
+    });
+    let r = recognize(&g, None).unwrap();
+    assert_eq!(r.len(), 2);
+    assert!(r.iter().all(|c| c.reasons.is_empty()));
+    g.cells.retain(|(s, _)| *s != index(g.size, [3, 3, 5]));
+    let clipped = recognize(&g, None).unwrap();
+    assert!(
+        clipped
+            .iter()
+            .all(|c| c.incomplete && !c.reasons.is_empty())
+    );
+}

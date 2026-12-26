@@ -263,6 +263,11 @@ impl Review {
                 }
                 let parts = split_cancellable(&self.scene, &items[k].cells, &a.slots, &mut cancel)?;
                 let mut children = convert(parts, Some(items[k].id.clone()));
+                if items[k].kind == "space" {
+                    for child in &mut children {
+                        child.kind = "space".into();
+                    }
+                }
                 if items[k].incomplete {
                     for child in &mut children {
                         child.incomplete = true;
@@ -289,6 +294,9 @@ impl Review {
                     joined.incomplete |= items[i].incomplete;
                     joined.reasons.extend(items[i].reasons.iter().cloned());
                 }
+                joined
+                    .reasons
+                    .push("合并后范围已变化，需复核合并对象或重新分区".into());
                 joined.reasons.sort();
                 joined.reasons.dedup();
                 joined
@@ -320,6 +328,8 @@ impl Review {
                 }
                 for &i in &indices {
                     let t = &mut items[i];
+                    let changed = a.op == "subtract"
+                        || slots.iter().any(|s| t.cells.binary_search(s).is_err());
                     if a.op == "subtract" {
                         if slots.iter().any(|s| t.cells.binary_search(s).is_err()) {
                             return Err("点位不属于该候选".into());
@@ -327,6 +337,14 @@ impl Review {
                         t.cells.retain(|s| !slots.contains(s));
                     } else {
                         t.cells.extend(&slots);
+                    }
+                    if changed {
+                        // Evidence applies to the old geometry only, even when
+                        // this edit came from an automated tool.
+                        let reason = "方块归属变更，需重新核对范围";
+                        if !t.reasons.iter().any(|r| r == reason) {
+                            t.reasons.push(reason.into());
+                        }
                     }
                     freeze(t);
                 }

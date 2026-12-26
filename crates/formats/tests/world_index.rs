@@ -1,4 +1,4 @@
-//! Every fixture is generated here. No player worlds, downloads or filesystem input.
+//! Every fixture is generated here. No player worlds or downloads.
 use flate2::{
     Compression,
     write::{DeflateEncoder, GzEncoder, ZlibEncoder},
@@ -341,6 +341,52 @@ fn with_table(codec: u8, records: &[Record]) -> Files {
 }
 
 #[test]
+fn staged_snapshot_over_64_mib_reads_active_table_and_log_without_retaining_them() {
+    use std::{collections::BTreeMap, fs::OpenOptions};
+    let mut opts = OpenOptions::new();
+    opts.create_new(true).read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(0).custom_flags(0x04000000);
+    }
+    let path = std::env::temp_dir().join(format!("owf-index-test-{}.tmp", std::process::id()));
+    let mut file = opts.open(&path).unwrap();
+    #[cfg(not(windows))]
+    std::fs::remove_file(&path).unwrap();
+    let mut offsets = BTreeMap::new();
+    let mut offset = 0u64;
+    let padding = batch(70, &[(b"unused".to_vec(), Some(vec![1; 32000]))]);
+    let mut record = physical(1, &padding);
+    record.resize(32768, 0);
+    for number in [6, 7] {
+        offsets.insert(format!("{number:06}.log"), (offset, 32 * 1024 * 1024));
+        for _ in 0..1024 {
+            file.write_all(&record).unwrap();
+            offset += record.len() as u64;
+        }
+    }
+    for (name, data) in with_table(4, &[(key(0, 0, 0, 0), Some(solid(0, "glass")))]) {
+        offsets.insert(name, (offset, data.len()));
+        file.write_all(&data).unwrap();
+        offset += data.len() as u64;
+    }
+    assert!(offset > 64 * 1024 * 1024);
+    let mut invalid = offsets.clone();
+    invalid.get_mut("CURRENT").unwrap().0 = 0;
+    assert!(BedrockIndex::open_staged(file.try_clone().unwrap(), invalid, || false).is_err());
+    assert!(
+        BedrockIndex::open_staged(file.try_clone().unwrap(), offsets.clone(), || true).is_err()
+    );
+    let index = BedrockIndex::open_staged(file, offsets, || false).unwrap();
+    assert!(index.approximate_bytes() < 1024);
+    assert_eq!(index.coordinates(), [[-1, -1], [0, 0]]);
+    let w = index.window([0, 0], || false).unwrap();
+    assert_eq!(id(&w, [-1, 1, -1]), "minecraft:stone");
+    assert_eq!(id(&w, [0, 1, 0]), "minecraft:glass");
+}
+
+#[test]
 fn raw_deflate_zlib_and_uncompressed_tables_obey_wal_tombstones() {
     for codec in [0, 2, 4] {
         let index = BedrockIndex::open(with_table(codec, &[]), || false).unwrap();
@@ -430,6 +476,63 @@ fn duplicate_table_numbers_and_ambiguous_sequences_are_rejected() {
             .coordinates()
             .is_empty()
     );
+}
+
+#[test]
+fn duplicate_entities_do_not_hide_invalid_records_or_bypass_the_entity_budget() {
+    let entity = |x, y| {
+        write_le_root(&NbtRoot {
+            name: String::new(),
+            entries: vec![
+                ("id".into(), N::String("Sign".into())),
+                ("x".into(), N::Int(x)),
+                ("y".into(), N::Int(y)),
+                ("z".into(), N::Int(0)),
+            ],
+        })
+        .unwrap()
+    };
+    let root = entity(0, 1);
+    let mut ek = vec![0; 8];
+    ek.push(49);
+    for extra in [
+        entity(16, 1),
+        entity(0, 2048),
+        vec![10, 0],
+        root.repeat(8191),
+    ] {
+        let mut values = root.repeat(2);
+        values.extend(extra);
+        let payload = batch(
+            10,
+            &[
+                (key(0, 0, 0, 0), Some(solid(0, "stone"))),
+                (ek.clone(), Some(values)),
+            ],
+        );
+        let mut log = Vec::new();
+        let parts = payload.chunks(32761);
+        let last = parts.len() - 1;
+        for (i, part) in parts.enumerate() {
+            let kind = match (i == 0, i == last) {
+                (true, true) => 1,
+                (true, false) => 2,
+                (false, false) => 3,
+                (false, true) => 4,
+            };
+            log.extend(physical(kind, part));
+        }
+        let mut rows = files(&[]);
+        rows.insert("000004.log".into(), log);
+        let index = BedrockIndex::open(rows, || false).unwrap();
+        let view = index.browse_window([0, 0], || false).unwrap();
+        assert_eq!(view.tiles[4].status, "corrupted");
+        assert_ne!(
+            view.tiles[4].diagnostic,
+            Some(BedrockIndex::DUPLICATE_ENTITY)
+        );
+        assert!(view.volume.known_pages.is_empty());
+    }
 }
 
 #[test]

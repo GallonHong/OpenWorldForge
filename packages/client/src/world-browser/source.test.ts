@@ -205,6 +205,33 @@ it('uses the same content fingerprint for a directory and nested .mcworld, exclu
     }),
   ).rejects.toMatchObject({ name: 'AbortError' });
 });
+it('streams a database over 64 MiB one member at a time and verifies its content without restaging', async () => {
+  const rows = await bedrockEntries();
+  const data = new Uint8Array(22 * 1024 * 1024);
+  const inputs = [...rows].map(([k, v]) => file(k, v));
+  for (const n of [4, 5, 6]) inputs.push(file(`db/00000${n}.ldb`, data));
+  const parts: number[] = [];
+  let pending = false;
+  const src = await openWorldSource(
+    inputs,
+    signal,
+    () => {},
+    async (_, chunk) => {
+      expect(pending).toBe(false);
+      pending = true;
+      await Promise.resolve();
+      parts.push(chunk.length);
+      pending = false;
+    },
+  );
+  expect(src.stagedDb).toBe(true);
+  expect(src.dbFiles?.size).toBe(0);
+  expect(parts.reduce((a, b) => a + b, 0)).toBeGreaterThan(sourceLimits.db);
+  expect(Math.max(...parts)).toBe(data.length);
+  const verified = await openWorldSource(inputs, signal);
+  expect(verified.descriptor.sourceId).toBe(src.descriptor.sourceId);
+}, 15000);
+
 it('rejects traversal, links, aliases, conflicting roots, over-budget DB files and unstable snapshots', async () => {
   const rows = await bedrockEntries();
   const one = (name: string) => new Map([[name, new Uint8Array([0])]]);

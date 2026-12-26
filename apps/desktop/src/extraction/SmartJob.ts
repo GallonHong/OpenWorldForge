@@ -17,7 +17,7 @@ import { openGuide, type Connection } from './smart-mcp';
 export type SmartCandidate = {
   id: string;
   name: string;
-  kind: 'building' | 'unit' | 'object' | 'set';
+  kind: 'building' | 'unit' | 'space' | 'object' | 'set';
   parent: string | null;
   cells: number[];
   reasons: string[];
@@ -355,9 +355,13 @@ export class SmartJob {
           const opId = await this.opKey(item);
           const { bytes, ext } = await this.encode(item);
           cancel.throwIfAborted();
-          const type = { building: '建筑', unit: '店铺', object: '内饰', set: '家具组合' }[
-            item.kind
-          ];
+          const type = {
+            building: '建筑',
+            unit: '店铺',
+            space: '共用空间',
+            object: '内饰',
+            set: '家具组合',
+          }[item.kind];
           const result = await this.library.storeExtracted(
             batchId,
             opId,

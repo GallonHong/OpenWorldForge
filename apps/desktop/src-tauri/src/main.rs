@@ -497,6 +497,7 @@ fn main() {
         .manage(recognition::Studio::default())
         .manage(owf_session::editing::generation::Clock::default())
         .manage(owf_session::world_browser::Browser::default())
+        .manage(world_browser::DbStage::default())
         .manage(world_plan::Planner::default())
         .invoke_handler(tauri::generate_handler![
             bootstrap,
@@ -512,6 +513,10 @@ fn main() {
             planning::suitability_report,
             planning::placement_report,
             world_browser::world_open,
+            world_browser::world_db_stage,
+            world_browser::world_surface,
+            world_browser::world_surface_cancel,
+            world_browser::world_surface_index,
             world_browser::world_window,
             world_browser::world_cancel,
             world_browser::world_close,

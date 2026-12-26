@@ -12,10 +12,12 @@ import { useWorldExtraction } from './WorldExtraction';
 import { sourceLimits, type WorldExtraction } from '../../../../packages/client/src/world-browser';
 import { WorldBrowserWorkbench } from './WorldBrowserWorkbench';
 import { WorldScene } from './WorldScene';
+import { useSurfaceSurvey } from './SurfaceSurvey';
+import type { MapEntry } from './WorldBrowserWorkbench';
 import { legend, clamp, type MapTile } from './overview';
 
 type Mode = 'map' | '3d';
-type Loaded = { session: DesktopWorld; view: BrowserView; mode: Mode };
+type Loaded = { session: DesktopWorld; view: BrowserView; mode: Mode; entry?: MapEntry };
 const raster = new WeakMap<BrowserTile, MapTile>();
 function mapTile(tile: BrowserTile) {
   const saved = raster.get(tile);
@@ -70,9 +72,11 @@ export function WorldBrowser({
   const active = useRef<DesktopWorld | null>(null);
   const pending = useRef<AbortController | null>(null);
   const [loaded, setLoaded] = useState<Loaded>();
+  const history = useRef<{ at: [number, number]; mode: Mode }[]>([]);
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
   const tiles = useMemo(() => loaded?.view.tiles.map(mapTile) ?? [], [loaded?.view]);
+  const survey = useSurfaceSurvey(loaded?.session, loaded?.view.center, !!progress);
   useEffect(
     () => () => {
       pending.current?.abort();
@@ -91,7 +95,15 @@ export function WorldBrowser({
     active.current = null;
     onClose();
   }
-  async function load(files: File[] | null, x = 0, z = 0, mode: Mode = 'map') {
+  async function load(
+    files: File[] | null,
+    x = 0,
+    z = 0,
+    mode: Mode = 'map',
+    entry?: MapEntry,
+    nav?: { meshY?: number },
+    returning = false,
+  ) {
     cancel();
     const controller = new AbortController();
     const signal = controller.signal;
@@ -109,7 +121,7 @@ export function WorldBrowser({
       const session = opened ?? active.current;
       if (!session) throw new Error('请选择一个世界目录或世界归档');
       setProgress(`读取 X ${x} · Z ${z} 附近的 3 × 3 区块…`);
-      const view = await session.jump(x, z, mode === '3d', signal);
+      const view = await session.jump(x, z, mode === '3d', signal, nav?.meshY, !!nav);
       signal.throwIfAborted();
       if (opened) {
         active.current = opened;
@@ -126,9 +138,20 @@ export function WorldBrowser({
               ? '该处尚未生成区块，请从地图选择其他位置'
               : '当前范围没有可显示的方块'),
         );
+        if (nav) return;
         mode = 'map';
       } else if (tile?.diagnostic) setError(tile.diagnostic);
-      setLoaded({ session, view, mode });
+      if (returning) history.current.pop();
+      else if (
+        loaded &&
+        !nav &&
+        !files &&
+        (loaded.view.center[0] !== x || loaded.view.center[1] !== z)
+      ) {
+        history.current.push({ at: loaded.view.center, mode: loaded.mode });
+        if (history.current.length > 32) history.current.shift();
+      }
+      setLoaded({ session, view, mode, entry });
     } catch (e) {
       opened?.close();
       if (!signal.aborted) setError(e instanceof Error ? e.message : String(e));
@@ -229,7 +252,7 @@ export function WorldBrowser({
             </button>
           </div>
           <p className="wb-limit">
-            仅读取主世界。归档上限 128 MiB，基岩数据库快照上限 64 MiB。不会改动存档或当前工程。
+            仅读取主世界。归档上限 128 MiB，基岩数据库可分段读取至 256 MiB。不会改动存档或当前工程。
           </p>
           {progress && (
             <div className="wb-progress" role="status">
@@ -246,17 +269,38 @@ export function WorldBrowser({
     );
   const { session, mode, view } = loaded;
   const { descriptor, regions, dimensions, spawn } = session.source;
+  const restricted = view.tiles.filter(
+    (t) =>
+      t.status === 'loaded' &&
+      t.diagnostic &&
+      Math.abs(t.chunkX - Math.floor(view.center[0] / 16)) <= 1 &&
+      Math.abs(t.chunkZ - Math.floor(view.center[1] / 16)) <= 1,
+  );
   return (
     <div className="wb-host">
       <div className="wb-content">
         {mode === '3d' && (
           <WorldScene
             view={view}
+            atlas={survey?.atlas}
+            atlasCount={survey?.done}
+            entry={loaded.entry}
+            onNavigate={(x, z, meshY) => void load(null, x, z, '3d', undefined, { meshY })}
+            onMap={(x, z) => void load(null, x, z, 'map')}
             busy={!!progress}
             extraction={onExtract ? extraction : undefined}
           />
         )}
         <WorldBrowserWorkbench
+          survey={survey}
+          onBack={
+            history.current.length
+              ? () => {
+                  const last = history.current.at(-1);
+                  if (last) void load(null, ...last.at, last.mode, undefined, undefined, true);
+                }
+              : undefined
+          }
           extraction={onExtract ? extraction : undefined}
           source={descriptor}
           regions={regions}
@@ -267,10 +311,15 @@ export function WorldBrowser({
           mode={mode}
           busy={!!progress}
           progress={progress}
-          error={error}
+          error={
+            error ||
+            (restricted.length
+              ? `附近 ${restricted.length} 个区块仅限浏览 · ${restricted[0]!.diagnostic}`
+              : '')
+          }
           onCancel={cancel}
           onClose={exit}
-          onJump={(x, z, next) => void load(null, x, z, next)}
+          onJump={(x, z, next, entry) => void load(null, x, z, next, entry)}
           onMode={(next) => {
             if (next === 'map') {
               cancel();

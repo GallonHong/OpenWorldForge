@@ -6,25 +6,39 @@ use crate::nbt::{Tag, root_prefix};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct BedrockIndex {
-    entries: BTreeMap<Key, Location>,
+    entries: Vec<(Key, Location)>,
     bytes: usize,
 }
 
 impl BedrockIndex {
+    pub const DUPLICATE_ENTITY: &'static str = "基岩方块实体坐标重复，仅可浏览，禁止提取此区块";
     /// Input keys are basenames under db/. Only active files named by the
     /// manifest and current/previous WAL generations can contribute records.
     pub fn open(files: BTreeMap<String, Vec<u8>>, cancelled: impl Fn() -> bool) -> Result<Self> {
-        let entries = leveldb::open(files, &cancelled)?;
+        Self::from_entries(leveldb::open(files, &cancelled)?, &cancelled)
+    }
+
+    /// Accept only a host-owned, disposable read/write spool, never a source file.
+    pub fn open_staged(
+        file: std::fs::File,
+        files: BTreeMap<String, (u64, usize)>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self> {
+        Self::from_entries(leveldb::open_staged(file, files, &cancelled)?, &cancelled)
+    }
+
+    fn from_entries(entries: Vec<(Key, Location)>, cancelled: &impl Fn() -> bool) -> Result<Self> {
         let mut unique = BTreeSet::new();
         let mut bytes = std::mem::size_of::<Self>();
         for (key, loc) in &entries {
-            check(&cancelled)?;
+            check(cancelled)?;
             if key.at.iter().any(|n| n.checked_mul(16).is_none()) {
                 return Err("基岩区块坐标超出 i32 方块范围");
             }
-            bytes += std::mem::size_of::<(Key, Location)>() + 32;
-            if unique.insert(loc.bytes.as_ptr()) {
-                bytes += loc.bytes.len() + 16
+            bytes += std::mem::size_of::<(Key, Location)>();
+            let (address, resident) = loc.resident();
+            if unique.insert(address) {
+                bytes += resident + 16
             }
         }
         Ok(Self { entries, bytes })
@@ -36,34 +50,56 @@ impl BedrockIndex {
         self.bytes
     }
     pub fn coordinates(&self) -> Vec<Coord> {
-        self.entries
-            .keys()
-            .filter(|k| k.dimension == 0)
-            .map(|k| k.at)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
+        let mut result = Vec::new();
+        for (key, _) in &self.entries {
+            if key.dimension == 0 && key.y != 130 && result.last() != Some(&key.at) {
+                result.push(key.at);
+            }
+        }
+        result
     }
     pub fn dimensions(&self) -> Vec<i32> {
         self.entries
-            .keys()
-            .map(|k| k.dimension)
+            .iter()
+            .map(|(k, _)| k.dimension)
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect()
     }
     pub fn window(&self, center: Coord, cancelled: impl Fn() -> bool) -> Result<Window> {
+        self.read_window(center, cancelled, false)
+    }
+
+    /// Only for presentation. Never use this result as an extraction source.
+    pub fn browse_window(&self, center: Coord, cancelled: impl Fn() -> bool) -> Result<Window> {
+        self.read_window(center, cancelled, true)
+    }
+
+    fn read_window(
+        &self,
+        center: Coord,
+        cancelled: impl Fn() -> bool,
+        browse: bool,
+    ) -> Result<Window> {
         let mut cache = Cache::default();
         let mut budget = 32 * 1024 * 1024;
-        window(center, "bedrock", &cancelled, |at, world| {
+        let mut conflicts = BTreeSet::new();
+        let mut retained_entities = 0;
+        let mut result = window(center, "bedrock", &cancelled, |at, world| {
             let key = |y| Key {
                 at,
                 dimension: 0,
                 y,
             };
             let mut found = false;
-            for (index, (key, loc)) in self.entries.range(key(-128)..=key(129)).enumerate() {
+            let first = self.entries.partition_point(|(k, _)| *k < key(-128));
+            let rest = &self.entries[first..];
+            let column = &rest[..rest.partition_point(|(k, _)| *k <= key(130))];
+            for (index, (key, loc)) in column.iter().enumerate() {
                 check(&cancelled)?;
+                if key.y == 130 {
+                    break;
+                }
                 if key.y > 127 {
                     if !found {
                         return Err(super::NO_SECTIONS);
@@ -81,7 +117,9 @@ impl BedrockIndex {
                 section(world, key, data, &cancelled)?;
                 found = true;
             }
-            if let Some(loc) = self.entries.get(&key(130)) {
+            if let Some((_, loc)) = column.last().filter(|(k, _)| k.y == 130) {
+                let mut count = retained_entities;
+                let mut duplicate = false;
                 let mut data = cache.value(loc)?;
                 budget = budget
                     .checked_sub(data.len())
@@ -94,17 +132,36 @@ impl BedrockIndex {
                         root.field("y")?.number()?,
                         root.field("z")?.number()?,
                     ];
+                    count += 1;
                     if super::block_to_chunk([pos[0], pos[2]]) != at
-                        || !world.entity_cells.insert(pos)
-                        || world.entity_cells.len() > 8192
+                        || i8::try_from(pos[1].div_euclid(16)).is_err()
+                        || count > 8192
                     {
-                        return Err("基岩方块实体坐标重复、越界或数量超限");
+                        return Err("基岩方块实体坐标越界或数量超限");
                     }
+                    duplicate |= !world.entity_cells.insert(pos);
+                }
+                // Do not downgrade a truncated record, invalid coordinate or a
+                // budget error following a duplicate. Count all roots, not cells.
+                if duplicate {
+                    if !browse {
+                        return Err(Self::DUPLICATE_ENTITY);
+                    }
+                    conflicts.insert(at);
+                }
+                if found {
+                    retained_entities = count;
                 }
             }
             world.chunks += usize::from(found);
             Ok(found)
-        })
+        })?;
+        for tile in &mut result.tiles {
+            if tile.status == "loaded" && conflicts.contains(&tile.at) {
+                tile.diagnostic = Some(Self::DUPLICATE_ENTITY);
+            }
+        }
+        Ok(result)
     }
 }
 

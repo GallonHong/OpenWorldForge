@@ -12,6 +12,7 @@ import {
   type WorldExtraction,
 } from '../../../../packages/client/src/world-browser';
 import type { BrowserView } from '../../../../packages/client/src/world-browser/desktop';
+import { suggestHeight } from '../../../../packages/client/src/world-browser/estimate';
 
 const storageKey = 'owf.browser.selection.v1';
 export interface ExtractionControls {
@@ -184,6 +185,20 @@ export function useWorldExtraction(
           重置到中心
         </button>
         <button onClick={() => void restore()}>核验并恢复选区</button>
+        <button
+          title="用选区最高点和周边街面估算 Y 范围，向下预留 8 格。不会自动提取。"
+          onClick={() => {
+            try {
+              const suggested = suggestHeight(view, selection);
+              update(suggested);
+              setNotice('已按地表估高，向下预留 8 格。请复核地下室和屋顶边界，再检查选区。');
+            } catch (err) {
+              setNotice('未更改选区。' + (err instanceof Error ? err.message : String(err)));
+            }
+          }}
+        >
+          按地表估高
+        </button>
       </div>
       <p>
         拖动框选或填写两个对角坐标，起止格均包含。超出当前 3 × 3 区块时自动补读，水平各轴最多 128

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Bookmark,
   BookmarkPlus,
   Box,
@@ -15,6 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import { ToolButton } from '@owf/ui';
+import { anchoredCenter } from '../../../../packages/client/src/world-browser/surface-atlas';
+import { SurveyBar, type SurveyControls } from './SurfaceSurvey';
 import {
   chunkKey,
   type WorldBookmark,
@@ -34,7 +37,9 @@ import './world-browser.css';
 
 export type { MapTile } from './overview';
 type Mode = 'map' | '3d';
+export type MapEntry = { x: number; z: number; scale: number; u: number; v: number };
 export interface WorldBrowserWorkbenchProps {
+  survey?: SurveyControls;
   source: WorldSourceDescriptor;
   extraction?: ExtractionControls;
   regions: readonly Pair[];
@@ -46,8 +51,9 @@ export interface WorldBrowserWorkbenchProps {
   busy: boolean;
   error?: string;
   progress?: string;
-  onJump: (x: number, z: number, mode: Mode) => void;
+  onJump: (x: number, z: number, mode: Mode, entry?: MapEntry) => void;
   onMode: (mode: Mode) => void;
+  onBack?: () => void;
   onCancel: () => void;
   onClose: () => void;
 }
@@ -120,6 +126,9 @@ function Coordinates({ center, onJump }: Pick<WorldBrowserWorkbenchProps, 'cente
 }
 
 function TerrainMap({
+  onCancel,
+  busy,
+  survey,
   extraction,
   center,
   spawn,
@@ -128,7 +137,10 @@ function TerrainMap({
   scale,
   onZoom,
   onJump,
-}: Pick<WorldBrowserWorkbenchProps, 'center' | 'spawn' | 'tiles' | 'onJump' | 'extraction'> & {
+}: Pick<
+  WorldBrowserWorkbenchProps,
+  'center' | 'spawn' | 'tiles' | 'onJump' | 'extraction' | 'survey' | 'onCancel' | 'busy'
+> & {
   regions: ReadonlySet<string>;
   scale: number;
   onZoom: (delta: number) => void;
@@ -137,7 +149,20 @@ function TerrainMap({
   const drag = useRef<{ id: number; x: number; z: number; anchor: Pair } | null>(null);
   const [pan, setPan] = useState<Pair | null>(null);
   const [hover, setHover] = useState<Pair | null>(null);
-  const view = pan ?? center;
+  const [heat, setHeat] = useState(true);
+  const [focus, setFocus] = useState<Pair>();
+  const view = pan ?? focus ?? center;
+  const wheelState = useRef<{ at: Pair; scale: number } | undefined>(undefined);
+  const jumpTimer = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (busy) window.clearTimeout(jumpTimer.current);
+  }, [busy]);
+  useLayoutEffect(() => {
+    setFocus((p) => (p && clamp(p[0]) === center[0] && clamp(p[1]) === center[1] ? p : undefined));
+    wheelState.current = undefined;
+    window.clearTimeout(jumpTimer.current);
+    return () => window.clearTimeout(jumpTimer.current);
+  }, [center]);
   const [rubber, setRubber] = useState<[Pair, Pair]>();
   const marks = extraction?.selection;
   const lookup = useMemo(
@@ -145,14 +170,25 @@ function TerrainMap({
     [tiles],
   );
   useEffect(() => setHover(null), [scale, center[0], center[1]]);
-  const pointer = hover ?? view;
-  const info = readPoint(pointer, lookup, regions);
+  const pointer: Pair = hover ?? [clamp(view[0]), clamp(view[1])];
+  const info = readPoint(pointer, lookup, regions, survey?.atlas);
   const repaint = useRef<() => void>(() => {});
   useLayoutEffect(() => {
     repaint.current = () =>
-      drawOverview(canvas.current!, view, scale, regions, tiles, spawn, marks, rubber);
+      drawOverview(
+        canvas.current!,
+        view,
+        scale,
+        regions,
+        tiles,
+        spawn,
+        marks,
+        rubber,
+        survey?.atlas,
+        heat,
+      );
     repaint.current();
-  }, [view, scale, regions, tiles, spawn, marks, rubber]);
+  }, [view, scale, regions, tiles, spawn, marks, rubber, survey, heat]);
   useEffect(() => {
     const resize = new ResizeObserver(() => repaint.current());
     resize.observe(canvas.current!);
@@ -173,11 +209,69 @@ function TerrainMap({
     function wheel(e: WheelEvent) {
       e.preventDefault();
       e.stopPropagation();
-      if (!drag.current && e.deltaY) onZoom(e.deltaY < 0 ? 1 : -1);
+      if (drag.current || !e.deltaY || (busy && marks)) return;
+      // Stop an earlier off-centre jump immediately, not at the end of this
+      // gesture's debounce: its late reply must not overwrite the new anchor.
+      if (!marks) onCancel();
+      const rect = el.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const dx = e.clientX - rect.left - rect.width / 2,
+        dz = e.clientY - rect.top - rect.height / 2;
+      const { at, scale: s } = wheelState.current ?? { at: view, scale };
+      const delta = Math.max(
+        -1,
+        Math.min(1, (-e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 120 : 1)) / 160),
+      );
+      const next = Math.min(16, Math.max(2 ** -17, s * 2 ** delta));
+      window.clearTimeout(jumpTimer.current);
+      if (s >= 16 && delta > 0 && !marks) {
+        const x = at[0] + 0.5 + dx / s,
+          z = at[1] + 0.5 + dz / s;
+        wheelState.current = undefined;
+        onJump(clamp(Math.floor(x)), clamp(Math.floor(z)), '3d', {
+          x,
+          z,
+          u: 0.5 + dx / rect.width,
+          v: 0.5 + dz / rect.height,
+          scale: s,
+        });
+        return;
+      }
+      const bounded = (n: number) => Math.min(boundary, Math.max(-boundary, n));
+      const [x, z] = anchoredCenter(at, [dx, dz], s, next);
+      const fixed: Pair = [bounded(x), bounded(z)];
+      wheelState.current = { at: fixed, scale: next };
+      setFocus(fixed);
+      onZoom(Math.log2(next / s));
+      jumpTimer.current = window.setTimeout(() => {
+        wheelState.current = undefined;
+        if (clamp(x) !== center[0] || clamp(z) !== center[1]) onJump(clamp(x), clamp(z), 'map');
+      }, 125);
     }
     el.addEventListener('wheel', wheel, { passive: false });
     return () => el.removeEventListener('wheel', wheel);
-  }, [onZoom]);
+  }, [onZoom, onJump, onCancel, busy, scale, view, center, marks]);
+  function fit() {
+    const c = canvas.current;
+    if (!regions.size || !c) return;
+    let left = Infinity,
+      top = Infinity,
+      right = -Infinity,
+      bottom = -Infinity;
+    for (const region of regions) {
+      const [rx, rz] = region.split(',').map(Number) as [number, number];
+      left = Math.min(left, rx * 512);
+      top = Math.min(top, rz * 512);
+      right = Math.max(right, (rx + 1) * 512);
+      bottom = Math.max(bottom, (rz + 1) * 512);
+    }
+    onZoom(
+      Math.log2(
+        (0.9 * Math.min(c.clientWidth / (right - left), c.clientHeight / (bottom - top))) / scale,
+      ),
+    );
+    onJump(clamp((left + right) / 2), clamp((top + bottom) / 2), 'map');
+  }
   function point(clientX: number, clientY: number): Pair {
     const rect = canvas.current!.getBoundingClientRect();
     return [
@@ -200,6 +294,18 @@ function TerrainMap({
   }
   return (
     <>
+      {survey && (
+        <SurveyBar
+          survey={survey}
+          fit={fit}
+          showHeat={heat}
+          toggleHeat={() => setHeat(!heat)}
+          jump={(x, z) => {
+            onZoom(Math.log2(2 / scale));
+            onJump(x, z, 'map');
+          }}
+        />
+      )}
       <div className="wb-map">
         <canvas
           ref={canvas}
@@ -208,7 +314,9 @@ function TerrainMap({
           onPointerDown={(e) => {
             if (drag.current || !e.isPrimary || e.button !== 0) return;
             e.currentTarget.setPointerCapture(e.pointerId);
-            drag.current = { id: e.pointerId, x: e.clientX, z: e.clientY, anchor: center };
+            window.clearTimeout(jumpTimer.current);
+            wheelState.current = undefined;
+            drag.current = { id: e.pointerId, x: e.clientX, z: e.clientY, anchor: view };
           }}
           onPointerMove={(e) => {
             const d = drag.current;
@@ -273,13 +381,13 @@ function TerrainMap({
             label="缩小地图"
             icon={Minus}
             onClick={() => onZoom(-1)}
-            disabled={scale <= 1 / 32}
+            disabled={scale <= 2 ** -17}
           />
         </div>
         {!regions.size && !tiles.length && <span className="wb-empty">未发现可浏览的区域</span>}
         <div className="wb-scale">
           <span />
-          {64 / scale} 格
+          {Number((64 / scale).toFixed(1))} 格
         </div>
         <span className="wb-help">
           {marks
@@ -314,6 +422,8 @@ export function WorldBrowserWorkbench(props: WorldBrowserWorkbenchProps) {
   return <WorldBrowser key={props.source.sourceId} {...props} />;
 }
 function WorldBrowser({
+  survey,
+  onBack,
   extraction,
   source,
   regions,
@@ -332,7 +442,7 @@ function WorldBrowser({
 }: WorldBrowserWorkbenchProps) {
   const [zoom, setZoom] = useState(3);
   const changeZoom = useCallback(
-    (delta: number) => setZoom((z) => Math.max(-5, Math.min(4, z + delta))),
+    (delta: number) => setZoom((z) => Math.max(-17, Math.min(4, z + delta))),
     [],
   );
   const [bookmarks, setBookmarks] = useState<WorldBookmark[]>([]);
@@ -364,6 +474,13 @@ function WorldBrowser({
       aria-label="只读世界浏览"
     >
       <div className="wb-row wb-header">
+        <ToolButton
+          icon={ArrowLeft}
+          label="返回上一处"
+          compact
+          disabled={!onBack || busy}
+          onClick={() => onBack?.()}
+        />
         <ToolButton
           icon={MapIcon}
           label="地图"
@@ -482,6 +599,9 @@ function WorldBrowser({
       {isMap && (
         <>
           <TerrainMap
+            onCancel={onCancel}
+            busy={busy}
+            survey={survey}
             extraction={extraction}
             center={center}
             spawn={spawn}
