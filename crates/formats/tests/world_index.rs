@@ -8,10 +8,11 @@ use owf_formats::world_index::{
     BedrockIndex, Window, block_to_chunk, chunk_to_region, java_window,
 };
 use owf_world::block::PropertyValue;
-use std::{cell::Cell, collections::BTreeMap, io::Write};
+use std::{cell::Cell, io::Write};
 
-type Files = BTreeMap<String, Vec<u8>>;
-type Record = (Vec<u8>, Option<Vec<u8>>);
+#[path = "fixtures/leveldb.rs"]
+mod db;
+use db::{Files, Record, batch, crc, files, physical, var};
 fn status(w: &Window, at: [i32; 2]) -> &'static str {
     w.tiles.iter().find(|tile| tile.at == at).unwrap().status
 }
@@ -178,66 +179,6 @@ fn marker(i: usize) -> Vec<u8> {
     out.extend(palette("oak_stairs"));
     out
 }
-fn var(mut n: usize) -> Vec<u8> {
-    let mut out = vec![];
-    while n >= 128 {
-        out.push(n as u8 | 128);
-        n >>= 7
-    }
-    out.push(n as u8);
-    out
-}
-fn prefixed(value: &[u8]) -> Vec<u8> {
-    let mut out = var(value.len());
-    out.extend(value);
-    out
-}
-// Bitwise fixture generator independent of the reader's lookup table.
-fn crc(bytes: &[u8]) -> [u8; 4] {
-    let mut c = !0u32;
-    for b in bytes {
-        c ^= u32::from(*b);
-        for _ in 0..8 {
-            c = if c & 1 != 0 {
-                (c >> 1) ^ 0x82f63b78
-            } else {
-                c >> 1
-            }
-        }
-    }
-    (!c).rotate_right(15).wrapping_add(0xa282ead8).to_le_bytes()
-}
-fn physical(kind: u8, data: &[u8]) -> Vec<u8> {
-    let mut payload = vec![kind];
-    payload.extend(data);
-    let mut out = crc(&payload).to_vec();
-    out.extend((data.len() as u16).to_le_bytes());
-    out.extend(payload);
-    out
-}
-fn batch(seq: u64, records: &[Record]) -> Vec<u8> {
-    let mut out = seq.to_le_bytes().to_vec();
-    out.extend((records.len() as u32).to_le_bytes());
-    for (k, value) in records {
-        out.push(u8::from(value.is_some()));
-        out.extend(prefixed(k));
-        if let Some(v) = value {
-            out.extend(prefixed(v))
-        }
-    }
-    out
-}
-fn files(records: &[Record]) -> Files {
-    BTreeMap::from([
-        ("CURRENT".into(), b"MANIFEST-000001\n".to_vec()),
-        (
-            "MANIFEST-000001".into(),
-            physical(1, &[2, 4, 9, 0, 3, 6, 4, 12]),
-        ),
-        ("000004.log".into(), physical(1, &batch(10, records))),
-    ])
-}
-
 #[test]
 fn wal_v8_v9_negative_height_typed_palette_latest_wins_and_no_dimension_bleed() {
     let mut layers = solid(0, "stone");
