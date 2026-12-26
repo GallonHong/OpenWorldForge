@@ -177,3 +177,92 @@ if (process.env.OWF_TEST_BUILDING === '1') {
     },
   );
 }
+
+test(
+  'Riverbend stdio host uses the editor, rejects edits outside its recipe and requires local approval',
+  { timeout: 30000 },
+  async () => {
+    await import('../district-scenarios/verifier.mjs');
+    const { riverbendInput } = await import('../../packages/client/src/riverbend.ts');
+    const { districtView, validDistrict } = await import('../../packages/client/src/district.ts');
+    const { evaluateRiverbendSwitch } =
+      await import('../../packages/client/src/district-scenarios/template.ts');
+    const expected = evaluateRiverbendSwitch('modern', { trigger: 'mcp_request', order: 'whole' });
+    const args = JSON.parse(
+      readFileSync(
+        new URL('../../contracts/district-request.example.json', import.meta.url),
+        'utf8',
+      ),
+    );
+    const tmp = mkdtempSync(join(tmpdir(), 'owf-riverbend-'));
+    const review = join(tmp, 'review'),
+      source = join(tmp, 'scene.ows');
+    const { bytes } = await riverbendInput();
+    writeFileSync(source, bytes, { flag: 'wx' });
+    try {
+      await withHost(
+        ['--riverbend-frame', source, '--review-dir', review],
+        async ({ rpc, call }) => {
+          assert.deepEqual(
+            (await rpc('tools/list')).result.tools.map((t) => t.name),
+            ['district_context', 'district_preview', 'district_cancel', 'district_commit'],
+          );
+          assert.equal(
+            (await rpc('tools/call', { name: 'building_preview', arguments: sample })).error.code,
+            -32602,
+          );
+          assert.equal((await call('district_context')).revision, 0);
+          for (const invalid of [
+            { path: 'invalid' },
+            { baseRevision: 1 },
+            { dependencyRevision: 2 },
+            { maxChangedCells: 226 },
+            { road: {} },
+          ]) {
+            assert.ok((await call('district_preview', { ...args, ...invalid })).error);
+            assert.equal((await call('district_context')).pending, 0);
+          }
+          const p = await call('district_preview', args);
+          assert.equal(p.changed, 227, JSON.stringify(p.error));
+          assert.ok(validDistrict(p.district));
+          assert.equal(p.district.trigger, 'mcp_request');
+          const view = districtView(p.district, 1);
+          assert.equal(view.canonicalDigest, expected.canonicalDigest);
+          assert.deepEqual(view.pageDiffs, expected.pageDiffs);
+          assert.equal(view.deduplicatedCount, 11);
+          assert.equal((await call('district_cancel', { previewId: p.previewId })).revision, 0);
+          const next = await call('district_preview', {
+            ...args,
+            requestId: 'retry',
+            order: 'reverse',
+          });
+          assert.deepEqual(next.district.writes, p.district.writes);
+          const commit = { opId: 'approved-riverbend', previewId: next.previewId };
+          assert.equal((await call('district_commit', commit)).error.code, 'APPROVAL_REQUIRED');
+          const check = spawnSync(
+            process.execPath,
+            ['tools/mcp/review.mjs', review, next.previewId],
+            { input: next.previewId + '\n', windowsHide: true },
+          );
+          assert.equal(check.status, 0, check.stderr.toString());
+          const result = await call('district_commit', commit);
+          assert.equal(result.revision, 1);
+          assert.equal(result.changed, 227);
+          assert.deepEqual(await call('district_commit', commit), result);
+          assert.ok((await call('district_preview', { ...args, requestId: 'stale' })).error);
+          const back = await call('district_preview', {
+            ...args,
+            requestId: 'rollback',
+            baseRevision: 1,
+            dependencyRevision: 2,
+            preset: 'victorian_harbor',
+          });
+          assert.equal(back.changed, 227);
+          assert.deepEqual(readFileSync(source), Buffer.from(bytes));
+        },
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  },
+);

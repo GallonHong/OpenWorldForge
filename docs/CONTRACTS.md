@@ -111,3 +111,11 @@ A01 是坐标和事务样本，不代表完整建筑模型。后续用自制几�
 - `bridge_probe(token, op, line?)` 只读。`op` 复用道路参数，加 `join.water_y`、`join.mode`（`transition`、`follow_north`、`follow_south`）与 `join.south`（南端道路用途）。默认接点来自样条在两端的实际断面，显式提供 `anchors` 时每端必须有唯一反向且等宽的同格接点。两外端落脚必须已知，与桥面高差不超过三格。每个桥下通航列从指定水面到桥面逐格检查，至少七格空气。两侧须各有一条具有两格头部空间、按行连通的步道。失败返回冲突位置或参数，不能由客户端推定通过。廊顶不能证明廊内可走。
 - 结果包含令牌、两端坐标与外法线、落脚点、断面、引道长度、净空、桥面缺口、灯和可修复断点。`action: "road"` 带 `join` 时在 Rust 重新检查，过渡用中部有限带内的确定性铺装。桥下和地基不写入。只有明确标成 `road` 或 `lamp` 且未锁定的关联构件跟随道路；手改保护优先。`action: "cableRepair"` 只接收一对端点，须为不超过 512 格的轴对齐索段，仅补相同铁链或铁栏杆中间的一个已知空格。保护区、手改缺口及基岩原始方向未核实时拒绝。
 - `instance.move` 带 `id`、`previous`、`target` 和 `keep_manual`。移动完整实例的非空气占地和构件标注。原关联放置只接受空气，移出区域仅清理仍与母版一致的自有格。目标冲突、未知格、手改未确认、保护区或游标过期时整笔拒绝。手改留在原位须显式选择，移入区不能与保留格重叠。工程内绑定及位置可撤销和重开，不依赖素材缓存或原文件。
+
+## P1-20 · 街区与受限 MCP
+
+`action: "district"` 和 `op: { project, dependencies, trigger, order, preset, budget, road? }`。`project` 取会话当前修订，现阶段所有持久化依赖与工程共用历史，`dependencies` 为 1 加当前修订。传输仍须当前 `token`，独立的异步图版本另行校验。预算限制 1…8192 个净改格，扫描含双端重叠最多为其两倍。`order` 为 `forward`、`reverse`、`whole`，`trigger` 记录界面、节点或受限请求来源，不增加权限。使用固定河湾镇时不传 `road`，由 Rust 核对预设目标、既有桥、库存、树、窗和灯。一般道路使用已确认的 `RoadSpec` 与两端绑定并重算，不接受外部原始补丁。
+
+`edit.district` 在候选阶段与该步已确认时包含 `writes`（每格坐标、归属、构件、方块 ID）、变更页、去重数量和范围。写入按页 XYZ，页内 `x + 16z + 256y`。沿用早期样本的比较摘要时只复制排序索引，在页内按 XYZ 对照，不能变更写入顺序或将此摘要用作审批凭据。`P_NORTH` 与 `P_SOUTH` 共享中线，归属不同或同格异值时全拒绝。保护、未知格、附加层、历史预算和实体规则继续由原会话处理。
+
+受限 stdio 宿主由操作者传入 `--riverbend-frame` 与独立 `--review-dir`。模型只见 `district_context`、`district_preview`、`district_cancel`、`district_commit`。宿主只读固定蓝图帧，工具没有文件参数或任意坐标。见[请求格式](../contracts/district-request.schema.json)、[样本](../contracts/district-request.example.json)、[实际验证及限制](qa/P1-20-CODEX.md)。

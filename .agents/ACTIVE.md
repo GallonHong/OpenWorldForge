@@ -1,17 +1,17 @@
-# P1-20 · 街区联动、跨分区更新与交付
+# P1-21 · 多选、补选与带孔编辑
 
 ```text
-Round: P1-20
-Next: P1-21
-Parallel: P1-21 P1-22 P1-23 P1-24 P1-25 P1-26 P1-27 P1-28
-Revision: 1
+Round: P1-21
+Next: P1-22
+Parallel: P1-22 P1-23 P1-24 P1-25 P1-26 P1-27 P1-28
+Revision: 2
 State: ACTIVE
-gemini: feature/p1-20-district-scenarios
-codex: feature/p1-20-district-updates
+gemini: feature/p1-21-multi-selection
+codex: feature/p1-21-selection-set
 ```
 
-河湾镇换路面，跨区桥梁与灯具不重复，保留远处手工树和已修改橱窗。 按 [PRD 006](../docs/prd/006-smart-assets.md) 的 S07–S08 验收。
+框完石门门头后再补两格，支持不连续选区和扣除孔洞。 按 [PRD 007](../docs/prd/007-projects-and-building.md) F01–F02 验收。
 
-[Codex](./tasks/P1-20-codex.md) · [Gemini](./tasks/P1-20-gemini.md) · [契约](./contracts/P1-20.md) · [协作约定](./WORKFLOW.md)
+[Codex](./tasks/P1-21-codex.md) · [Gemini](./tasks/P1-21-gemini.md) · [样本](./contracts/P1-21.md) · [交付约定](./contracts/P1-21-28.md) · [协作约定](./WORKFLOW.md)
 
-允许从带本轮授权的最新 origin/main 独立开工。依赖未合入时使用固定样本，报告 IN_PROGRESS 并保留联调缺口。按顺序集成，不更改其他轮次的活动分支。
+以最新主线 ACTIVE.md 的显式授权为准。可独立验证本轮输入，正式集成按轮次推进。

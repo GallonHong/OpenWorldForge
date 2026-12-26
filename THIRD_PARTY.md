@@ -40,3 +40,7 @@
 ## 方块实体迁移参考（P1-12）
 
 本轮仅参考固定上游 [ariamather/Archivox 2.0.2](https://github.com/ariamather/Archivox/tree/d3df54cf229ef47166b48de3a71d542ad08c44e6)（提交 `d3df54cf229ef47166b48de3a71d542ad08c44e6`，Copyright 2026 ariamather，Apache-2.0）中 `packages/world-save/src/vanillaBlockEntities.json` 的外壳↔方块实体对应关系及 `packages/schematic/src/block-entity.ts`、`packages/world-save/src/entities.ts` 的校验口径，在 `crates/session/src/editing/entity.rs` 中自研实现无依赖校验与转换逻辑。未新增第三方依赖，未拷入 `world-save` 模板依赖或任何受限游戏资源。
+
+### Riverbend world verification
+
+`tools/riverbend/worlds.mjs` is an opt-in test adapter for the two self-authored Riverbend scenes. It loads `packages/world-save/src/{index,levelDat,terrain}.ts` from an operator-supplied, clean [Archivox checkout at d3df54cf](https://github.com/ariamather/Archivox/tree/d3df54cf229ef47166b48de3a71d542ad08c44e6/packages/world-save) (Apache-2.0, same source and notices as the existing exchange layer). The adapter supplies a new-directory sink, explicit plot spawn and independent readback. It runs an external local Chunker CLI 1.21.0 JAR using Java to convert that new Java 1.20.1 save to Bedrock 1.21.100. Its tested digest is in the adapter. No JAR, external checkout, textures, user worlds or account data are included. Archive and world verification reuse the existing zip.js, nbtify and Arnis readers. The comparison is limited to the documented sample and fields.

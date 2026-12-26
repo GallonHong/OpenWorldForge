@@ -183,6 +183,9 @@ export async function decodeMcaBuffer(buffer, regionName = 'r.0.0.mca', options 
         bedrockLevel: false,
       }),
     );
+    if (options.onBlockEntity && Array.isArray(parsed.block_entities)) {
+      for (const entity of parsed.block_entities) options.onBlockEntity(entity);
+    }
     const chunkX = toPlainNumber(parsed.xPos);
     const chunkZ = toPlainNumber(parsed.zPos);
     const sections = Array.isArray(parsed.sections) ? parsed.sections : [];
@@ -331,6 +334,7 @@ export async function verifyJavaWorld(worldDir, options = {}) {
     const summary = await decodeMcaBuffer(buf, name, {
       collectBlocks: wantColumns || wantBlocks,
       maxChunks: options.maxChunksPerRegion ?? 1024,
+      onBlockEntity: options.onBlockEntity,
     });
     regionSummaries.push({
       file: name,
@@ -553,6 +557,7 @@ export async function verifyBedrockWorld(mcworldPath, options = {}) {
   if (hasCurrent && ldbCount > 0) {
     try {
       decodedDb = await decodeBedrockLevelDb(dbBuffers, nbt, {
+        onBlockEntity: options.onBlockEntity,
         limits,
         collectBlocks: wantBlocks,
       });
