@@ -6,6 +6,8 @@ import type { SelectionGesture, MaskSummary } from '@owf/client';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createStudy, type SceneId, type PartId } from './study';
 import { attachFlight } from './flight';
+import { attachBuild, type BuildEvents } from './build-stroke';
+export type { BuildStroke, BuildEvents } from './build-stroke';
 import type { VoxelPreview, Selection, XYZ } from '@owf/client';
 import type { PackSource } from '@owf/client';
 export type { TextureReport } from './textures';
@@ -36,7 +38,7 @@ export type TerrainStrokeEvent = {
   hitY: number;
 };
 
-type Options = {
+type Options = BuildEvents & {
   onSelection: (selection: Selection | null, gesture?: SelectionGesture, hit?: BlockHit) => void;
   onSelectionDrag?: (selection: Selection | null, gesture?: SelectionGesture) => void;
   onBlock: (hit: BlockHit | null) => void;
@@ -379,6 +381,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     return true;
   }
   function corner(e: PointerEvent) {
+    if (build.enabled) return;
     const extendSelection =
       e.shiftKey && (block || range) && controls.mouseButtons.LEFT === T.MOUSE.ROTATE;
     if (previewing || (!boxing && !extendSelection) || !voxels || e.button !== 0 || !e.isPrimary)
@@ -467,11 +470,14 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   };
   const forward = new T.Vector3();
   let orbitDistance = 1;
+  let flying = false;
   const flight = attachFlight(canvas, perspective, {
     available: () => camera === perspective,
     onSpeed: options.onSpeed,
     onFlight(active) {
+      flying = active;
       if (active) {
+        build.cancel();
         down = null;
         orbitDistance = perspective.position.distanceTo(controls.target);
       }
@@ -483,13 +489,45 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
   });
+  let buildBounds: Workplane | undefined;
+  const build = attachBuild({
+    bounds: () => buildBounds,
+    scene,
+    canvas,
+    events: options,
+    cast,
+    raycaster,
+    render,
+    world: () => (flying || previewing || terrainBrush || boxing ? undefined : voxels),
+  });
+  function syncMiddleButton() {
+    controls.mouseButtons.MIDDLE =
+      build.enabled || camera === perspective ? T.MOUSE.PAN : T.MOUSE.DOLLY;
+  }
+  function setBuildMode(enabled: boolean) {
+    if (enabled) {
+      cancelSelectionDrag();
+      down = null;
+      boxing = false;
+      terrainBrush = null;
+      if (brushDragging !== undefined && canvas.hasPointerCapture(brushDragging))
+        canvas.releasePointerCapture(brushDragging);
+      brushDragging = undefined;
+      brushStartScene = brushStartWorld = null;
+      terrainGizmo.visible = dragLine.visible = false;
+      syncLeftButton();
+    }
+    build.setEnabled(enabled);
+    syncMiddleButton();
+  }
   function project(view: View) {
+    build.cancel();
     flight.stop();
     currentView = view;
     camera = view === 'perspective' ? perspective : ortho;
     controls.object = camera;
     controls.maxPolarAngle = camera === perspective ? Math.PI : Math.PI / 2;
-    controls.mouseButtons.MIDDLE = camera === perspective ? T.MOUSE.PAN : T.MOUSE.DOLLY;
+    syncMiddleButton();
   }
   function setView(view: View) {
     project(view);
@@ -547,12 +585,16 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       return target && !target.hit ? target.at : null;
     },
     cancelSelectionDrag,
+    setBuildMode,
+    cancelBuildStroke: build.cancel,
     setBoxMode(value: boolean, mode: SelectionGesture = 'replace') {
+      if (value) setBuildMode(false);
       if (!value) cancelSelectionDrag();
       modeWhenBoxing = mode;
       boxing = value;
     },
     setTerrainBrush(config: TerrainBrushConfig | null) {
+      if (config) setBuildMode(false);
       terrainBrush = config;
       if (!config) {
         brushDragging = undefined;
@@ -581,6 +623,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       highlight(selection);
     },
     loadWorld(world: VoxelPreview | null, preserve = false, plane?: Workplane) {
+      build.cancel();
       cancelSelectionDrag();
       down = null;
       const next = world
@@ -591,6 +634,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
         voxels.dispose();
       }
       voxels = next;
+      buildBounds = next?.workplane ? plane : undefined;
       grid.visible = gridEnabled && !next?.workplane;
       if (next?.workplane) next.workplane.grid.visible = gridEnabled;
       ground.visible = display === 'lit' && !next?.workplane;
@@ -663,6 +707,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
     setMode(mode: Mode) {
+      if (mode !== 'select') setBuildMode(false);
       activeMode = mode;
       syncLeftButton();
     },
@@ -680,6 +725,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
     focus(id: SceneId) {
+      build.cancel();
       flight.stop();
       const box = voxels
         ? maskSummary?.bounds
@@ -727,6 +773,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
     dispose() {
+      build.dispose();
       voxels?.dispose();
       flight.dispose();
       canvas.removeEventListener('pointerdown', startPick);

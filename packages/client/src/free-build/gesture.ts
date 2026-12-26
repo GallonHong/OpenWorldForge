@@ -37,29 +37,26 @@ function keyOf(p: Point3): string {
   return `${p[0]},${p[1]},${p[2]}`;
 }
 
-/** 3D integer line rasterization (inclusive of both endpoints) for sparse drag samples. */
-function interpolateLine3(from: Point3, to: Point3): Point3[] {
-  const dx = Math.abs(to[0] - from[0]);
-  const dy = Math.abs(to[1] - from[1]);
-  const dz = Math.abs(to[2] - from[2]);
-  const steps = Math.max(dx, dy, dz);
+/** Match crates/world/src/tools/shapes.rs::line, including negative half steps.
+ * Canonicalize endpoints for tie-breaking, then return samples in drag order. */
+export function interpolateLine3(from: Point3, to: Point3): Point3[] {
+  const reverse = (from[0] - to[0] || from[1] - to[1] || from[2] - to[2]) > 0;
+  const [a, b] = reverse ? [to, from] : [from, to];
+  const diff = b.map((v, i) => v - a[i]!);
+  const steps = Math.max(...diff.map(Math.abs));
   if (steps === 0) return [to];
+  if (!Number.isSafeInteger(steps) || steps >= 65_536) throw new RangeError('单笔最多 65,536 格');
   const points: Point3[] = [];
-  let prevKey = '';
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const p: Point3 = [
-      Math.round(from[0] + (to[0] - from[0]) * t),
-      Math.round(from[1] + (to[1] - from[1]) * t),
-      Math.round(from[2] + (to[2] - from[2]) * t),
-    ];
-    const k = keyOf(p);
-    if (k !== prevKey) {
-      prevKey = k;
-      points.push(p);
-    }
+  for (let k = 0; k <= steps; k++) {
+    const step = (axis: number) => {
+      const delta = diff[axis]!;
+      return (
+        a[axis]! + Math.sign(delta) * Math.floor((2 * k * Math.abs(delta) + steps) / (2 * steps))
+      );
+    };
+    points.push([step(0), step(1), step(2)]);
   }
-  return points;
+  return reverse ? points.reverse() : points;
 }
 
 export class FreeBuildSession {

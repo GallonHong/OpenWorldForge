@@ -1,6 +1,7 @@
 //! Read-only desktop bootstrap contract. No project is opened on startup.
 use serde::Serialize;
 pub mod block_eligibility;
+pub mod build_strokes;
 pub mod editing;
 pub mod project_origin;
 pub mod voxels;
