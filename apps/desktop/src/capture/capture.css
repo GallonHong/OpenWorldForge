@@ -1,0 +1,58 @@
+.owf-capture {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: var(--ui-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-text);
+  line-height: 1.5;
+}
+.owf-capture .capture-tools,
+.owf-capture .capture-tools label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.owf-capture .capture-tools a {
+  color: var(--ui-focus);
+  text-underline-offset: 3px;
+}
+.owf-capture .capture-image {
+  width: min(100%, 440px, 45vh);
+  aspect-ratio: 1;
+  justify-self: center;
+  position: relative;
+  background-color: var(--ui-field);
+  background-image: repeating-conic-gradient(#ffffff08 0 25%, transparent 0 50%);
+  background-size: 24px 24px;
+  outline: 1px solid var(--ui-rule);
+}
+.owf-capture .capture-image canvas {
+  display: block;
+  cursor: crosshair;
+  width: 100%;
+  height: 100%;
+}
+.owf-capture .capture-image i {
+  position: absolute;
+  pointer-events: none;
+  width: 10px;
+  height: 10px;
+  border: 2px solid #ffb345;
+  outline: 1px solid var(--ui-base);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+.owf-capture output {
+  color: var(--ui-focus);
+  overflow-wrap: anywhere;
+}
+.owf-capture small {
+  font-size: inherit;
+  color: var(--ui-muted);
+}
+.owf-capture [role='alert'] {
+  color: var(--ui-error);
+}

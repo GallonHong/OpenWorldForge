@@ -847,3 +847,4 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     },
   };
 }
+export * from './capture';

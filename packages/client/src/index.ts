@@ -58,3 +58,5 @@ export function guardDesktopClose(canClose: () => boolean) {
 export async function exportSchematic(token: number, info: import('./blueprints').BlueprintInfo) {
   return (await import('./blueprints')).exportSchematic(token, info);
 }
+
+export { stateParts } from './archivox/exchange-common';
