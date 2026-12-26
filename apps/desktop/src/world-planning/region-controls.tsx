@@ -1,10 +1,29 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Foldout, Property, ToolButton } from '@owf/ui';
-import { CircleDashed, Dices, LandPlot, Mountain, Power, Trash2, Trees, Waves } from 'lucide-react';
+import { slopePreset } from '@owf/client';
+import {
+  Brush,
+  Route,
+  CircleDashed,
+  Dices,
+  LandPlot,
+  Mountain,
+  Power,
+  Trash2,
+  Trees,
+  Waves,
+} from 'lucide-react';
 import { labels, MAX_REGIONS, MAX_SEED, MAX_VERTICES } from './plan-edit';
 import type { PlanDocument, PlanKind, PlanRegion } from './types';
 
-export const tools = { mountain: Mountain, lake: Waves, forest: Trees, reserve: LandPlot };
+export const tools = {
+  mountain: Mountain,
+  lake: Waves,
+  forest: Trees,
+  reserve: LandPlot,
+  road: Route,
+  material: Brush,
+};
 
 function finishInput(e: KeyboardEvent<HTMLInputElement>) {
   if (e.nativeEvent.isComposing) return;
@@ -23,7 +42,7 @@ type IntegerProps = {
   max: number;
   update: (n: number) => void;
 };
-function Integer({ label, value, min = 0, max, update }: IntegerProps) {
+export function Integer({ label, value, min = 0, max, update }: IntegerProps) {
   const [error, setError] = useState(false);
   return (
     <Property label={label}>
@@ -160,7 +179,13 @@ export function RegionControls({
             <select
               aria-label="区域用途"
               value={active.kind}
-              onChange={(e) => patch({ kind: e.target.value as PlanKind })}
+              onChange={(e) => {
+                const kind = e.target.value as PlanKind;
+                patch({
+                  kind,
+                  ...(kind === 'material' && !active.graph ? { graph: slopePreset() } : {}),
+                });
+              }}
             >
               {Object.entries(labels).map(([key, name]) => (
                 <option key={key} value={key}>
@@ -204,6 +229,9 @@ export function RegionControls({
               update={(density) => patch({ density })}
             />
           )}
+          {active.kind === 'road' && <p>只标记道路避让带，不铺路。林木会避开该范围。</p>}
+          {active.kind === 'forest' && <p>树位避让水面、道路和城镇预留。扣洞可留出林间空地。</p>}
+          {active.kind === 'material' && <p>在「材质图」中选笔刷，只替换合适的地表。</p>}
           {active.kind === 'reserve' && <p>只划定预留范围，不平整地面或建房。</p>}
           <Property label="边界模式">
             <select

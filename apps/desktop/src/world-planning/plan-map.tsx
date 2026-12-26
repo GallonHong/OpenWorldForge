@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
+import { surfaceMaterials } from '@owf/client';
 import { EDGE, labels, locate, moved, SIZE, type Handle } from './plan-edit';
 import type { GridPoint, PlanKind, PlanPreview, PlanRegion } from './types';
 
@@ -17,6 +18,7 @@ const palette = [
 const waterColor = '#3996cf';
 const treeColor = '#063c32';
 const reserveColor = '#ffcd58';
+const roadColor = '#cf9de6';
 const leakColor = '#ff4837';
 
 export function summarize({ columns }: PlanPreview) {
@@ -46,11 +48,17 @@ function Raster({ preview, stats }: { preview: PlanPreview; stats: ReturnType<ty
       const x = (i % SIZE) * 6,
         y = Math.floor(i / SIZE) * 6;
       const band = Math.round(((palette.length - 1) * (height - stats.min)) / range);
-      ctx.fillStyle = level === null ? palette[band]! : waterColor;
+      const material = preview.materials?.[i];
+      ctx.fillStyle =
+        level !== null ? waterColor : material ? surfaceMaterials[material][1] : palette[band]!;
       ctx.fillRect(x, y, 6, 6);
       if (reserve) {
         ctx.fillStyle = reserveColor;
         for (let j = 0; j < 6; j++) ctx.fillRect(x + j, y + 5 - j, 1, 2);
+      }
+      if (preview.roads?.[i]) {
+        ctx.fillStyle = roadColor;
+        ctx.fillRect(x, y + 1, 6, 4);
       }
       if (tree) {
         ctx.fillStyle = treeColor;
@@ -106,6 +114,7 @@ export function PlanMap({
 }: MapProps) {
   const [hover, setHover] = useState<ReturnType<typeof locate>>();
   const stats = useMemo(() => preview && summarize(preview), [preview]);
+  const material = hover && preview?.materials?.[hover.index];
   const sample = hover && preview?.columns[hover.index];
   const selected = drag?.next ?? regions.find((r) => r.id === selection);
   const shown = selected ? [...regions.filter((r) => r.id !== selected.id), selected] : regions;
@@ -146,6 +155,8 @@ export function PlanMap({
           <span>
             地表 Y {sample[0]}
             {sample[1] !== null && ' · 水位 ' + sample[1]}
+            {material && ' · ' + surfaceMaterials[material][0]}
+            {hover && preview?.roads?.[hover.index] && ' · 道路避让'}
             {sample[2] && ' · 树位'}
             {sample[3] && ' · 预留'}
             {sample[4] && ' · 外泄风险'}
@@ -282,6 +293,13 @@ export function PlanMap({
             <i style={{ background: reserveColor }} />
             预留 {stats.reserved}
           </span>
+          {!!preview?.roads?.some(Boolean) && (
+            <span>
+              <i style={{ background: roadColor }} />
+              道路
+            </span>
+          )}
+          {!!preview?.stats?.painted && <span>材质 {preview.stats.painted}</span>}
           <span
             className={stats.leaks ? 'wp-warning' : ''}
             title="依据相邻地表判断的二维风险，未模拟流体"

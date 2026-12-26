@@ -418,3 +418,42 @@
     display: none;
   }
 }
+.wp-editor [data-kind='road'] {
+  --wp-color: #cf9de6;
+}
+.wp-editor [data-kind='material'] {
+  --wp-color: #f494ae;
+}
+.wp-graph-holder {
+  min-height: 0;
+  display: grid;
+}
+.wp-graph-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wp-instruction .ui-tool[aria-label='材质图'] {
+  background: var(--ui-selected);
+}
+.wp-toolbar {
+  flex-wrap: wrap;
+}
+.wp-readout {
+  white-space: nowrap;
+  overflow: hidden;
+}
+.wp-readout span:nth-child(3):not(:last-child) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 875px) {
+  .wp-toolbar .ui-tool[aria-label='网格'] span,
+  .wp-toolbar .ui-tool[aria-label='轮廓'] span {
+    display: none;
+  }
+  .wp-legend {
+    font-size: 11px;
+  }
+}

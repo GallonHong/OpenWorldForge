@@ -6,6 +6,8 @@ import {
   Eye,
   Grid2X2,
   MountainSnow,
+  Workflow,
+  Map,
   Redo2,
   RefreshCw,
   Save,
@@ -34,6 +36,8 @@ import {
   type PlanRegion,
   type WorldPlannerProps,
 } from './types';
+import { MaterialWorkbench } from '../graph-canvas/MaterialWorkbench';
+import { issueFor } from '../graph-canvas/graph-model';
 import './world-planner.css';
 
 type Result = { doc: PlanDocument; preview?: PlanPreview; error?: string };
@@ -59,6 +63,8 @@ export function WorldPlanner({
   const [drawing, setDrawing] = useState<Drawing>();
   const [drag, setDrag] = useState<Drag>();
   const [outlines, setOutlines] = useState(true);
+  const [showGraph, setShowGraph] = useState(false);
+  const graphOpen = showGraph && !!active;
   const [grid, setGrid] = useState(true);
   const [result, setResult] = useState<Result>();
   const [opening, setOpening] = useState(false);
@@ -159,6 +165,14 @@ export function WorldPlanner({
   }
   function save(close = false) {
     if (busy) return;
+    const incomplete = doc.regions.find((r) => r.graph && issueFor(r.graph.edges));
+    if (incomplete) {
+      setConfirm(false);
+      select(incomplete.id);
+      setShowGraph(true);
+      setError('请先修复材质图连线');
+      return;
+    }
     try {
       onSave(doc);
       setSaved(doc);
@@ -178,6 +192,7 @@ export function WorldPlanner({
   function close() {
     if (opening) return;
     if (drawing || drag) reset();
+    else if (graphOpen) setShowGraph(false);
     else if (doc !== saved) setConfirm(true);
     else onClose();
   }
@@ -211,7 +226,7 @@ export function WorldPlanner({
     } else if (!ctrl && key === 'escape' && (drawing || drag)) reset();
     else if (!ctrl && drawing && key === 'backspace') back();
     else if (!ctrl && drawing && key === 'enter' && e.target instanceof SVGSVGElement) finish();
-    else if (!ctrl && key === 'delete' && !e.repeat) remove();
+    else if (!ctrl && key === 'delete' && !e.repeat && !graphOpen) remove();
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -222,18 +237,26 @@ export function WorldPlanner({
       <Dialog title="世界规划" onClose={close}>
         <div className="wp-editor" tabIndex={-1} ref={panel} onKeyDown={shortcut}>
           <div className="wp-toolbar" role="group" aria-label="规划工具">
-            {(Object.keys(labels) as PlanKind[]).map((kind) => (
-              <ToolButton
-                key={kind}
-                data-kind={kind}
-                icon={tools[kind]}
-                label={labels[kind]}
-                title={unavailable ? '最多 12 个区域' : '点画' + labels[kind]}
-                active={drawing?.kind === kind && !drawing.hole}
-                disabled={busy || unavailable}
-                onClick={() => start(kind)}
-              />
-            ))}
+            {graphOpen && active ? (
+              <>
+                <ToolButton icon={Map} label="返回地图" onClick={() => setShowGraph(false)} />
+                <Separator />
+                <strong className="wp-graph-name">材质图 · {active.name}</strong>
+              </>
+            ) : (
+              (Object.keys(labels) as PlanKind[]).map((kind) => (
+                <ToolButton
+                  key={kind}
+                  data-kind={kind}
+                  icon={tools[kind]}
+                  label={labels[kind]}
+                  title={unavailable ? '最多 12 个区域' : '点画' + labels[kind]}
+                  active={drawing?.kind === kind && !drawing.hole}
+                  disabled={busy || unavailable}
+                  onClick={() => start(kind)}
+                />
+              ))
+            )}
             <Separator />
             <ToolButton
               compact
@@ -252,120 +275,152 @@ export function WorldPlanner({
               onClick={() => navigate(true)}
             />
             <div className="wp-push" />
-            <ToolButton icon={Grid2X2} label="网格" active={grid} onClick={() => setGrid(!grid)} />
-            <ToolButton
-              icon={Eye}
-              label="轮廓"
-              active={outlines}
-              disabled={!!drawing || !!drag}
-              onClick={() => setOutlines(!outlines)}
-            />
-          </div>
-          <div className="wp-body">
-            <div className="wp-map-area">
-              <div className="wp-instruction">
-                {drawing ? (
-                  <>
-                    <span>
-                      {drawing.hole ? '扣洞' : labels[drawing.kind]} · {drawing.points.length} /{' '}
-                      {limit} 点
-                    </span>
-                    <ToolButton
-                      icon={CornerUpLeft}
-                      label="撤回一点"
-                      shortcut="Backspace"
-                      disabled={!drawing.points.length}
-                      onClick={back}
-                    />
-                    <ToolButton
-                      icon={Check}
-                      label="闭合"
-                      shortcut="Enter"
-                      disabled={drawing.points.length < 3}
-                      onClick={finish}
-                    />
-                    <ToolButton icon={X} label="取消绘制" shortcut="Esc" onClick={reset} />
-                  </>
-                ) : (
-                  <span>
-                    {drag
-                      ? '松开更新预览，Esc 取消拖动'
-                      : !outlines
-                        ? '轮廓已隐藏，开启后可编辑区域'
-                        : '选择上方工具点画区域，拖动轮廓或顶点调整范围'}
-                  </span>
-                )}
-              </div>
-              <div inert={opening} className="wp-map-wrapper">
-                <PlanMap
-                  regions={doc.regions}
-                  selection={selection}
-                  preview={preview}
-                  drawing={drawing}
-                  drag={drag}
-                  grid={grid}
-                  outlines={outlines}
-                  onSelect={select}
-                  onPoint={point}
-                  onFinish={finish}
-                  onDrag={setDrag}
-                  onMove={update}
+            {!graphOpen && (
+              <>
+                <ToolButton
+                  icon={Grid2X2}
+                  label="网格"
+                  active={grid}
+                  onClick={() => setGrid(!grid)}
                 />
-              </div>
-              <div className="wp-state" role="status">
-                {drawing ? (
-                  drawing.hole ? (
-                    '在选中区域内点画，至少三点，点首点或按 Enter 闭合。'
-                  ) : (
-                    '单击加点，至少三点，点首点或按 Enter 闭合。'
-                  )
-                ) : !current ? (
-                  '正在更新地形预览…'
-                ) : current.error ? (
-                  <>
-                    <span className="wp-warning" title={current.error}>
-                      仅显示轮廓 · {current.error}
-                    </span>
-                    <ToolButton
-                      compact
-                      icon={RefreshCw}
-                      label="重试预览"
-                      onClick={() => {
-                        setResult(undefined);
-                        setRetry((n) => n + 1);
-                      }}
-                    />
-                  </>
-                ) : preview?.columns.some((c) => c[4]) ? (
-                  <span className="wp-warning">红色标记为相邻地表的外泄风险，未模拟流体。</span>
-                ) : (
-                  '河谷 · 只读地形预览'
-                )}
-              </div>
-            </div>
-            <RegionControls
-              doc={doc}
-              active={active}
-              locked={busy}
-              onSelect={select}
-              onUpdate={update}
-              onSeed={(seed) => commit({ ...doc, seed }, selection)}
-              onDelete={remove}
-              onHole={() => active && start(active.kind, true)}
-            />
+                <ToolButton
+                  icon={Eye}
+                  label="轮廓"
+                  active={outlines}
+                  disabled={!!drawing || !!drag}
+                  onClick={() => setOutlines(!outlines)}
+                />
+              </>
+            )}
           </div>
+          {graphOpen && active ? (
+            <div className="wp-graph-holder" inert={opening}>
+              <MaterialWorkbench
+                key={active.id}
+                region={active}
+                onChange={update}
+                preview={preview}
+                error={current?.error}
+              />
+            </div>
+          ) : (
+            <div className="wp-body">
+              <div className="wp-map-area">
+                <div className="wp-instruction">
+                  {drawing ? (
+                    <>
+                      <span>
+                        {drawing.hole ? '扣洞' : labels[drawing.kind]} · {drawing.points.length} /{' '}
+                        {limit} 点
+                      </span>
+                      <ToolButton
+                        icon={CornerUpLeft}
+                        label="撤回一点"
+                        shortcut="Backspace"
+                        disabled={!drawing.points.length}
+                        onClick={back}
+                      />
+                      <ToolButton
+                        icon={Check}
+                        label="闭合"
+                        shortcut="Enter"
+                        disabled={drawing.points.length < 3}
+                        onClick={finish}
+                      />
+                      <ToolButton icon={X} label="取消绘制" shortcut="Esc" onClick={reset} />
+                    </>
+                  ) : (
+                    <span>
+                      {drag
+                        ? '松开更新预览，Esc 取消拖动'
+                        : !outlines
+                          ? '轮廓已隐藏，开启后可编辑区域'
+                          : '选择上方工具点画区域，拖动轮廓或顶点调整范围'}
+                    </span>
+                  )}
+                  {!drawing && (
+                    <ToolButton
+                      label="材质图"
+                      icon={Workflow}
+                      title={active ? '编辑选中区域的材质图' : '请先选择一个区域'}
+                      disabled={busy || !active}
+                      onClick={() => setShowGraph(true)}
+                    />
+                  )}
+                </div>
+                <div inert={opening} className="wp-map-wrapper">
+                  <PlanMap
+                    regions={doc.regions}
+                    selection={selection}
+                    preview={preview}
+                    drawing={drawing}
+                    drag={drag}
+                    grid={grid}
+                    outlines={outlines}
+                    onSelect={select}
+                    onPoint={point}
+                    onFinish={finish}
+                    onDrag={setDrag}
+                    onMove={update}
+                  />
+                </div>
+                <div className="wp-state" role="status">
+                  {drawing ? (
+                    drawing.hole ? (
+                      '在选中区域内点画，至少三点，点首点或按 Enter 闭合。'
+                    ) : (
+                      '单击加点，至少三点，点首点或按 Enter 闭合。'
+                    )
+                  ) : !current ? (
+                    '正在更新地形预览…'
+                  ) : current.error ? (
+                    <>
+                      <span className="wp-warning" title={current.error}>
+                        仅显示轮廓 · {current.error}
+                      </span>
+                      <ToolButton
+                        compact
+                        icon={RefreshCw}
+                        label="重试预览"
+                        onClick={() => {
+                          setResult(undefined);
+                          setRetry((n) => n + 1);
+                        }}
+                      />
+                    </>
+                  ) : preview?.columns.some((c) => c[4]) ? (
+                    <span className="wp-warning">红色标记为相邻地表的外泄风险，未模拟流体。</span>
+                  ) : (
+                    '河谷 · 只读地形预览'
+                  )}
+                </div>
+              </div>
+              <RegionControls
+                doc={doc}
+                active={active}
+                locked={busy}
+                onSelect={select}
+                onUpdate={update}
+                onSeed={(seed) => commit({ ...doc, seed }, selection)}
+                onDelete={remove}
+                onHole={() => active && start(active.kind, true)}
+              />
+            </div>
+          )}
           <div className="wp-actions">
-            <ToolButton
-              icon={MountainSnow}
-              label="河谷示例"
-              title="恢复示例，可撤销"
-              disabled={busy}
-              onClick={() => {
-                const example = riverValleyExample();
-                commit(example, example.regions[0]?.id);
-                setOutlines(true);
-              }}
-            />
+            {!graphOpen && (
+              <ToolButton
+                icon={MountainSnow}
+                label="河谷示例"
+                title="恢复示例，可撤销"
+                disabled={busy}
+                onClick={() => {
+                  const example = riverValleyExample();
+                  commit(example, example.regions[0]?.id);
+                  setOutlines(true);
+                }}
+              />
+            )}
             <span role="status" title={error} className={error ? 'wp-warning' : ''}>
               {error || notice || (doc !== saved ? '草稿未保存' : '独立草稿 · 不写入世界')}
             </span>
