@@ -5,6 +5,7 @@ outside the repository. No paths or coordinates are needed in the QA document.
 """
 
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -86,7 +87,7 @@ def invoke(exe, opened, view, bounds=(), **options):
         raise RuntimeError("Native QA failed; verify the local inputs and test executable")
     for line in result.stdout.decode("utf8").splitlines():
         kind, _, data = line.partition(" ")
-        if kind in ("columns","index","surface","review","observation","audit","relation","guide"):
+        if kind in ("columns","index","surface","review","observation","audit","relation","guide","migration"):
             yield kind, json.loads(data)
 
 
@@ -254,6 +255,40 @@ def inspect(data,bounds):
     return dict(json.loads(proc.stdout),observed=1,scanFailed=int(data["scanFailed"]))
 
 
+def migration(source, exe, manifest):
+    """Report classifier and in-memory codec outcomes separately. No asset writes."""
+    opened = open_world(source)
+    data = json.loads(manifest.read_text(encoding="utf8"))
+    modes = ("lossless",) if source.is_dir() else ("lossless", "building", "training")
+    for mode in modes:
+        totals = Counter()
+        for item in data:
+            view = window(source, item["center"])
+            bounds = item["bounds"]
+            if identity(opened, view, bounds) != item["digest"]:
+                raise ValueError("Source or scope changed")
+            result = dict(invoke(exe, opened, view, [bounds], mode=mode))
+            report = result["review"]
+            if report["bounds"] != bounds:
+                raise ValueError("Native scope mismatch")
+            if "migration" in result:
+                info = result["migration"]
+                totals["windows"] += 1
+                totals["restricted"] += info.get("restricted", sum(info.get("blocked", {}).values()))
+                totals["kept"] += info["kept"]
+                if not source.is_dir():
+                    totals["stripped"] += info["stripped"]
+                    totals["copyVerified"] += int(info["verified"])
+            if "rejected" in report:
+                totals["recognitionRejected" if "stage" in report else "unavailable"] += 1
+            else:
+                totals["eligibleGeometry"] += report["ready"]
+                totals["pending"] += report["pending"]
+                totals["clipped"] += report["incomplete"]
+                totals.update(report["counts"])
+        print(json.dumps(dict(mode=mode, frames=len(data), **totals)), flush=True)
+
+
 def measure(source,exe,manifest,observe):
     opened=open_world(source)
     data=json.loads(manifest.read_text(encoding="utf8"))
@@ -382,7 +417,7 @@ def guide(source, exe, local):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=["freeze","measure","compare","guide"])
+    parser.add_argument("action",choices=["freeze","measure","compare","guide","migration"])
     parser.add_argument("source",type=Path)
     parser.add_argument("exe",type=Path)
     parser.add_argument("manifest",type=Path)
@@ -397,6 +432,8 @@ def main():
         freeze(args.source,rows,args.manifest,holdout)
     elif args.action=="guide":
         guide(args.source,args.exe,args.manifest)
+    elif args.action=="migration":
+        migration(args.source,args.exe,args.manifest)
     elif args.action=="compare":
         compare(args.source,args.exe,args.manifest)
     else:

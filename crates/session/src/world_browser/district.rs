@@ -142,6 +142,11 @@ fn merge(
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
     let mut palette = BTreeMap::new();
+    let mut retained: usize = target
+        .bedrock_entities
+        .values()
+        .map(|be| be.raw.len())
+        .sum();
     for slice in bounds.page_slices() {
         if cancelled() {
             return Err(CANCELLED);
@@ -157,7 +162,19 @@ fn merge(
                 let mapped = match palette.entry(id) {
                     std::collections::btree_map::Entry::Occupied(v) => *v.get(),
                     std::collections::btree_map::Entry::Vacant(v) => {
-                        *v.insert(target.register(source.states[usize::from(id)].clone())?)
+                        let local = target.register(source.states[usize::from(id)].clone())?;
+                        if let Some(&version) = source.bedrock_versions.get(&id) {
+                            target
+                                .bedrock_versions
+                                .entry(local)
+                                .and_modify(|old| {
+                                    if *old != version {
+                                        *old = 0
+                                    }
+                                })
+                                .or_insert(version);
+                        }
+                        *v.insert(local)
                     }
                 };
                 target.put(at, mapped)?;
@@ -170,6 +187,15 @@ fn merge(
             }
             if let Some(data) = source.java_entities.get(&at) {
                 target.java_entities.insert(at, data.clone());
+            }
+            if let Some(data) = source.bedrock_entities.get(&at) {
+                retained += data.raw.len();
+                if retained > crate::editing::entity::MAX_TOTAL_ENTITY_BYTES
+                    || target.bedrock_entities.len() >= 8192
+                {
+                    return Err("街区基岩方块实体超过 8 MiB 或 8192 个");
+                }
+                target.bedrock_entities.insert(at, data.clone());
             }
         }
     }

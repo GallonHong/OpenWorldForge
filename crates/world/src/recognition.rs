@@ -13,6 +13,13 @@ pub struct Scene {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuggestedPins {
+    pub positive: Vec<usize>,
+    pub negative: Vec<usize>,
+    pub shared: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub kind: String,
     pub name: String,
@@ -24,6 +31,8 @@ pub struct Candidate {
     /// Unobserved geometry cannot be resolved by a manual approval.
     pub incomplete: bool,
     pub evidence: Vec<String>,
+    /// Derived from a scan, never a human label or an approval.
+    pub suggested: Option<SuggestedPins>,
 }
 
 type Proposals = Result<Vec<Candidate>, String>;
@@ -143,6 +152,7 @@ struct Grid<'a> {
     size: Point,
     plane: usize,
     names: Vec<&'a str>,
+    states: &'a [String],
     slots: Vec<usize>,
     solids: Vec<usize>,
 }
@@ -197,6 +207,7 @@ impl<'a> Grid<'a> {
             size: scene.size,
             plane,
             names,
+            states: &scene.palette,
             slots,
             solids,
         })
@@ -251,5 +262,6 @@ fn candidate(kind: &str, name: String, mut cells: Vec<usize>, evidence: String) 
         reasons: vec![],
         incomplete: false,
         evidence: vec![evidence],
+        suggested: None,
     }
 }

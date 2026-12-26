@@ -110,6 +110,8 @@ export function SmartSurface({
       : null;
   const owner = hit ? membership.bySlot.get(slots[hit.id - 1]!) : undefined;
   const lit = highlighted ?? owner?.id;
+  const restricted = useMemo(() => new Map(src.restricted), [src]);
+  const issue = hit ? restricted.get(slots[hit.id - 1]!) : undefined;
   useEffect(() => {
     mark(owner?.id);
     return () => mark(undefined);
@@ -135,6 +137,7 @@ export function SmartSurface({
     const styles = slots.map((s) => {
       const item = membership.bySlot.get(s);
       return {
+        restricted: restricted.has(s),
         selected: chosen.has(s),
         current: current.has(s),
         hover: !!item && item.id === lit,
@@ -158,8 +161,14 @@ export function SmartSurface({
             !styles[frame.ids[i + 1]! - 1]?.current ||
             !styles[frame.ids[i - c.size]! - 1]?.current ||
             !styles[frame.ids[i + c.size]! - 1]?.current);
-        const tint = style.selected ? [255, 198, 80] : border ? [255, 222, 135] : style.tint;
-        const mix = style.selected || border ? 0.95 : tint ? 0.55 : 0;
+        const tint = style.selected
+          ? [255, 198, 80]
+          : style.restricted
+            ? [255, 75, 72]
+            : border
+              ? [255, 222, 135]
+              : style.tint;
+        const mix = style.selected || border || style.restricted ? 0.95 : tint ? 0.55 : 0;
         const grid = scale >= 12 && (x % scale === 0 || y % scale === 0) && !border ? 0.74 : 1;
         const shade = style.hover ? 1.22 : !active || style.current || natural ? 1 : 0.68;
         for (let k = 0; k < 3; k++)
@@ -168,7 +177,22 @@ export function SmartSurface({
         image.data[j + 3] = frame.rgba[i * 4 + 3]!;
       }
     ctx.putImageData(image, 0, 0);
-  }, [c, frame, slots, membership, active, selected, lit, natural, w, h, left, top, scale]);
+  }, [
+    c,
+    frame,
+    slots,
+    membership,
+    active,
+    selected,
+    lit,
+    natural,
+    w,
+    h,
+    left,
+    top,
+    scale,
+    restricted,
+  ]);
 
   function pixel(e: PointerEvent<HTMLCanvasElement>): Pixel {
     const r = e.currentTarget.getBoundingClientRect();
@@ -284,6 +308,7 @@ export function SmartSurface({
             aria-label="智能识别视图"
             tabIndex={0}
             data-points={selected.length}
+            data-hit-restricted={!!issue}
             onPointerDown={(e) => {
               if (e.button !== 0 || !e.isPrimary || disabled) return;
               e.currentTarget.focus({ preventScroll: true });
@@ -327,8 +352,8 @@ export function SmartSurface({
         <Crosshair />
         {hit ? (
           <>
-            <span>
-              {hit.at.join(', ')} · {hit.stateName}
+            <span title={issue}>
+              {hit.at.join(', ')} · {issue ? '受阻 · ' + issue : hit.stateName}
               {hit.transparent ? ' · 透明层' : ''}
               {hit.edge ? ' · 边缘' : ''}
             </span>

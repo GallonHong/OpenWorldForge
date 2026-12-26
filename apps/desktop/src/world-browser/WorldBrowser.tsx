@@ -10,7 +10,10 @@ import {
 } from '../../../../packages/client/src/world-browser/desktop';
 import { useWorldExtraction } from './WorldExtraction';
 import { suggestRoof } from '../../../../packages/client/src/world-browser/roof-scope';
-import { inspectColumns } from '../../../../packages/client/src/world-browser/preflight';
+import {
+  expandScope,
+  inspectColumns,
+} from '../../../../packages/client/src/world-browser/preflight';
 import { sourceLimits, type WorldExtraction } from '../../../../packages/client/src/world-browser';
 import { WorldBrowserWorkbench } from './WorldBrowserWorkbench';
 import { WorldScene } from './WorldScene';
@@ -228,14 +231,19 @@ export function WorldBrowser({
     loaded
       ? {
           map: loaded.mode === 'map',
+          bedrock: loaded.session.source.descriptor.platform !== 'java',
+          expand: (scope, item) =>
+            probe('沿截断方向补读方块并核对边界…', (signal) =>
+              expandScope(loaded.session, loaded.view, scope, item, signal),
+            ),
           locate: (point) =>
             probe('沿屋面检查相邻区块和周边街面…', (signal) =>
-              suggestRoof(loaded.session, point, signal),
+              suggestRoof(loaded.session, point, signal, loaded.view.tiles),
             ),
           inspect: (selection) =>
             probe('只读检查建筑边界与不可迁移方块…', async (signal) => {
               const data = await loaded.session.observe(loaded.view, selection, signal);
-              return inspectColumns(data, selection, signal);
+              return inspectColumns(data, selection, signal, loaded.view);
             }),
         }
       : undefined,

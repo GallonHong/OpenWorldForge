@@ -15,6 +15,15 @@ use std::{
 type Result<T> = std::result::Result<T, &'static str>;
 pub const LIMIT: usize = 16 * 1024 * 1024;
 
+/// Exact LE root from a verified SubChunk column. Ownership is shared when
+/// stitching districts, but none of these bytes are needed by surface scans.
+#[derive(Clone)]
+pub struct BedrockEntity {
+    pub kind: String,
+    pub raw: std::sync::Arc<[u8]>,
+    pub version: Option<i32>,
+}
+
 #[derive(Clone)]
 pub struct Volume {
     pub source: &'static str,
@@ -26,6 +35,10 @@ pub struct Volume {
     /// Lossless Java block entity payloads keyed by absolute world coordinate.
     /// Never synthesize a bare shell if an entity has no supported payload.
     pub java_entities: std::collections::BTreeMap<[i32; 3], std::sync::Arc<[u8]>>,
+    pub bedrock_entities: std::collections::BTreeMap<[i32; 3], BedrockEntity>,
+    /// Exact persistent state version by internal palette id. Zero means that
+    /// the source is ambiguous and cannot authorize a native-state copy.
+    pub bedrock_versions: std::collections::BTreeMap<u16, i32>,
     /// The lightweight preview flattens layers and skips reserved markers.
     /// Extraction must reject those exact positions unless they were excluded.
     pub extraction_losses: SparseGrid<&'static str>,
@@ -49,6 +62,8 @@ impl Volume {
             pages: BTreeSet::new(),
             known_pages: BTreeSet::new(),
             java_entities: Default::default(),
+            bedrock_entities: Default::default(),
+            bedrock_versions: Default::default(),
             extraction_losses: SparseGrid::new(),
             entity_cells: BTreeSet::new(),
             min: [i32::MAX; 3],

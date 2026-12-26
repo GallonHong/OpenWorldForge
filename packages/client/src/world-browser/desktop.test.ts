@@ -80,7 +80,7 @@ function gate() {
   });
   return { promise, resolve };
 }
-it('does not restore a matching Bedrock bookmark over a browse-only chunk', async () => {
+async function bedrockSession() {
   const root = await write(
     { StorageVersion: new Int32(10) },
     { endian: 'little', rootName: '', compression: null, bedrockLevel: false },
@@ -90,7 +90,7 @@ it('does not restore a matching Bedrock bookmark over a browse-only chunk', asyn
   header.setUint32(0, 10, true);
   header.setUint32(4, root.length, true);
   level.set(root, 8);
-  const session = await DesktopWorld.open(
+  return DesktopWorld.open(
     [
       file('level.dat', level),
       file('db/CURRENT', new TextEncoder().encode('MANIFEST-000001\n')),
@@ -100,6 +100,65 @@ it('does not restore a matching Bedrock bookmark over a browse-only chunk', asyn
     live,
     () => {},
   );
+}
+
+it('binds Bedrock review and memory to the explicit extraction mode without changing legacy frames', async () => {
+  const session = await bedrockSession();
+  const view = await session.jump(0, 0, false, live);
+  const scope = {
+    bounds: [
+      [0, 0, 0],
+      [1, 0, 0],
+    ] as [[number, number, number], [number, number, number]],
+    subtract: [],
+  };
+  const building = { ...scope, mode: 'building' as const, geometry: true };
+  const training = { ...scope, mode: 'training' as const, geometry: true };
+  const seen: unknown[] = [];
+  ipc.mockImplementation(async (cmd, body) => {
+    if (cmd === 'world_close') return;
+    const { token, generation, extract } = metadata(body);
+    seen.push(extract);
+    const { mode = 'lossless', observe } = extract;
+    const data = {
+      mode,
+      min: [0, 0, 0],
+      size: [2, 1, 1],
+      palette: [{ id: 'minecraft:air' }, { id: 'minecraft:stone' }],
+      cells: [
+        [0, 1],
+        [1, 1],
+      ],
+      holes: [],
+      ...(extract.geometry ? { restricted: [[0, '仅几何']] } : {}),
+    };
+    return {
+      token,
+      generation,
+      ...(observe
+        ? { observation: { Ok: { ...data, blocked: [] } } }
+        : { extraction: { Ok: data } }),
+    };
+  });
+  const strict = await session.extract(view, scope, live);
+  const result = await session.extract(view, building, live);
+  const other = await session.extract(view, training, live);
+  const rest = await session.extract(view, { ...scope, mode: 'lossless', geometry: true }, live);
+  expect(new Set([strict, result, other, rest].map((r) => r.fingerprint)).size).toBe(4);
+  expect(result).toMatchObject({ mode: 'building', geometry: true, restricted: [[0, '仅几何']] });
+  await expect(session.extract(view, training, live, result.fingerprint)).rejects.toThrow(
+    /重新核对/,
+  );
+  expect((await session.observe(view, building, live)).restricted).toEqual([[0, '仅几何']]);
+  expect(seen[0]).not.toHaveProperty('mode');
+  expect(seen[0]).not.toHaveProperty('geometry');
+  expect(seen[1]).toMatchObject({ mode: 'building', geometry: true });
+  expect(seen.at(-1)).toMatchObject({ mode: 'building', geometry: true, observe: true });
+  session.close();
+});
+
+it('does not restore a matching Bedrock bookmark over a browse-only chunk', async () => {
+  const session = await bedrockSession();
   const { sourceId, dimension } = session.source.descriptor;
   const fingerprint = await digest(
     frame(
@@ -324,3 +383,43 @@ if (base && frames)
       }
     },
   );
+it('sends Java lossless geometry explicitly, never building simplification or training', async () => {
+  const session = await source();
+  const view = await session.jump(0, 0, false, live);
+  const scope = {
+    bounds: [
+      [0, 0, 0],
+      [0, 0, 0],
+    ] as [[number, number, number], [number, number, number]],
+    subtract: [],
+    geometry: true,
+  };
+  for (const mode of ['building', 'training'] as const)
+    await expect(session.extract(view, { ...scope, mode }, live)).rejects.toThrow(/Java/);
+  ipc.mockImplementationOnce(async (cmd, body) => {
+    const { token, generation, extract } = metadata(body);
+    expect(cmd).toBe('world_window');
+    expect(extract).toMatchObject({ geometry: true, mode: 'lossless' });
+    return {
+      token,
+      generation,
+      extraction: {
+        Ok: {
+          min: [0, 0, 0],
+          size: [1, 1, 1],
+          palette: [{ id: 'minecraft:air' }, { id: 'minecraft:stone' }],
+          cells: [[0, 1]],
+          holes: [],
+          mode: 'lossless',
+          restricted: [[0, '不可迁移']],
+        },
+      },
+    };
+  });
+  expect(await session.extract(view, { ...scope, mode: 'lossless' }, live)).toMatchObject({
+    geometry: true,
+    mode: 'lossless',
+    restricted: [[0, '不可迁移']],
+  });
+  session.close();
+});

@@ -1,5 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { XYZ } from '../voxels';
+import { brushState } from '../extraction';
+import type { BrowserView, DesktopWorld } from './desktop';
+import { extendEdges, intersection } from './edge-scope';
 import {
   selectionSize,
   type ExtractionBox,
@@ -32,14 +35,33 @@ export type Inspection = {
   note?: string;
 };
 const axes = [0, 1, 2] as const;
+// Only the live preflight result may request more context. No selection,
+// bookmark or persisted candidate carries this reference across sessions.
+const probes = new WeakMap<
+  Outline,
+  { scope: ExtractionSelection; data: ObservedWindow; view?: BrowserView }
+>();
+export async function expandScope(
+  reader: Pick<DesktopWorld, 'observe'>,
+  view: BrowserView,
+  scope: ExtractionSelection,
+  item: Outline,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  const probe = probes.get(item);
+  if (
+    !probe ||
+    probe.scope !== scope ||
+    (probe.view && probe.view !== view) ||
+    !item.adjustment ||
+    !item.incomplete
+  )
+    throw Error('预检范围已变化，请重新检查边界。');
+  return extendEdges(reader, view, scope, item.box, probe.data, signal);
+}
 function contains([a, b]: ExtractionBox, p: XYZ) {
   return axes.every((i) => p[i] >= a[i] && p[i] <= b[i]);
-}
-function intersection([a, b]: ExtractionBox, [c, d]: ExtractionBox): ExtractionBox | undefined {
-  const lo = axes.map((i) => Math.max(a[i], c[i])) as XYZ,
-    hi = axes.map((i) => Math.min(b[i], d[i])) as XYZ;
-  if (axes.some((i) => lo[i] > hi[i])) return;
-  return [lo, hi];
 }
 // Only return advisory coordinates. Neither this result nor the observed copy
 // carries a source fingerprint or a capability to save an asset.
@@ -47,6 +69,7 @@ export function describeObservation(
   data: ObservedWindow,
   scope: ExtractionSelection,
   candidates: Candidate[],
+  view?: BrowserView,
 ): Inspection {
   const [sx, sy, sz] = data.size;
   const point = (i: number): XYZ => {
@@ -58,6 +81,7 @@ export function describeObservation(
     ];
   };
   const blocked = data.blocked.map(([slot, reason]) => ({ at: point(slot), reason }));
+  const restricted = (data.restricted ?? []).map(([slot, reason]) => ({ at: point(slot), reason }));
   const known = new Set(data.cells.filter(([, id]) => id !== 0).map(([i]) => i));
   const [a, b] = scope.bounds;
   const items: Outline[] = [];
@@ -112,7 +136,7 @@ export function describeObservation(
       box: [lo, hi],
       notes: row.reasons,
       incomplete: row.incomplete,
-      label: sides.length ? '向' + sides.join('、') + '补 2 格' : '框回此栋',
+      label: sides.length ? '向' + sides.join('、') + '补读边界' : '框回此栋',
     };
     if (row.parent) {
       note.reason = '子项需保留父级和共墙上下文，请从整栋进入工作台。';
@@ -126,12 +150,13 @@ export function describeObservation(
       const subtract = scope.subtract
         .map((box) => intersection(box, bounds))
         .filter((s): s is ExtractionBox => !!s);
-      const adjustment = { bounds, subtract };
+      const adjustment = { ...scope, bounds, subtract };
       try {
         selectionSize(adjustment);
         note.adjustment = adjustment;
+        if (row.incomplete) probes.set(note, { scope, data, view });
       } catch {
-        note.reason = '建议范围超过单次提取预算，请缩小其他方向或分层检查。';
+        note.reason = '建议范围超过单次提取预算，请分片复核或分层检查。';
       }
     }
     items.push(note);
@@ -142,7 +167,7 @@ export function describeObservation(
       Number(l.incomplete) - Number(r.incomplete) ||
       r.count - l.count,
   );
-  return { blocked, items, total: candidates.length };
+  return { blocked: [...blocked, ...restricted], items, total: candidates.length };
 }
 
 let generationClock = 0;
@@ -150,6 +175,7 @@ export async function inspectColumns(
   data: ObservedWindow,
   scope: ExtractionSelection,
   signal: AbortSignal,
+  view?: BrowserView,
 ): Promise<Inspection> {
   signal.throwIfAborted();
   if (!data.cells.some(([, id]) => id))
@@ -167,17 +193,17 @@ export async function inspectColumns(
         min: data.min,
         size: data.size,
         cells: data.cells,
-        palette: data.palette.map((p) => p.id),
+        palette: data.palette.map(brushState),
       },
     });
     rows = result.candidates;
   } catch (e) {
     signal.throwIfAborted();
-    if (!data.blocked.length) throw e;
+    if (!data.blocked.length && !data.restricted?.length) throw e;
     return { ...describeObservation(data, scope, []), note: '本次只定位了受阻方块。' + String(e) };
   } finally {
     signal.removeEventListener('abort', cancel);
   }
   signal.throwIfAborted();
-  return describeObservation(data, scope, rows);
+  return describeObservation(data, scope, rows, view);
 }

@@ -148,6 +148,12 @@ fn review_loaded_window() {
     for (i, b) in bounds.into_iter().enumerate() {
         query["generation"] = json!(window.generation + 1 + 2 * i as u64);
         query["extract"] = json!({"generation":window.generation,"bounds":b,"subtract":[]});
+        let mode = std::env::var("OWF_LOCAL_MODE").ok();
+        if let Some(m) = &mode {
+            assert!(matches!(m.as_str(), "lossless" | "building" | "training"));
+            query["extract"]["mode"] = json!(m);
+            query["extract"]["geometry"] = json!(true);
+        }
         if let Some(trial) = &guide
             && trial.omit_shared
         {
@@ -170,7 +176,52 @@ fn review_loaded_window() {
             }
         };
         let mut payload = serde_json::to_value(result).unwrap();
-        // The production classifier consumes the ID before the state suffix.
+        let restricted: BTreeSet<_> = payload["restricted"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| row[0].as_u64().unwrap() as usize)
+            .collect();
+        if mode.is_some() && query["records"] != json!([]) {
+            println!(
+                "migration {}",
+                json!({"restricted":restricted.len(),"kept":payload["entities"].as_array().map_or(0,Vec::len)})
+            );
+        } else if mode.is_some() {
+            let count = |key: &str| payload[key].as_array().map_or(0, Vec::len);
+            let mut blocking = BTreeMap::new();
+            for pair in payload["restricted"].as_array().into_iter().flatten() {
+                *blocking.entry(pair[1].as_str().unwrap()).or_insert(0usize) += 1;
+            }
+            let transfer = bedrock_copy(serde_json::from_value(payload.clone()).unwrap());
+            let mut verified = false;
+            if let Ok(bytes) = &transfer {
+                let copy = BedrockStructure::from_bytes(bytes, Default::default()).unwrap();
+                assert_eq!(copy.origin(), b[0]);
+                let size: [i32; 3] = serde_json::from_value(payload["size"].clone()).unwrap();
+                for cell in payload["cells"].as_array().unwrap() {
+                    let i = cell[0].as_i64().unwrap() as i32;
+                    let pos = [
+                        b[0][0] + i % size[0],
+                        b[0][1] + i / size[0] / size[2],
+                        b[0][2] + i / size[0] % size[2],
+                    ];
+                    let CellValue::Palette(id) = copy.get_cell(pos).unwrap().primary else {
+                        panic!("missing observed block")
+                    };
+                    assert!(
+                        payload["palette"][cell[1].as_u64().unwrap() as usize]["id"]
+                            == copy.palette()[id].name()
+                    );
+                }
+                verified = true;
+            }
+            println!(
+                "migration {}",
+                json!({"types":count("entityTypes"),"kept":count("entities"),"stripped":count("stripped"),"blocked":blocking,"verified":verified,"copyError":transfer.err()})
+            );
+        }
+        // Material rules read the ID. Stair traversal also needs the original orientation.
         let palette = payload["palette"].as_array().unwrap();
         let mut structural = 0usize;
         let mut glass = 0usize;
@@ -189,9 +240,35 @@ fn review_loaded_window() {
         }
         let brushes = payload["palette"].clone();
         let no_entities = payload["entities"].as_array().unwrap().is_empty();
-        payload["palette"] = Value::Array(palette.iter().map(|v| v["id"].clone()).collect());
-        payload.as_object_mut().unwrap().remove("entities");
-        payload.as_object_mut().unwrap().remove("holes");
+        payload["palette"] = Value::Array(
+            palette
+                .iter()
+                .map(|v| {
+                    let id = v["id"].as_str().unwrap();
+                    if !id.ends_with("_stairs") {
+                        return v["id"].clone();
+                    }
+                    let fields = v["properties"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(|(k, value)| {
+                            format!(
+                                "{k}={}",
+                                value
+                                    .as_str()
+                                    .map_or_else(|| value.to_string(), str::to_owned)
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    json!(format!("{id}[{}]", fields.join(",")))
+                })
+                .collect(),
+        );
+        payload
+            .as_object_mut()
+            .unwrap()
+            .retain(|k, _| matches!(k.as_str(), "min" | "size" | "cells" | "palette"));
         let input: Input = serde_json::from_value(payload).unwrap();
         if let Some(trial) = &guide {
             guided_trial(&input, trial);
@@ -243,7 +320,11 @@ fn review_loaded_window() {
                 }
                 let ready = items
                     .iter()
-                    .filter(|c| !c.incomplete && c.reasons.is_empty())
+                    .filter(|c| {
+                        !c.incomplete
+                            && c.reasons.is_empty()
+                            && c.cells.iter().all(|i| !restricted.contains(i))
+                    })
                     .count();
                 println!(
                     "review {}",

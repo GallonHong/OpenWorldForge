@@ -3,6 +3,8 @@ import { Scissors, X } from 'lucide-react';
 import { ToolButton } from '@owf/ui';
 import type { XYZ } from '@owf/client';
 import {
+  extractionModes,
+  type ExtractionMode,
   outsideWindow,
   parseBookmark,
   selectionSize,
@@ -16,6 +18,8 @@ import { suggestHeight } from '../../../../packages/client/src/world-browser/est
 import type { RoofScope } from '../../../../packages/client/src/world-browser/roof-scope';
 import type { Inspection, Outline } from '../../../../packages/client/src/world-browser/preflight';
 import type { Pair } from './overview';
+import { entityReport } from '../../../../packages/client/src/extraction/entity-policy';
+import { EntityDetails, modeHint } from '../extraction/EntityReport';
 
 const storageKey = 'owf.browser.selection.v1';
 export interface ExtractionControls {
@@ -96,6 +100,8 @@ export function useWorldExtraction(
   ) => Promise<WorldExtraction | undefined>,
   tools?: {
     map: boolean;
+    bedrock: boolean;
+    expand: (scope: ExtractionSelection, item: Outline) => Promise<ExtractionSelection | undefined>;
     locate: (point: Pair) => Promise<RoofScope | undefined>;
     inspect: (scope: ExtractionSelection) => Promise<Inspection | undefined>;
   },
@@ -128,7 +134,7 @@ export function useWorldExtraction(
   }
   function draw(box: ExtractionBox, subtract = cutting) {
     if (!selection || busy) return;
-    if (!subtract) update({ bounds: box, subtract: [] });
+    if (!subtract) update({ ...selection, bounds: box, subtract: [] });
     else if (selection.subtract.length < 63)
       update({ ...selection, subtract: [...selection.subtract, box] });
   }
@@ -150,7 +156,7 @@ export function useWorldExtraction(
     if (!tools || busy || !selection || selection.subtract.length) return;
     const result = await tools.locate(point);
     if (!result) return;
-    update(result.selection);
+    update({ ...selection, ...result.selection });
     setBefore(selection);
     setCutting(false);
     setNotice(
@@ -199,8 +205,57 @@ export function useWorldExtraction(
       setNotice('选区记录损坏，请重新框选');
     }
   }
+  const mode = selection.mode ?? 'lossless';
+  function changeMode(next: ExtractionMode, geometry: boolean) {
+    if (!selection) return;
+    const flags = { mode: geometry ? next : undefined, geometry: geometry || undefined };
+    update({ ...selection, ...flags });
+    if (before) setBefore({ ...before, ...flags });
+  }
   const panel = (
     <fieldset disabled={busy} className="wb-extraction" aria-label="提取单栋">
+      {tools && (
+        <div className="wb-row wb-transfer" data-extraction-mode={mode}>
+          {tools.bedrock ? (
+            <label>
+              提取模式{' '}
+              <select
+                aria-label="提取模式"
+                value={mode}
+                onChange={(e) => {
+                  const next = e.currentTarget.value as ExtractionMode;
+                  changeMode(next, next !== 'lossless');
+                }}
+              >
+                {Object.entries(extractionModes).map(([value, name]) => (
+                  <option key={value} value={value}>
+                    {name}
+                    {value === 'building' ? '（推荐）' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <strong>Java · 无损</strong>
+          )}
+          <label>
+            <input
+              type="checkbox"
+              aria-label="几何识别"
+              checked={!!selection.geometry}
+              disabled={mode !== 'lossless'}
+              onChange={(e) => changeMode(mode, e.currentTarget.checked)}
+            />
+            几何识别
+          </label>
+          <span>
+            {modeHint[mode]}
+            {selection.geometry
+              ? '受阻格可参与识别，含受阻格的对象不能保存。'
+              : '遇到不可迁移的实体将停止提取。'}
+          </span>
+        </div>
+      )}
       <div className="wb-row">
         <button
           aria-pressed={!cutting && !roof}
@@ -239,7 +294,7 @@ export function useWorldExtraction(
         <button
           onClick={() => {
             setCutting(false);
-            update(initial(view));
+            update({ ...selection, ...initial(view) });
           }}
         >
           重置到中心
@@ -250,7 +305,7 @@ export function useWorldExtraction(
           onClick={() => {
             try {
               const suggested = suggestHeight(view, selection);
-              update(suggested);
+              update({ ...selection, ...suggested });
               setNotice('已按地表估高，向下预留 8 格。请复核地下室和屋顶边界，再检查选区。');
             } catch (err) {
               setNotice('未更改选区。' + (err instanceof Error ? err.message : String(err)));
@@ -347,11 +402,12 @@ export function useWorldExtraction(
               className="wb-extract-go"
               onClick={() => void review(selection, undefined, check.fingerprint)}
             >
-              送入单栋工作台
+              {selection.geometry ? '送入智能工作台' : '送入单栋工作台'}
             </button>
           </>
         )}
       </div>
+      {check?.mode && <EntityDetails src={check} report={entityReport(check)} />}
       {inspection && (
         <>
           <div className="wb-row wb-probe">
@@ -373,8 +429,13 @@ export function useWorldExtraction(
                 </select>
                 {selected.adjustment && (
                   <button
-                    onClick={() => {
-                      update(selected.adjustment!);
+                    onClick={async () => {
+                      const result =
+                        selected.incomplete && tools
+                          ? await tools.expand(selection, selected)
+                          : selected.adjustment;
+                      if (!result) return;
+                      update({ ...selection, ...result });
                       setBefore(selection);
                       setCutting(false);
                       setNotice('已调整建议框。请重新核对实际范围，未提取或入库。');

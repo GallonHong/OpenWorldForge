@@ -269,6 +269,18 @@ fn guided_mask_contract_is_a_reproducible_review_payload() {
     )
     .unwrap();
     let v = apply(&mut r, edit("confirm", &["p0_0"], &[]));
+    let checked = r.mask_trace("p0_0", v.revision, || false).unwrap();
+    let label = |s| (s, "Sign".to_string());
+    checked
+        .check_migration(&[label(23)], &[label(21)], &[label(21), label(23)])
+        .unwrap();
+    assert!(checked.check_migration(&[label(21)], &[], &[]).is_err());
+    assert!(checked.check_migration(&[], &[label(0)], &[]).is_err());
+    assert!(
+        checked
+            .check_migration(&[], &[], &[label(23), label(23)])
+            .is_err()
+    );
     let example: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../contracts/guided-mask.example.json"
     ))
@@ -277,4 +289,57 @@ fn guided_mask_contract_is_a_reproducible_review_payload() {
         to_value(r.mask_trace("p0_0", v.revision, || false).unwrap()).unwrap(),
         example
     );
+}
+
+#[test]
+fn detached_room_prompts_replay_without_labelling_rule_generated_points_as_human() {
+    let mut sample = street();
+    sample.size = [33, 12, 11];
+    sample.cells = (0..33 * 12 * 11)
+        .map(|i| {
+            let (x, y, z) = (i % 33, i / 33 / 11, i / 33 % 11);
+            let wing = |left: usize, right: usize, roof: usize| {
+                (left..=right).contains(&x)
+                    && (1..=roof).contains(&y)
+                    && (1..=9).contains(&z)
+                    && (y == 1
+                        || y == roof
+                        || z == 9
+                        || x == left
+                        || x == right
+                        || (z == 1 && !(x == left + 3 && y < 4)))
+            };
+            (i, usize::from(wing(1, 10, 6) || wing(10, 21, 9)))
+        })
+        .collect();
+    let mut r = Review::open(sample, || false).unwrap();
+    let before = r.view();
+    let left = &before.candidates[0];
+    let pins = left.suggested.as_ref().unwrap();
+    assert_eq!(
+        (pins.positive.len(), pins.negative.len(), pins.shared.len()),
+        (2, 1, 1)
+    );
+    assert!(
+        pins.shared
+            .iter()
+            .all(|s| before.candidates[1].cells.contains(s) && left.cells.contains(s))
+    );
+    let op = edit("suggest", &[&left.id], &[]);
+    reject(&mut r, before.revision, automatic(op.clone()), || false);
+    let after = apply(&mut r, op);
+    let pending = after.candidates.last().unwrap();
+    assert_ne!(pending.id, left.id);
+    assert_eq!(pending.cells, left.cells);
+    assert_eq!(pending.guidance.as_ref(), Some(pins));
+    assert!(pending.manual && !pending.reasons.is_empty());
+    assert_eq!(&after.candidates[..2], &before.candidates);
+    apply(&mut r, edit("undo", &[], &[]));
+    let redo = apply(&mut r, edit("redo", &[], &[]));
+    assert_eq!(redo.candidates, after.candidates);
+    let saved = apply(&mut r, edit("confirm", &[&pending.id], &[]));
+    let trace = to_value(r.mask_trace(&pending.id, saved.revision, || false).unwrap()).unwrap();
+    assert_eq!(trace["steps"][0]["action"], "suggest");
+    assert_eq!(trace["steps"][0]["source"], "automatic");
+    assert_eq!(trace["steps"][1]["source"], "human");
 }

@@ -49,16 +49,82 @@ test('roof estimate crosses negative seams, leaves margins, ignores a one-cell r
   expect(result.roofColumns).toBe(90);
   expect(scan.seen).toHaveLength(1);
 });
-test('a larger footprint reads a bounded second ring and never clips to the first window', async () => {
+test('a west-only continuation needs just one overlapping neighbour, without changing the box', async () => {
   const scan = reader((x, z) => x >= -28 && x <= 18 && Math.abs(z) <= 8);
   const result = await suggestRoof(scan, [0, 1], live);
   expect(result.selection.bounds).toEqual([
     [-30, 60, -10],
     [20, 80, 10],
   ]);
-  expect(result.addedWindows).toBe(9);
-  expect(new Set(scan.seen.map((p) => p.join(','))).size).toBe(9);
+  expect(result.addedWindows).toBe(2);
+  expect(scan.seen).toEqual([
+    [0, 1],
+    [-32, 1],
+  ]);
 });
+test('a long narrow roof can reach farther than the old 64-block radius', async () => {
+  const scan = reader((x, z) => x >= -525 && x <= -418 && z >= -5 && z <= 3);
+  const result = await suggestRoof(scan, [-522, 0], live);
+  expect(result.selection.bounds).toEqual([
+    [-527, 60, -7],
+    [-416, 80, 5],
+  ]);
+  expect(result.roofColumns).toBe(108 * 9);
+  expect(scan.seen).toEqual([
+    [-522, 0],
+    [-490, 0],
+    [-458, 0],
+    [-426, 0],
+  ]);
+});
+test('near ground stays authoritative when a continuation introduces much lower terrain', async () => {
+  const scan = reader((x, z) => x >= -28 && x <= 18 && Math.abs(z) <= 8);
+  const scanWindow = async (x: number, z: number) => {
+    const batch = await scan.scanWindow(x, z);
+    for (const tile of batch)
+      if (tile.chunkX <= -2) {
+        tile.top = tile.top.map((y, i) =>
+          y === 68 && Math.abs(tile.chunkZ * 16 + (i >> 4)) >= 12 ? 10 : y,
+        );
+      }
+    return batch;
+  };
+  const result = await suggestRoof({ scanWindow }, [0, 1], live);
+  expect(result.ground).toBe(68);
+  expect(result.addedWindows).toBe(2);
+});
+test('a fresh probe must agree with the published source at overlapping columns', async () => {
+  const scan = reader((x, z) => Math.abs(x) <= 4 && Math.abs(z) <= 4);
+  const published = await scan.scanWindow(0, 0);
+  published[4]!.blocks[0] = 'minecraft:stone';
+  await expect(suggestRoof(scan, [0, 0], live, published)).rejects.toThrow(/重叠列/);
+});
+test.each(['top', 'block', 'diagnostic', 'missing', 'air', 'cancel'])(
+  'neighbour with %s cannot silently close the roof',
+  async (fault) => {
+    const scan = reader((x, z) => x >= -28 && x <= 18 && Math.abs(z) <= 8);
+    const cancel = new AbortController();
+    const read = async (x: number, z: number) => {
+      const tiles = await scan.scanWindow(x, z);
+      if (x < 0) {
+        const shared = tiles.find((t) => t.chunkX === -1 && t.chunkZ === 0)!;
+        const extra = tiles.find((t) => t.chunkX === -2 && t.chunkZ === 0)!;
+        if (fault === 'top') shared.top[0] = 99;
+        if (fault === 'block') shared.blocks[0] = 'minecraft:glass';
+        if (fault === 'diagnostic') shared.diagnostic = '冲突';
+        if (fault === 'missing')
+          Object.assign(extra, { status: 'ungenerated', top: [], blocks: [] });
+        if (fault === 'air') extra.top[10] = -2147483648;
+        if (fault === 'cancel') cancel.abort();
+      }
+      return tiles;
+    };
+    await expect(suggestRoof({ scanWindow: read }, [0, 1], cancel.signal)).rejects.toThrow(
+      /重叠列|未读|abort/i,
+    );
+    expect(scan.seen).toHaveLength(2);
+  },
+);
 test('roof probe refuses large connected tracts, foliage, flat terrain and cancelled requests', async () => {
   const scan = reader(() => true);
   await expect(suggestRoof(scan, [5, 5], live)).rejects.toThrow(/未找到/);
@@ -83,7 +149,7 @@ test('roof probe refuses large connected tracts, foliage, flat terrain and cance
       [0, 0],
       live,
     ),
-  ).rejects.toThrow(/超过单框/);
+  ).rejects.toThrow(/超过单框.*分片/);
   const c = new AbortController();
   c.abort();
   await expect(suggestRoof(scan, [5, 5], c.signal)).rejects.toThrow();

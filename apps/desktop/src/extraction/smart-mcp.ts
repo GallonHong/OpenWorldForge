@@ -13,6 +13,21 @@ import {
 } from '@owf/viewport';
 import { bounds, pos, slot } from '../../../../packages/client/src/extraction';
 import type { SmartAction, SmartCandidate, SmartJob } from './SmartJob';
+import {
+  entityReport,
+  trainingWarning,
+} from '../../../../packages/client/src/extraction/entity-policy';
+
+function capability(job: SmartJob, item?: SmartCandidate) {
+  const src = job.src;
+  const { restricted, stripped } = entityReport(src, item?.cells);
+  return {
+    mode: src.mode ?? 'lossless',
+    restrictedCount: restricted.length,
+    strippedCount: stripped.length,
+    libraryAllowed: src.mode !== 'training' && (!item || !restricted.length),
+  };
+}
 
 // Only the local desktop owns the snapshot, user grant and IndexedDB connection.
 // The native allow-list checks names and wire types before posting to this channel.
@@ -55,33 +70,47 @@ type LastFrame = {
 };
 
 // Use the complete revision, never just the requested page.
-function catalogue(items: SmartCandidate[], stored: string[]) {
+function catalogue(job: SmartJob, items: SmartCandidate[], stored: string[]) {
   const parents = new Set(items.map((item) => item.parent));
   const saved = new Set(stored);
-  const summary = (item: SmartCandidate) => ({
-    id: item.id,
-    kind: item.kind,
-    name: item.name,
-    parent: item.parent,
-    count: item.cells.length,
-    leaf: !parents.has(item.id),
-    ready: !item.incomplete && !item.reasons.length,
-    ...(item.guidance
-      ? {
-          mask: {
-            positive: item.guidance.positive.length,
-            negative: item.guidance.negative.length,
-            shared: item.guidance.shared.length,
-            editable: !item.manual && !item.guidance.edited && item.reasons.length > 0,
-          },
-        }
-      : {}),
-    reasons: item.reasons,
-    manual: item.manual,
-    saved: saved.has(item.id),
-  });
+  const summary = (item: SmartCandidate) => {
+    const access = capability(job, item);
+    return {
+      ...access,
+      id: item.id,
+      kind: item.kind,
+      name: item.name,
+      parent: item.parent,
+      count: item.cells.length,
+      leaf: !parents.has(item.id),
+      ready: access.libraryAllowed && !item.incomplete && !item.reasons.length,
+      ...(item.guidance
+        ? {
+            mask: {
+              positive: item.guidance.positive.length,
+              negative: item.guidance.negative.length,
+              shared: item.guidance.shared.length,
+              editable: !item.manual && !item.guidance.edited && item.reasons.length > 0,
+            },
+          }
+        : {}),
+      reasons: [
+        ...item.reasons,
+        ...(access.restrictedCount ? ['含受阻方块，不能保存'] : []),
+        ...(access.mode === 'training' ? [trainingWarning] : []),
+      ],
+      manual: item.manual,
+      saved: saved.has(item.id),
+    };
+  };
   const leafTotal = items.filter((item) => !parents.has(item.id)).length;
   return { summary, leafTotal };
+}
+
+// Masks can overlap arbitrary objects. Only verified independent buildings
+// may contribute root-level intersections. Keep child sibling rules intact.
+function verifiedBuilding(c: SmartCandidate) {
+  return !c.parent && c.kind === 'building' && !c.guidance && !c.incomplete && !c.reasons.length;
 }
 
 // One pass over sibling references, bounded by the session's 524,288
@@ -91,7 +120,8 @@ function intersections(c: SmartCandidate, items: SmartCandidate[]) {
   const shared = new Set<number>();
   const sharedWith: { id: string; count: number }[] = [];
   for (const other of items) {
-    if (!c.parent || c.parent !== other.parent || c.id === other.id) continue;
+    if (c.parent !== other.parent || c.id === other.id) continue;
+    if (!c.parent && (!verifiedBuilding(c) || !verifiedBuilding(other))) continue;
     let count = 0;
     for (const s of other.cells) {
       if (own.has(s)) {
@@ -120,7 +150,7 @@ export function dispatcher(job: SmartJob) {
     signal.throwIfAborted();
     const v = job.getSnapshot();
     const { revision, batchId } = v;
-    const { summary, leafTotal } = catalogue(v.candidates, v.saved);
+    const { summary, leafTotal } = catalogue(job, v.candidates, v.saved);
     if (args.batchId && args.batchId !== batchId) throw Error('批次已切换');
     if (name === 'list_candidates') {
       const start = args.offset ?? 0,
@@ -128,6 +158,7 @@ export function dispatcher(job: SmartJob) {
       return {
         revision,
         batchId,
+        ...capability(job),
         total: v.candidates.length,
         leafTotal,
         candidates: v.candidates.slice(start, end).map(summary),
@@ -144,7 +175,8 @@ export function dispatcher(job: SmartJob) {
         busy: v.busy,
         undone: v.undone,
         saved: v.saved,
-        pending: v.candidates.filter((c) => c.reasons.length).map(summary),
+        ...capability(job),
+        pending: v.candidates.map(summary).filter((c) => !c.ready),
         logs: v.logs.slice(-20),
       };
     if (name === 'inspect_candidate') {
@@ -157,6 +189,15 @@ export function dispatcher(job: SmartJob) {
         ...intersections(c, v.candidates),
         bounds: bounds(job.group(c)),
         evidence: c.evidence,
+        ...(c.suggested
+          ? {
+              suggestedPins: {
+                positive: c.suggested.positive.map(coords),
+                negative: c.suggested.negative.map(coords),
+                shared: c.suggested.shared.map(coords),
+              },
+            }
+          : {}),
         ...(c.guidance
           ? {
               guidance: {
@@ -218,6 +259,7 @@ export function dispatcher(job: SmartJob) {
         };
       }
       if (name === 'store_candidates') {
+        if (job.src.mode === 'training') throw Error(trainingWarning);
         return { batchId, revision, ...(await job.store(args.candidateIds!, signal)) };
       }
       let action: SmartAction;
@@ -257,7 +299,7 @@ export function dispatcher(job: SmartJob) {
       }
       const next = await job.edit({ ...action, automatic: true }, signal);
       last = undefined;
-      const changed = catalogue(next.candidates, job.getSnapshot().saved);
+      const changed = catalogue(job, next.candidates, job.getSnapshot().saved);
       const mask =
         name === 'guide_mask'
           ? next.candidates.find(
@@ -277,6 +319,7 @@ export function dispatcher(job: SmartJob) {
           : {}),
         batchId,
         revision: next.revision,
+        ...capability(job),
         total: next.candidates.length,
         leafTotal: changed.leafTotal,
         candidates: next.candidates.slice(0, 50).map(changed.summary),

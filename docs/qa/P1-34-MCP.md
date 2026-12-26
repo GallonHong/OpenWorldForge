@@ -108,6 +108,10 @@ try {
 
 ## 三维蒙版
 
+对于支持自动引导的分栋结果，先查询 `inspect_candidate`。返回的 `suggestedPins` 含目标正点、相邻主体负点和实际重合的共墙点，均为世界 XYZ。可直接把这三组点放进 `guide_mask` 的新建参数，省略原候选的 `candidateId`。生成后复核新 ID 和完整点集。自动点是建议，不能当成人工确认。
+
+列表和批次返回 `mode`、`restrictedCount`、`strippedCount` 与 `libraryAllowed`。候选详情按该候选的实际成员报告。收录前同时检查 `ready` 和 `libraryAllowed`。训练模式禁止收录，受阻格及残缺的双箱配对需要先处理，模型不能切换提取模式绕过限制。共享统计新增已核实且无待核项的独立建筑根之间的实际重合格，不包含引导蒙版或仅有包围盒重叠的对象。
+
 `owf_help` 查询“三维蒙版正负点”后，将建议的 `guide_mask` 交给 `owf_run`。保留当前的 `batchId`、`revision` 和 `opId`，补入 `positive`，必要时补入 `negative` 与 `shared`。每项都是实心方块的整数世界 XYZ 数组。先用 `capture_slice` 取不同方向或不同高度的视图，紧接着在对应帧用 `resolve_pixel` 查坐标。不要猜测被遮挡的楼层。三组点不能冲突或重复，合计最多 64 个，至少一个正点。
 
 - 多个正点共同描述一个目标。若要将一个对象拆成多个独立对象，沿用 `select_by_seeds`。共享点只保证这一格进入当前蒙版，需要同时调整多个对象的归属时使用 `mark_shared`。

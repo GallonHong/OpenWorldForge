@@ -23,6 +23,7 @@ it('reports full-tree leaves across pages and counts each shared sibling slot on
     make('c', 'merged', [3, 4, 5]),
   ];
   const job = {
+    src: { min: [0, 0, 0], size: [8, 1, 1] },
     getSnapshot: () => ({ candidates, revision: 3, batchId: 'trial', saved: ['outside'] }),
     candidate: (id: string) => candidates.find((c) => c.id === id),
     group: (item: SmartCandidate) => item.cells.map((s) => ({ at: [s, 1, 0] })),
@@ -110,4 +111,44 @@ it('round trips three mask roles with repeated XZ and rejects stale and outside 
     guidance: pins,
   });
   expect(calls).toBe(1);
+});
+it('counts overlap between verified building roots, excluding pending windows, masks and interior items', async () => {
+  const root = (id: string, cells: number[]): SmartCandidate => ({
+    id,
+    cells,
+    parent: null,
+    kind: 'building',
+    name: id,
+    reasons: [],
+    evidence: [],
+    manual: false,
+    incomplete: false,
+  });
+  const candidates: SmartCandidate[] = [
+    root('a', [0, 1, 2, 3]),
+    root('b', [2, 3, 4]),
+    root('c', [3, 5]),
+    { ...root('rough', [0, 1, 2, 3]), reasons: ['待核'] },
+    { ...root('cut', [0, 1]), incomplete: true },
+    { ...root('mask', [0, 1]), guidance: { positive: [0], negative: [], shared: [] } },
+    { ...root('object', [0, 1]), kind: 'object' },
+    { ...root('unit', [0, 1]), kind: 'unit', parent: 'a' },
+  ];
+  const job = {
+    src: { min: [0, 0, 0], size: [8, 1, 1] },
+    getSnapshot: () => ({ revision: 2, batchId: 'test', candidates, saved: [] }),
+    candidate: (id: string) => candidates.find((c) => c.id === id),
+    group: (item: SmartCandidate) => item.cells.map((i) => ({ at: [i, 0, 0] })),
+  } as unknown as SmartJob;
+  const get = (candidateId: string) =>
+    dispatcher(job)('inspect_candidate', { candidateId }, new AbortController().signal);
+  expect(await get('a')).toMatchObject({
+    sharedCount: 2,
+    sharedWith: [
+      { id: 'b', count: 2 },
+      { id: 'c', count: 1 },
+    ],
+  });
+  for (const id of ['rough', 'cut', 'mask', 'object', 'unit'])
+    expect(await get(id)).toMatchObject({ sharedCount: 0, sharedWith: [] });
 });

@@ -13,8 +13,14 @@ import {
   saveCheckpoint,
 } from '../../../../packages/client/src/extraction/checkpoint';
 import { openGuide, type Connection } from './smart-mcp';
+import { extractionModes } from '../../../../packages/client/src/world-browser/extraction';
+import {
+  saveRestriction,
+  trainingWarning,
+} from '../../../../packages/client/src/extraction/entity-policy';
 
 export type SmartCandidate = {
+  suggested?: { positive: number[]; negative: number[]; shared: number[] };
   guidance?: { positive: number[]; negative: number[]; shared: number[]; edited?: boolean };
   id: string;
   name: string;
@@ -30,6 +36,7 @@ export type SmartAction = {
   op:
     | 'focus'
     | 'guide'
+    | 'suggest'
     | 'split'
     | 'merge'
     | 'add'
@@ -181,7 +188,10 @@ export class SmartJob {
       ? (
           await Promise.all(
             view.candidates
-              .filter((c) => !c.incomplete && !c.reasons.length)
+              .filter(
+                (c) =>
+                  !c.incomplete && !c.reasons.length && !saveRestriction(this.src, c.cells, true),
+              )
               .map(async (c) => (receipts.has(await this.opKey(c)) ? c.id : '')),
           )
         ).filter(Boolean)
@@ -214,9 +224,22 @@ export class SmartJob {
         this.palette,
         entities,
         dataVersion,
+        ...(this.src.mode
+          ? [
+              this.src.mode,
+              !!this.src.geometry,
+              this.src.restricted,
+              this.src.stripped,
+              this.src.entityTypes,
+              this.src.entityVersions,
+              this.src.entityPairs,
+            ]
+          : []),
       ]);
       if (scope !== this.scope) return;
-      this.key = 'owf.p134.v1.' + hash;
+      // Candidate ids are positional. Never replay older scan history against
+      // a different building partition, including strict and editor snapshots.
+      this.key = 'owf.p134.topology-v2.' + hash;
       let last = (!fresh ? await loadCheckpoint(this.key) : null) as Checkpoint | null;
       if (last?.version !== 1 || (await this.library.extractionUndone(last.batchId))) last = null;
       if (scope !== this.scope) return;
@@ -317,6 +340,7 @@ export class SmartJob {
             confirm: '确认复核',
             focus: '识别内饰',
             guide: '三维蒙版',
+            suggest: '从自动分栋生成蒙版',
             split: '拆分',
             merge: '合并',
             share: '共享',
@@ -334,6 +358,8 @@ export class SmartJob {
     }, signal);
   }
   private encode(item: SmartCandidate) {
+    const blocked = saveRestriction(this.src, item.cells, false);
+    if (blocked) throw Error(blocked);
     if (item.incomplete || item.reasons.length) throw Error('该对象需要复核');
     const part = crop(this.src, this.group(item), false, true);
     if (part.cells.length > 65536 || part.holes.length + part.cells.length > 1_000_000)
@@ -351,6 +377,8 @@ export class SmartJob {
         item.incomplete
       )
         throw Error('请先人工确认完整的三维蒙版');
+      const blocked = saveRestriction(this.src, item.cells, false);
+      if (blocked) throw Error(blocked);
       const sourceGroup = await snapshotHash([
         this.src.source.platform,
         this.src.source.dimension,
@@ -363,6 +391,14 @@ export class SmartJob {
         candidateId: id,
         source: {
           sourceGroup,
+          ...(this.src.mode
+            ? {
+                mode: this.src.mode,
+                restricted: this.src.restricted ?? [],
+                stripped: this.src.stripped ?? [],
+                entityTypes: this.src.entityTypes ?? [],
+              }
+            : {}),
           platform: this.src.source.platform,
           dimension: this.src.source.dimension,
         },
@@ -387,6 +423,7 @@ export class SmartJob {
   async store(ids: string[], signal?: AbortSignal) {
     return this.scoped(async (cancel) => {
       if (this.state.stopped) throw Error('批次已暂停，请先继续');
+      if (this.src.mode === 'training') throw Error(trainingWarning);
       if (!ids.length || new Set(ids).size !== ids.length) throw Error('请选择不同的候选');
       const scope = this.scope,
         batchId = this.state.batchId;
@@ -397,8 +434,9 @@ export class SmartJob {
       await this.persist();
       for (const item of items) {
         cancel.throwIfAborted();
-        if (item.incomplete || item.reasons.length) {
-          skipped.push({ id: item.id, reason: item.reasons.join('、') });
+        const blocked = saveRestriction(this.src, item.cells, true);
+        if (blocked || item.incomplete || item.reasons.length) {
+          skipped.push({ id: item.id, reason: blocked || item.reasons.join('、') || '范围不完整' });
           continue;
         }
         try {
@@ -418,7 +456,11 @@ export class SmartJob {
             {
               name: item.name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) + ext,
               bytes,
-              tags: ['建筑提取', type],
+              tags: [
+                '建筑提取',
+                type,
+                ...(this.src.mode ? [extractionModes[this.src.mode] + '模式'] : []),
+              ],
             },
             cancel,
           );

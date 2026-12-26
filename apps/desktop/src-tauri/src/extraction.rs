@@ -16,9 +16,16 @@ pub(crate) async fn save_extraction(
     };
     let dir = super::output_dir(&app, "Exports")?;
     let data = bytes.clone();
-    tauri::async_runtime::spawn_blocking(move || super::write_new(&dir, "extraction", ext, &data))
-        .await
-        .map_err(|_| "提取写出中断")?
+    tauri::async_runtime::spawn_blocking(move || {
+        let prefix = if ext == "mcstructure" {
+            extraction::bedrock_copy_prefix(&data)
+        } else {
+            "extraction"
+        };
+        super::write_new(&dir, prefix, ext, &data)
+    })
+    .await
+    .map_err(|_| "提取写出中断")?
 }
 use owf_session::editing::{extraction, selection::Spec};
 #[tauri::command]

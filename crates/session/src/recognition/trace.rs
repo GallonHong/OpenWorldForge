@@ -36,6 +36,48 @@ struct Interaction {
     removed: Vec<usize>,
 }
 
+impl MaskTrace {
+    /// Keep the labels on observed source slots, including out-of-mask
+    /// neighbours. Never attach raw block entity bytes to a training trace.
+    pub fn check_migration(
+        &self,
+        restricted: &[(usize, String)],
+        stripped: &[(usize, String)],
+        entity_types: &[(usize, String)],
+    ) -> Result<()> {
+        if restricted.is_empty() && stripped.is_empty() && entity_types.is_empty() {
+            return Ok(());
+        }
+        let solids: BTreeSet<_> = self
+            .cells
+            .iter()
+            .filter(|(_, p)| *p != 0)
+            .map(|(s, _)| *s)
+            .collect();
+        for fields in [restricted, stripped, entity_types] {
+            let mut seen = BTreeSet::new();
+            if fields.len() > solids.len()
+                || fields.iter().any(|(slot, text)| {
+                    !solids.contains(slot)
+                        || !seen.insert(*slot)
+                        || text.is_empty()
+                        || text.len() > 512
+                        || text.chars().any(char::is_control)
+                })
+            {
+                return Err("标注迁移信息含无效或重复的方块编号或标签".into());
+            }
+        }
+        let blocked: BTreeSet<_> = restricted.iter().map(|(s, _)| *s).collect();
+        if self.confirmed_slots.iter().any(|s| blocked.contains(s))
+            || stripped.iter().any(|(s, _)| blocked.contains(s))
+        {
+            return Err("已确认的标注不能包含受阻方块".into());
+        }
+        Ok(())
+    }
+}
+
 impl Review {
     pub fn mask_trace(
         &self,
@@ -79,7 +121,9 @@ impl Review {
             let Some(g) = &candidate.guidance else {
                 return Err("指导来源已改变，请新建蒙版".into());
             };
-            if !(a.ids.iter().any(|i| i == id) || steps.is_empty() && a.op == "guide") {
+            if !(a.ids.iter().any(|i| i == id)
+                || steps.is_empty() && matches!(a.op.as_str(), "guide" | "suggest"))
+            {
                 continue;
             }
             let cells = candidate.cells.iter().copied().collect::<BTreeSet<_>>();
@@ -92,7 +136,11 @@ impl Review {
             steps.push(Interaction {
                 step,
                 action: a.op.clone(),
-                source: if a.automatic { "automatic" } else { "human" },
+                source: if a.automatic || a.op == "suggest" {
+                    "automatic"
+                } else {
+                    "human"
+                },
                 positive: g.positive.iter().map(at).collect(),
                 negative: g.negative.iter().map(at).collect(),
                 shared: g.shared.iter().map(at).collect(),

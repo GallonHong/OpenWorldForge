@@ -60,7 +60,8 @@ type Props = {
   onOpen: (file: File) => Promise<void>;
 };
 export function ExtractionStudio({ src, onClose, onStore, onOpen, smart = false, library }: Props) {
-  const [recognizing, setRecognizing] = useState(smart);
+  const direct = smart || !!src.geometry;
+  const [recognizing, setRecognizing] = useState(direct);
   const blocks = useMemo(() => sourceBlocks(src), [src]);
   const [side, setSide] = useState<1 | 2>(1);
   const [layer, setLayer] = useState<number | null>(null);
@@ -244,12 +245,18 @@ export function ExtractionStudio({ src, onClose, onStore, onOpen, smart = false,
   const allReviewed =
     !!part && result.undecided === 0 && (!split || result.groups.every((g) => g.length));
   const selectedIndex = blocks.findIndex((b) => b.index === picked?.index);
+  if (src.geometry && !library)
+    return (
+      <Dialog title="智能识别工作台" onClose={onClose}>
+        素材库尚未就绪，无法打开独立的几何识别批次。
+      </Dialog>
+    );
   if (recognizing && library)
     return (
       <SmartStudio
         src={src}
         library={library}
-        onClose={smart ? onClose : () => setRecognizing(false)}
+        onClose={direct ? onClose : () => setRecognizing(false)}
       />
     );
   return (

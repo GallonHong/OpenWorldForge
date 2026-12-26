@@ -4,6 +4,7 @@ use super::*;
 mod audit;
 mod enclosure;
 mod lower;
+mod topology;
 pub(super) use audit::verify_split;
 use std::collections::VecDeque;
 
@@ -125,12 +126,14 @@ pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
         while let Some(j) = queue.pop_front() {
             work.tick()?;
             cells.push(j);
-            g.neighbors(j, |s| {
+            let mut enqueue = |s: usize| {
                 if available[s] {
                     available[s] = false;
                     queue.push_back(s);
                 }
-            });
+            };
+            g.neighbors(j, &mut enqueue);
+            lower::next_treads(g, j, enqueue);
         }
         let mut b = Bounds::of(g, &cells);
         if cells.len() < 6 || b.span(1) < 2 || b.span(0).max(b.span(2)) < 2 {
@@ -165,7 +168,7 @@ pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
             "building",
             format!("建筑 {ordinal}"),
             cells,
-            "按六面连通主体定位，未用预填栋数".into(),
+            "按六面邻接与连续楼梯定位主体，未用预填栋数".into(),
         ));
         let root = &mut result[parent];
         if ground {
@@ -283,6 +286,8 @@ pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
                 .iter()
                 .rposition(|&n| n * 10 >= g.plane as i32 * 9)
                 .is_some_and(|y| g.slots[..(y + 1) * g.plane].contains(&UNKNOWN));
+        // A separately proved enclosure is stronger evidence than an estimated
+        // room boundary. Never trade an established mask for a speculative cut.
         let mut local = if !interrupted
             && !result[parent].reasons.is_empty()
             && result[parent + 1..].iter().all(|c| !c.reasons.is_empty())
@@ -291,6 +296,31 @@ pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
         } else {
             vec![]
         };
+        if !interrupted
+            && !floor_gap
+            && b.span(1) >= 4
+            && !result[parent + 1..].iter().any(|c| c.kind == "space")
+            && let Some(replacement) =
+                topology::recover(g, &active, &result[parent..], parent, ordinal, work)?
+            && local.iter().all(|proved| {
+                replacement.iter().any(|c| {
+                    c.kind == "building"
+                        && !c.incomplete
+                        && c.reasons.is_empty()
+                        && c.cells == proved.cells
+                })
+            })
+        {
+            for &s in &result[parent].cells {
+                active[s] = false;
+            }
+            if parent + replacement.len() > MAX_GROUPS {
+                return Err("空间拓扑候选超过预算，请缩小范围".into());
+            }
+            result.truncate(parent);
+            result.extend(replacement);
+            continue;
+        }
         for &s in &result[parent].cells {
             active[s] = false;
         }
@@ -320,9 +350,30 @@ pub(super) fn discover(g: &Grid, work: &mut Work) -> Proposals {
             }
         }
     }
+    // The geometry grid includes fluid voxels. A flood, channel or fountain
+    // must not accidentally complete a missing deck or party wall.
+    if g.names.iter().any(|name| fluid(name)) {
+        for item in &mut result {
+            for &s in &item.cells {
+                work.tick()?;
+                if fluid(g.name(s)) {
+                    item.reasons
+                        .push("范围包含流体，需核对围护、楼板和水景边界".into());
+                    break;
+                }
+            }
+        }
+    }
     // A small decoration may contain no building at all. Keep the window
     // interactive so a user can still pick a single object in the same scene.
     Ok(result)
+}
+
+fn fluid(name: &str) -> bool {
+    matches!(
+        name,
+        "water" | "flowing_water" | "lava" | "flowing_lava" | "bubble_column"
+    )
 }
 
 struct Profile {

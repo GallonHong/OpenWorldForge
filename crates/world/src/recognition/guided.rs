@@ -250,12 +250,8 @@ pub(super) fn cut(
             // and exposed pavement are less expensive than plain walls.
             let cap = if !stop.is_empty() && stop[s] != stop[j] {
                 1
-            } else if g.name(s) != g.name(j) {
-                2
-            } else if j - s == g.plane {
-                5
             } else {
-                7
+                bond(g, s, j)
             };
             graph.pair(node, nodes[j], cap, cap);
         });
@@ -350,4 +346,63 @@ pub(super) fn incomplete(g: &Grid, members: &[usize], work: &mut Work) -> Result
         }
     }
     Ok(clipped)
+}
+
+fn bond(g: &Grid, i: usize, j: usize) -> u32 {
+    if g.name(i) != g.name(j) {
+        2
+    } else if i.abs_diff(j) == g.plane {
+        5
+    } else {
+        7
+    }
+}
+
+// Contract each proved room interior and its masonry to the source. Other
+// interiors are sink pins, a common wall is pinned on both independent cuts.
+// Only undecided attachments need graph nodes. This path cannot call proposal:
+// it is itself part of building discovery.
+pub(super) fn attach(
+    g: &Grid,
+    shell: &BTreeSet<usize>,
+    frontier: &BTreeSet<usize>,
+    owners: &std::collections::BTreeMap<usize, Vec<usize>>,
+    work: &mut Work,
+) -> Result<Vec<usize>, String> {
+    let nodes: std::collections::BTreeMap<_, _> = frontier
+        .iter()
+        .enumerate()
+        .map(|(k, &i)| (i, k + 2))
+        .collect();
+    let mut graph = Graph::new(nodes.len() + 2);
+    for (&s, &n) in &nodes {
+        work.tick()?;
+        let mut inside = 0;
+        let mut against = 0;
+        g.neighbors(s, |j| {
+            if !g.solid(j) {
+                return;
+            }
+            if shell.contains(&j) {
+                inside += bond(g, s, j);
+            } else if let Some(&m) = nodes.get(&j) {
+                if n < m {
+                    let cost = bond(g, s, j);
+                    graph.pair(n, m, cost, cost);
+                }
+            } else if owners.contains_key(&j) {
+                against += 12;
+            } else {
+                against += bond(g, s, j);
+            }
+        });
+        // Detached ornaments require actual physical contact. A tie is left out.
+        graph.pair(SOURCE, n, inside, 0);
+        graph.pair(n, SINK, against + 1, 0);
+    }
+    let side = graph.solve(work)?;
+    Ok(nodes
+        .into_iter()
+        .filter_map(|(s, n)| side[n].then_some(s))
+        .collect())
 }

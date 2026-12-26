@@ -41,10 +41,13 @@ import type { Snapshot } from '../../../../packages/client/src/extraction';
 import { SmartJob, explain, type SmartAction, type SmartCandidate } from './SmartJob';
 import { SmartSurface, chip } from './SmartSurface';
 import { SmartGuide } from './SmartGuide';
+import {
+  entityReport,
+  trainingWarning,
+} from '../../../../packages/client/src/extraction/entity-policy';
+import { EntityDetails, modeHint } from './EntityReport';
 import './smart-studio.css';
 
-const grantText = '授权整个提取窗口，可自动入库和撤回本批。关闭工作台或停用 MCP 即撤权。';
-const needsReview = (item: SmartCandidate) => item.incomplete || item.reasons.length > 0;
 const kinds = { building: '建筑', unit: '店铺', space: '共用空间', object: '内饰', set: '组合' };
 type Props = { src: Snapshot; library: AssetLibraryStore; onClose: () => void };
 
@@ -70,11 +73,23 @@ export function SmartStudio({ src, library, onClose }: Props) {
     studio.current?.querySelector('canvas')?.focus({ preventScroll: true });
   }
   const remembered = useRef(new Map<string, string>());
+  const training = src.mode === 'training';
+  const grantText = training
+    ? '授权整个提取窗口，可调整候选和撤回本批，禁止入库。关闭工作台或停用 MCP 即撤权。'
+    : '授权整个提取窗口，可自动入库和撤回本批。关闭工作台或停用 MCP 即撤权。';
+  const reports = useMemo(
+    () => new Map(candidates.map((c) => [c.id, entityReport(src, c.cells)])),
+    [src, candidates],
+  );
+  const needsReview = (item: SmartCandidate) =>
+    item.incomplete || item.reasons.length > 0 || !!reports.get(item.id)?.restricted.length;
   const pending = candidates.filter(needsReview);
   const visible = filter ? pending : candidates;
   const picked = visible.find((item) => item.id === choice);
   const active = guide ? (creating ? undefined : picked) : (picked ?? visible[0]);
   const selected = checked.filter((id) => candidates.some((c) => c.id === id));
+  const report = active ? reports.get(active.id) : undefined;
+  const blocked = !!report?.restricted.length;
   const parent = candidates.find((c) => c.id === active?.parent);
   const children = active ? candidates.filter((c) => c.parent === active.id) : [];
   const point = points.at(-1);
@@ -127,8 +142,20 @@ export function SmartStudio({ src, library, onClose }: Props) {
     void run(async () => {
       const next = await job.edit(action);
       const added = next.candidates.find((n) => !candidates.some((c) => c.id === n.id));
-      if (action.op === 'guide' || (guide && (action.op === 'undo' || action.op === 'redo'))) {
+      if (
+        action.op === 'suggest' ||
+        action.op === 'guide' ||
+        (guide && (action.op === 'undo' || action.op === 'redo'))
+      ) {
         const applied = action.op === 'undo' ? state.history.at(-1) : next.history.at(-1);
+        if (applied?.op === 'suggest') {
+          setGuide(true);
+          setFilter(false);
+          setCreating(false);
+          choose(action.op === 'undo' ? applied.ids?.[0] : added?.id);
+          setPoints([]);
+          return;
+        }
         const id = applied?.ids?.[0] ?? added?.id ?? active?.id;
         const target = next.candidates.find((c) => c.id === id && c.guidance);
         if (target || applied?.op === 'guide') {
@@ -227,6 +254,9 @@ export function SmartStudio({ src, library, onClose }: Props) {
           ref={studio}
           className="smart-studio"
           data-revision={revision}
+          data-extraction-mode={src.mode}
+          data-restricted-count={src.restricted?.length ?? 0}
+          data-stripped-count={src.stripped?.length ?? 0}
           data-batch={state.batchId}
           data-busy={busy}
           data-stopped={stopped}
@@ -293,6 +323,14 @@ export function SmartStudio({ src, library, onClose }: Props) {
               onClick={toggleMcp}
             />
           </div>
+          {src.mode && (
+            <div className="smart-row smart-policy">
+              <EntityDetails src={src} report={entityReport(src)} />
+              <span>
+                {modeHint[src.mode]} {!!src.restricted?.length && '红色方块受阻，仅可识别。'}
+              </span>
+            </div>
+          )}
           {connection && (
             <div className="smart-row smart-grant">
               <span className="smart-port" data-port={connection.port}>
@@ -322,6 +360,7 @@ export function SmartStudio({ src, library, onClose }: Props) {
                   }}
                   disabled={locked}
                   onEdit={edit}
+                  exportBlocked={blocked}
                   onExport={() => active && void run(() => job.exportGuidance(active.id))}
                 />
               )}
@@ -466,6 +505,7 @@ export function SmartStudio({ src, library, onClose }: Props) {
               <div className="smart-list" ref={list} role="group" aria-label="识别候选">
                 {visible.map((item) => {
                   const stored = saved.includes(item.id);
+                  const metadata = reports.get(item.id)!;
                   return (
                     <div
                       className="smart-item"
@@ -474,6 +514,8 @@ export function SmartStudio({ src, library, onClose }: Props) {
                       data-kind={item.kind}
                       data-active={item === active}
                       data-pending={needsReview(item)}
+                      data-blocked={metadata.restricted.length}
+                      data-stripped={metadata.stripped.length}
                       data-incomplete={!!item.incomplete}
                       data-guided={!!item.guidance}
                       data-saved={stored}
@@ -512,10 +554,20 @@ export function SmartStudio({ src, library, onClose }: Props) {
                         <small>{item.cells.length} 格</small>
                         {stored ? (
                           <small className="smart-ok">已入库</small>
+                        ) : metadata.restricted.length ? (
+                          <small className="smart-warning">受阻 {metadata.restricted.length}</small>
                         ) : needsReview(item) ? (
                           <small className="smart-warning">待核</small>
                         ) : (
-                          <small>{item.manual ? '人工' : '可入库'}</small>
+                          <small>
+                            {training
+                              ? '仅几何'
+                              : metadata.stripped.length
+                                ? '已简化'
+                                : item.manual
+                                  ? '人工'
+                                  : '可入库'}
+                          </small>
                         )}
                       </button>
                     </div>
@@ -538,20 +590,45 @@ export function SmartStudio({ src, library, onClose }: Props) {
                       {kinds[active.kind]} · {active.name}
                     </strong>
                     <span className="smart-space" />
+                    {active.suggested && !active.manual && (
+                      <ToolButton
+                        label="用自动点生成蒙版"
+                        icon={Box}
+                        compact
+                        title="在副本上继续修正自动分栋，保留原候选"
+                        disabled={locked}
+                        onClick={() => edit({ op: 'suggest', ids: current })}
+                      />
+                    )}
                     <ToolButton
                       label="确认当前"
                       icon={Check}
                       disabled={
-                        locked || active.incomplete || (!active.reasons.length && active.manual)
+                        locked ||
+                        blocked ||
+                        active.incomplete ||
+                        (!active.reasons.length && active.manual)
                       }
                       title={
-                        active.incomplete
-                          ? '范围未知，请扩大范围后重新框选'
-                          : '已核对范围及依附关系，确认当前候选'
+                        blocked
+                          ? '仍含受阻方块，不能通过确认跳过限制'
+                          : active.incomplete
+                            ? '范围未知，请扩大范围后重新框选'
+                            : '已核对范围及依附关系，确认当前候选'
                       }
                       onClick={() => edit({ op: 'confirm', ids: current })}
                     />
                   </div>
+                  {src.mode && report && (
+                    <div className="smart-entity">
+                      <EntityDetails src={src} report={report} />
+                      {blocked && (
+                        <p className="smart-warning">
+                          含受阻方块，仅可识别。请核对坐标，修正归属或重新框选。
+                        </p>
+                      )}
+                    </div>
+                  )}
                   {active.incomplete && (
                     <p className="smart-warning">
                       范围未知，请扩大范围后重新框选，补齐来源再复核。
@@ -604,14 +681,20 @@ export function SmartStudio({ src, library, onClose }: Props) {
               onClick={() => void run(() => job.resume())}
             />
             <span className="smart-space" />
-            {checkedPending > 0 && (
-              <span className="smart-warning">将跳过 {checkedPending} 件待核</span>
+            {!training && checkedPending > 0 && (
+              <span className="smart-warning">跳过 {checkedPending} 件待核或受阻对象</span>
             )}
             <ToolButton
               label="导出当前"
               icon={Download}
               disabled={locked || !active || needsReview(active)}
-              title="保存独立结构副本，不覆盖原地图"
+              title={
+                blocked
+                  ? '含受阻方块，不能导出'
+                  : training
+                    ? '仅导出几何结构，实体内容已去除'
+                    : '保存独立结构副本，不覆盖原地图'
+              }
               onClick={() =>
                 active &&
                 void run(async () => {
@@ -623,15 +706,27 @@ export function SmartStudio({ src, library, onClose }: Props) {
             <ToolButton
               label="当前入库"
               icon={FolderPlus}
-              title={active?.reasons.length ? '请先解决当前待核项' : '只保存实心格，空隙不覆盖目标'}
-              disabled={locked || !active || needsReview(active) || saved.includes(active.id)}
+              title={
+                training
+                  ? trainingWarning
+                  : blocked
+                    ? '含受阻方块，不能入库'
+                    : active?.reasons.length
+                      ? '请先解决当前待核项'
+                      : '只保存实心格，空隙不覆盖目标'
+              }
+              disabled={
+                training || locked || !active || needsReview(active) || saved.includes(active.id)
+              }
               onClick={() => void run(() => job.store(current))}
             />
             <ToolButton
               label="勾选入库"
               icon={ListChecks}
-              title="分别保存勾选的对象，跳过待核项"
-              disabled={locked || !selected.length || selected.length === checkedPending}
+              title={training ? trainingWarning : '分别保存勾选的对象，跳过受阻和待核项'}
+              disabled={
+                training || locked || !selected.length || selected.length === checkedPending
+              }
               onClick={() => void run(() => job.store(selected))}
             />
           </div>

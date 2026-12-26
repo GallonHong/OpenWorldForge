@@ -2,9 +2,99 @@
 //! Vertical position alone never establishes private ownership.
 use super::*;
 use audit::slot;
+use std::collections::BTreeSet;
 
 fn shaft(g: &Grid, s: usize) -> bool {
     g.solid(s) && matches!(g.name(s), "ladder" | "scaffolding")
+}
+
+fn rise(g: &Grid, s: usize) -> Option<(i32, i32)> {
+    if !g.solid(s) || !g.name(s).ends_with("_stairs") {
+        return None;
+    }
+    let (_, body) = g.states[g.slots[s]].split_once('[')?;
+    let parts = body.strip_suffix(']')?;
+    let prop = |key: &str| {
+        parts
+            .split(',')
+            .filter_map(|v| v.split_once('='))
+            .find_map(|(k, v)| (k == key).then_some(v))
+    };
+    // Follow the high face, never just the bounding box of a stair block.
+    // Bedrock direction values match the native cabin exporter.
+    let dir = match (prop("half"), prop("upside_down_bit")) {
+        (Some("bottom"), None) if prop("shape").is_none_or(|v| v == "straight") => prop("facing")?,
+        (None, Some("false" | "0")) => prop("weirdo_direction")?,
+        _ => return None,
+    };
+    match dir {
+        "east" | "0" => Some((1, 0)),
+        "west" | "1" => Some((-1, 0)),
+        "south" | "2" => Some((0, 1)),
+        "north" | "3" => Some((0, -1)),
+        _ => None,
+    }
+}
+
+/// Consecutive treads can touch along an edge without sharing a voxel face.
+/// Join only a directed step, never generic diagonally adjacent solids.
+pub(super) fn next_treads(g: &Grid, s: usize, mut visit: impl FnMut(usize)) {
+    let Some((dx, dz)) = rise(g, s) else { return };
+    let [x, y, z] = g.point(s);
+    if let Some(next) = g.slot([x + dx, y + 1, z + dz])
+        && rise(g, next).is_some()
+    {
+        visit(next);
+    }
+    for (u, v) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        if let Some(prev) = g.slot([x - u, y - 1, z - v])
+            && rise(g, prev) == Some((u, v))
+        {
+            visit(prev)
+        }
+    }
+}
+
+/// Validate each actual tread, both landings and clearance over the run.
+/// The direction may change. A broken run cannot explain a hole in a slab.
+fn flight(
+    g: &Grid,
+    room: Bounds,
+    start: usize,
+    work: &mut Work,
+) -> Result<Option<Vec<usize>>, String> {
+    let inside =
+        |[x, _, z]: Point| room.lo[0] < x && x < room.hi[0] && room.lo[2] < z && z < room.hi[2];
+    let landing = |p: Point| {
+        inside(p)
+            && g.slot(p).is_some_and(|s| {
+                enclosure::footing(g, s)
+                    && (1..=2).all(|h| g.slots.get(s + h * g.plane) == Some(&0))
+            })
+    };
+    let mut run = vec![];
+    let mut s = start;
+    loop {
+        work.tick()?;
+        let Some((dx, dz)) = rise(g, s) else {
+            return Ok(None);
+        };
+        let p @ [x, y, z] = g.point(s);
+        if !inside(p)
+            || (run.is_empty() && !landing([x - dx, y - 1, z - dz]))
+            || !(1..=2).all(|h| g.slots.get(s + h * g.plane) == Some(&0))
+        {
+            return Ok(None);
+        }
+        run.push(s);
+        if y == room.hi[1] {
+            return Ok(landing([x + dx, y, z + dz]).then_some(run));
+        }
+        let Some(next) = g.slot([x + dx, y + 1, z + dz]) else {
+            return Ok(None);
+        };
+        s = next;
+    }
 }
 
 pub(super) fn assign(
@@ -55,6 +145,32 @@ pub(super) fn assign(
         let mut clear =
             w[1] - w[0] >= 3 && b.span(d) >= 4 && p.cuts.contains(&w[0]) && p.cuts.contains(&w[1]);
         let mut links = vec![false; p.cuts.len() - 1];
+        let mut treads = BTreeSet::new();
+        let mut gaps = BTreeSet::new();
+        for &s in &cells {
+            if g.point(s)[1] != b.lo[1] + 1 || rise(g, s).is_none() {
+                continue;
+            }
+            if let Some(run) = flight(g, b.strip(a, w), s, work)? {
+                let exit = g.point(*run.last().unwrap())[a];
+                if let Some(i) = p.cuts.windows(2).position(|r| r[0] < exit && exit < r[1]) {
+                    // Do not infer access across a dividing wall on the street floor.
+                    if run.iter().any(|&s| {
+                        let q = g.point(s);
+                        q[1] + 2 >= b.hi[1] && !(p.cuts[i] < q[a] && q[a] < p.cuts[i + 1])
+                    }) {
+                        continue;
+                    }
+                    for t in run {
+                        treads.insert(t);
+                        if (1..=2).contains(&(b.hi[1] - g.point(t)[1])) {
+                            gaps.insert(t % g.plane + b.hi[1] as usize * g.plane);
+                        }
+                    }
+                    links[i] = true;
+                }
+            }
+        }
         let mut unknown = false;
         for u in w[0]..=w[1] {
             for v in b.lo[d]..=b.hi[d] {
@@ -73,11 +189,14 @@ pub(super) fn assign(
                         // Continuous two-block headroom over the whole lower
                         // core proves horizontal connectivity across the bays.
                         if y <= b.lo[1] + 2 {
-                            clear &= g.slots[s] == 0 || shaft(g, s);
+                            clear &= g.slots[s] == 0 || shaft(g, s) || treads.contains(&s);
                         }
                     }
                 }
                 let top = at(b.hi[1]);
+                if gaps.contains(&top) && g.slots[top] == 0 {
+                    continue;
+                }
                 if !active[top] || shaft(g, top) || g.name(top).ends_with("_trapdoor") {
                     let bay = p.cuts.windows(2).position(|r| r[0] < u && u < r[1]);
                     if let Some(i) = bay
@@ -92,6 +211,14 @@ pub(super) fn assign(
             }
         }
         let verified = clear && !unknown && links.iter().filter(|&&v| v).count() == related.len();
+        if verified && !treads.is_empty() {
+            for &i in &related {
+                units[i].evidence.push(format!(
+                    "已核对方向连续的楼梯、两端落点和净空，共 {} 级",
+                    treads.len()
+                ));
+            }
+        }
         if let [i] = related.as_slice()
             && verified
         {

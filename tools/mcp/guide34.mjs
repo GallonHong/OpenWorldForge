@@ -10,7 +10,7 @@ const hints = {
   list_candidates: ['查找 查看 对象 建筑 店铺 家具 选区 list show', '先看有哪些对象和编号。'],
   inspect_candidate: [
     '详情 边界 尺寸 坐标 归属 交集 共墙格数 inspect detail intersection',
-    '查看边界、与同级对象的实际交集和待核原因。',
+    '查看边界、同级交集和待核原因。若有 suggestedPins，可用于 guide_mask 新建独立蒙版。',
   ],
   scan_region: ['识别 扫描 分栋 找楼 自动 scan detect', '在本次范围重新识别。已有纠错时不要重扫。'],
   select_by_seeds: [

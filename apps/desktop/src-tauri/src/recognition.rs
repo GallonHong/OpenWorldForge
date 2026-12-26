@@ -122,6 +122,14 @@ pub struct TraceSource {
     platform: String,
     dimension: String,
     source_group: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    restricted: Vec<(usize, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stripped: Vec<(usize, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    entity_types: Vec<(usize, String)>,
 }
 
 #[tauri::command]
@@ -137,6 +145,14 @@ pub async fn save_mask_trace(
         || !matches!(source.dimension.as_str(), "overworld" | "nether" | "end")
         || source.source_group.len() != 64
         || !source.source_group.bytes().all(|b| b.is_ascii_hexdigit())
+        || source.mode.as_deref().is_some_and(|m| {
+            (source.platform == "java" && m != "lossless")
+                || !matches!(m, "lossless" | "building" | "training")
+        })
+        || source.mode.is_none()
+            && !(source.restricted.is_empty()
+                && source.stripped.is_empty()
+                && source.entity_types.is_empty())
     {
         return Err("无效的标注来源".into());
     }
@@ -149,6 +165,7 @@ pub async fn save_mask_trace(
             .filter(|(key, _)| key == &scope)
             .ok_or("识别会话已切换")?;
         let trace = review.mask_trace(&candidate_id, revision, || state.stale(&scope))?;
+        trace.check_migration(&source.restricted, &source.stripped, &source.entity_types)?;
         #[derive(serde::Serialize)]
         struct Export {
             source: TraceSource,

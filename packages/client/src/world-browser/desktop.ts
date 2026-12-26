@@ -409,6 +409,8 @@ export class DesktopWorld {
     if (source.sourceId !== this.source.descriptor.sourceId)
       throw new Error('来源快照已变化，请重新选择原存档');
     const java = source.platform === 'java';
+    if (java && selection.mode && selection.mode !== 'lossless')
+      throw Error('Java 世界仅支持无损模式');
     const chunks = java ? await fresh.readWindow(x, z, signal) : [];
     const present = chunks.filter((r) => r.status !== 'ungenerated');
     const records = present.map((r) => [r.chunk, r.record?.length ?? 0]);
@@ -477,6 +479,20 @@ export class DesktopWorld {
       );
       parts.push(...extra);
     }
+    if (selection.geometry)
+      fingerprint = await digest(
+        frame(
+          {
+            version: 3,
+            fingerprint,
+            mode: selection.mode,
+            geometry: true,
+            bounds: selection.bounds,
+            subtract: selection.subtract,
+          },
+          [],
+        ),
+      );
     signal.throwIfAborted();
     return { fingerprint, records, parts, center, district };
   }
@@ -550,6 +566,7 @@ export class DesktopWorld {
           bounds: selection.bounds,
           subtract: selection.subtract,
           generation: published.generation,
+          ...(selection.geometry ? { mode: selection.mode, geometry: true } : {}),
           ...(observe ? { observe: true } : {}),
         },
       },
@@ -594,6 +611,7 @@ export class DesktopWorld {
     validateExtraction(response.Ok, selection);
     return {
       ...response.Ok,
+      ...(selection.geometry ? { geometry: true } : {}),
       source: { ...this.source.descriptor },
       fingerprint,
       dataVersion: this.source.dataVersion,

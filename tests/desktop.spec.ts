@@ -3572,3 +3572,220 @@ if (process.env.OWF_P0_LOCAL_GUIDES) {
     });
   }
 }
+
+async function enterTopologyWindow(
+  page: Page,
+  input: string,
+  bounds: number[][],
+  mode?: 'lossless' | 'training' | 'building',
+) {
+  const btn = (name: string) => page.getByRole('button', { name, exact: true });
+  const field = (name: string) => page.getByLabel(name, { exact: true });
+  await btn('浏览完整世界').click();
+  await page.locator(mode ? '[data-mcworld]' : '[data-world-folder]').setInputFiles(input);
+  await expect(field('主世界地图')).toBeVisible({ timeout: 35000 });
+  for (const [k, axis] of [
+    [0, 'X'],
+    [2, 'Z'],
+  ] as const)
+    await field('世界 ' + axis).fill(String(Math.floor((bounds[0]![k]! + bounds[1]![k]!) / 2)));
+  await btn('定位').click();
+  await btn('提取建筑').click();
+  for (const [i, label] of ['范围起点', '范围终点'].entries())
+    for (const [k, axis] of ['X', 'Y', 'Z'].entries())
+      await field(label + axis).fill(String(bounds[i]![k]));
+  if (mode) {
+    await expect(field('提取模式')).toHaveValue('lossless');
+    await expect(field('几何识别')).not.toBeChecked();
+    if (mode === 'lossless') await field('几何识别').check();
+    else await field('提取模式').selectOption(mode);
+    await expect(field('几何识别')).toBeChecked();
+  }
+  await btn('核对选区').click();
+  if (mode) await btn('送入智能工作台').click();
+  else {
+    await btn('送入单栋工作台').click();
+    await btn('智能识别').click();
+  }
+  const studio = page.locator('.smart-studio');
+  await expect(studio).toHaveAttribute('data-busy', 'false');
+  return studio;
+}
+
+test('P0 topology separates connected roofs and keeps a bridge for review across four regions', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(90000);
+  const folder = info.outputPath('linked');
+  await writeExtractionFixture(folder, false, 'linked');
+  await withDesktop(info.outputPath('linked-profile'), async (page) => {
+    const studio = await enterTopologyWindow(page, folder, [
+      [-15, 64, 504],
+      [14, 76, 520],
+    ]);
+    await expect(studio.locator('.smart-item[data-pending=false][data-kind=building]')).toHaveCount(
+      2,
+    );
+    await expect(studio.locator('.smart-item[data-kind=space][data-pending=true]')).toHaveCount(1);
+    await studio
+      .locator('.smart-item[data-kind=building]')
+      .first()
+      .locator('button')
+      .first()
+      .click();
+    await studio.getByRole('button', { name: '用自动点生成蒙版', exact: true }).click();
+    const canvas = studio.getByLabel('三维蒙版视口');
+    await expect(canvas).toHaveAttribute('data-positive', '2');
+    await expect(canvas).toHaveAttribute('data-negative', '1');
+    await expect(canvas).toHaveAttribute('data-shared', '0');
+    await expect(studio.locator('.smart-item[data-guided=true][data-pending=true]')).toHaveCount(1);
+    await studio.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect(studio.locator('.smart-item[data-guided=true]')).toHaveCount(0);
+    const { port, secret } = await grantTestMcp(page);
+    await withMcp34(
+      port,
+      secret,
+      async (client) => {
+        const view = await client.call('owf_help', { query: '整栋建筑入库' });
+        const store = view.actions[0].arguments;
+        expect(store.action).toBe('store_candidates');
+        expect(store.input.candidateIds).toHaveLength(2);
+        const bridge = view.candidates.find((c: { kind: string }) => c.kind === 'space');
+        expect(bridge).toMatchObject({ count: 16, ready: false });
+        expect(store.input.candidateIds).not.toContain(bridge.id);
+        const saved = await client.call('owf_run', store);
+        expect(saved.stored).toEqual(store.input.candidateIds);
+        await expect(studio.locator('.smart-item[data-saved=true]')).toHaveCount(2);
+        const undo = await client.call('owf_help', { query: '撤回本批' });
+        expect((await client.call('owf_run', undo.actions[0].arguments)).undone).toBe(true);
+      },
+      'guided',
+    );
+  });
+});
+
+if (process.env.OWF_P0_ENTITY_WINDOW && process.env.OWF_P0_BEDROCK_FILE) {
+  for (const mode of ['building', 'training', 'lossless'] as const)
+    test('P0 local entity mode ' + mode, async ({}, info) => {
+      test.setTimeout(90000);
+      const spec = JSON.parse(process.env.OWF_P0_ENTITY_WINDOW!) as {
+        bounds: number[][];
+        entities: number;
+      };
+      await withDesktop(info.outputPath('private-mode'), async (page) => {
+        const studio = await enterTopologyWindow(
+          page,
+          process.env.OWF_P0_BEDROCK_FILE!,
+          spec.bounds,
+          mode,
+        );
+        await expect(studio).toHaveAttribute('data-extraction-mode', mode);
+        await expect(studio).toHaveAttribute('data-restricted-count', '0');
+        const stripped = mode === 'lossless' ? 0 : spec.entities;
+        await expect(studio).toHaveAttribute('data-stripped-count', String(stripped));
+        await expect(studio.locator('.smart-item[data-kind=building]').first()).toBeVisible();
+        const { port, secret } = await grantTestMcp(page);
+        await withMcp34(
+          port,
+          secret,
+          async (client) => {
+            const status = await client.call('owf_run', { action: 'get_batch', input: {} });
+            expect(status).toMatchObject({
+              mode,
+              restrictedCount: 0,
+              strippedCount: stripped,
+              libraryAllowed: mode !== 'training',
+            });
+            expect(JSON.stringify(status)).not.toMatch(/nativeProof|sourceGroup|entityVersions/);
+            const items = await client.call('owf_run', { action: 'list_candidates', input: {} });
+            expect(items.candidates.length).toBeGreaterThan(0);
+            if (mode === 'training')
+              expect(items.candidates.every((c: { ready: boolean }) => !c.ready)).toBe(true);
+          },
+          'guided',
+        );
+      });
+    });
+}
+
+test('P0 Java geometry preserves a verified building beside an unsupported chest', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(85000);
+  const root = info.outputPath('java-geometry');
+  await writeExtractionFixture(root, false, true);
+  await withDesktop(info.outputPath('p'), async (page) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await button('浏览完整世界').click();
+    await page.locator('[data-world-folder]').setInputFiles(root);
+    await button('提取建筑').click();
+    await button('点屋顶选楼').click();
+    await page.getByLabel('主世界地图', { exact: true }).click();
+    await expect(page.getByLabel('范围起点X', { exact: true })).toHaveValue('-6');
+    await expect(page.getByLabel('提取模式', { exact: true })).toHaveCount(0);
+    await page.getByLabel('几何识别', { exact: true }).check();
+    await button('核对选区').click();
+    await button('送入智能工作台').click();
+    const studio = page.locator('.smart-studio');
+    await expect(studio).toHaveAttribute('data-extraction-mode', 'lossless');
+    await expect(studio).toHaveAttribute('data-restricted-count', '1');
+    await expect(studio).toHaveAttribute('data-busy', 'false');
+    await expect(studio.locator('.smart-status')).toContainText('识别完成');
+    await expect(studio).toHaveAttribute('data-revision', /^[1-9]\d*$/);
+    const building = studio.locator(
+      '.smart-item[data-kind=building][data-pending=false][data-blocked="0"]',
+    );
+    await expect(building).toHaveCount(1);
+    await building.locator('button').first().click();
+    await button('当前入库').click();
+    await expect(building).toHaveAttribute('data-saved', 'true');
+  });
+});
+
+if (process.env.OWF_P0_TOPOLOGY_WINDOW && process.env.OWF_P0_JAVA_ROOT)
+  test('P0 local topology exposes actual room anchors and keeps all detached suggestions pending', async ({}, info) => {
+    test.setTimeout(125000);
+    const spec = JSON.parse(process.env.OWF_P0_TOPOLOGY_WINDOW!) as {
+      bounds: number[][];
+      units: number;
+    };
+    await withDesktop(info.outputPath('p'), async (page) => {
+      const studio = await enterTopologyWindow(page, process.env.OWF_P0_JAVA_ROOT!, spec.bounds);
+      await expect(studio.locator('.smart-status')).toContainText('识别完成');
+      const units = studio.locator(
+        '.smart-item[data-kind=unit][data-pending=true][data-guided=false]',
+      );
+      await expect(units).toHaveCount(spec.units);
+      const { port, secret } = await grantTestMcp(page);
+      await withMcp34(
+        port,
+        secret,
+        async (client) => {
+          const view = await client.call('owf_run', { action: 'list_candidates', input: {} });
+          const pick = view.candidates.filter((c: { kind: string }) => c.kind === 'unit');
+          expect(pick).toHaveLength(spec.units);
+          const inspect = async (candidateId: string) =>
+            client.call('owf_run', { action: 'inspect_candidate', input: { candidateId } });
+          for (const item of pick) {
+            const detail = await inspect(item.id);
+            expect(detail.ready).toBe(false);
+            expect(detail.suggestedPins.positive.length).toBeGreaterThan(0);
+            expect(detail.suggestedPins.negative.length).toBeGreaterThan(0);
+            await units.nth(pick.indexOf(item)).locator('button').first().click();
+            await studio.getByRole('button', { name: '用自动点生成蒙版', exact: true }).click();
+            await expect(
+              studio.locator('.smart-item[data-guided=true][data-pending=true]'),
+            ).toHaveCount(1);
+            const canvas = studio.getByLabel('三维蒙版视口');
+            await expect(canvas).toHaveAttribute('data-mask-size', String(item.count));
+            const id = await canvas.getAttribute('data-mask');
+            expect(id).toBeTruthy();
+            const mask = await inspect(id!);
+            expect(mask.guidance).toEqual(detail.suggestedPins);
+            expect(mask.ready).toBe(false);
+            await studio.getByRole('button', { name: '撤销', exact: true }).click();
+            await expect(studio.locator('.smart-item[data-guided=true]')).toHaveCount(0);
+          }
+        },
+        'guided',
+      );
+    });
+  });

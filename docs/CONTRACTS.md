@@ -33,6 +33,11 @@
 
 ### P0 大地图导航与局部复核
 
+- [提取协议](../packages/client/src/world-browser/extraction.ts)在 `extract` 中增加可选 `geometry` 与 `mode`。缺省继续走旧严格入口。开启几何识别时必须显式选择 `mode`，Java 只允许 `lossless`，基岩另有 `building` 和 `training`。改变模式或范围后重新核对。提取、预检和保存副本的职责分开。
+- `restricted` 与 `stripped` 均为使用原始选框编号的 [格子, 原因] 数组，前者代表可见但不能迁移的实心格，后者代表已按模式简化的实体。两者不重叠，裁剪时随成员重排。缺页、无效数据和重复实体冲突不会因选择几何识别而变成可用方块。整栋保存前须检查最终成员与配对依赖，原框中不相干的受阻格不影响其他对象。
+- `entityTypes`、`entityVersions` 分别记录相关基岩实体的类型及原生状态版本，`entities` 保留允许迁移的内容。Java `entityPairs` 记录成对双箱的原始槽位。基岩几何快照使用会话内 `nativeProof` 复核来源，原位成员、状态、模式、版本、实体与依赖必须匹配。最多缓存 8 份、合计估算 24 MiB，过期须重新核对。不把凭证传给 MCP、断点或标注文件。对照见[实体回归](../crates/session/tests/p0_bedrock_entities.rs)。
+- [同版编码](../crates/session/src/editing/extraction/snapshot.rs)保留源格上的实际状态。基岩 `building` 和 `training` 输出增加顶层 `owf_migration`，标明模式及省略项。读回复查范围、调色板、实体、缺失标记和每个源格。训练模式禁止入库。场景编辑和单格新建沿用各自规则。
+
 - 读取窗口时，`extract.observe=true` 要求只读诊断。返回 `observation`，不能同时返回 `extraction`。跨窗沿用原记录和来源复核。观察不更新已发布窗口，不创建素材或断点。程序只向用户建议范围，写入前仍要用严格提取重新核对。
 - `observation.Ok` 在原始选区的局部线性坐标下增加 `blocked: [index, reason][]`。已知格、扣除格与受阻格互斥且覆盖全部体积。受阻格不进入实体负载和识别输入，不能当作空气、负例或普通扣除格。缺页、同格冲突、非法 NBT 和超预算仍阻止观察。
 - `inspect_observation` 使用独立的单任务识别通道，读取当前已知格，不接收编辑历史，也不触发普通编辑会话或 MCP 授权。较新的预检或 `cancel_observation` 可以终止旧代次。预检返回的包围范围只作建议，不能用它直接生成资产。协议样例见 [窗口回归](../crates/session/tests/world_browser.rs)与[客户端防误用测试](../packages/client/src/world-browser/roof-scope.test.ts)。
@@ -51,6 +56,9 @@
 - [MCP 参数目录](../tools/mcp/extraction34-tools.json)由本机桥和 Node 适配器共用。写请求须包括 batchId、revision 和 opId。旧连接和跨批请求拒绝，重复请求不会产生第二份素材。校验使用[引导测试](../tools/mcp/guide34.test.mjs)及[桌面测试](../tests/desktop.spec.ts)，示例输入见[街区与家具](../packages/client/src/extraction/recognition-samples.ts)。
 
 ### 三维蒙版与本地纠错记录
+
+- 新增可选的候选 `suggested`，使用原窗口的 `positive`、`negative`、`shared` 索引。用户发起 `op="suggest"` 并给出一个原候选 ID，无需附带点位。Rust 复制原候选的成员与约束，新蒙版独立待核，不覆盖原件。撤销与重做保持原始分支。轨迹中建议步骤的来源为 `automatic`。MCP 仅经对象详情读取对应的 `suggestedPins` 世界坐标，使用普通 `guide_mask` 申请新蒙版，不能伪造人工确认。
+- 有模式的标注在 `source` 中附带 `mode` 与非空的 `restricted`、`stripped` 和 `entityTypes`。这些索引保留局部上下文，确认集合不得包含受阻格，标注不写入实体 NBT。工作台使用 `owf.p134.topology-v2` 的新断点命名空间，避免把旧分栋 ID 重放到新边界上。
 
 - `review_candidates` 新增 `op="guide"`。空 `ids` 创建独立候选，单个蒙版 ID 在原位细化。每次提交全部约束，`slots` 为正点，`negative` 为排除点，`shared` 为共享点。后两者缺省为空。至少一个正点，合计不超过 64 个已观测实心格，三组独立且不重复。三维视口和 [MCP](qa/P1-34-MCP.md#三维蒙版) 在同一个会话中求解。
 - `guidance` 返回三组局部索引 `positive`、`negative` 和 `shared`。共享点约束当前目标包含该格，其他候选保持原样。跨对象归属仍用原 `share` 操作。补扣和跨对象共享后 `edited=true`，避免下次求解覆盖手工调整。自动请求不能改写人工蒙版。新建和细化均需要人工确认，范围不完整时禁止确认。

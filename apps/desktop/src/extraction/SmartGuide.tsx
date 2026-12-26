@@ -12,9 +12,18 @@ type Props = {
   disabled: boolean;
   onCreate: () => void;
   onEdit: (action: SmartAction) => void;
+  exportBlocked?: boolean;
   onExport: () => void;
 };
-export function SmartGuide({ job, active, disabled, onCreate, onEdit, onExport }: Props) {
+export function SmartGuide({
+  job,
+  active,
+  disabled,
+  onCreate,
+  onEdit,
+  onExport,
+  exportBlocked,
+}: Props) {
   const { src } = job;
   const scene = useMemo(() => guideScene(src, job.blocks), [job, src]);
   const [cut, setCut] = useState(scene.high);
@@ -32,6 +41,7 @@ export function SmartGuide({ job, active, disabled, onCreate, onEdit, onExport }
   const count = guide.positive.length + guide.negative.length + guide.shared.length;
   const locked =
     !!active && (!active.guidance || !!active.guidance.edited || !active.reasons.length);
+  const restricted = useMemo(() => new Map(src.restricted), [src]);
   const mask = useMemo(() => new Set(active?.cells), [active]);
   const only = active && isolate ? mask : undefined;
   const dots = useMemo(
@@ -170,10 +180,12 @@ export function SmartGuide({ job, active, disabled, onCreate, onEdit, onExport }
     const colors = new Map(dots.map(({ id, kind }) => [id, marker[kind].color]));
     v.tintUnitFaces((x, y, z) => {
       const id = slot([x, y, z], src.size, src.min);
-      return colors.get(id) ?? (mask.has(id) ? 0x32adff : undefined);
+      return (
+        colors.get(id) ?? (restricted.has(id) ? 0xff4b48 : mask.has(id) ? 0x32adff : undefined)
+      );
     });
     position.current();
-  }, [world, mask, dots, src, error]);
+  }, [world, mask, dots, src, error, restricted]);
   useLayoutEffect(() => {
     setTool('positive');
     setIsolate(false);
@@ -190,6 +202,7 @@ export function SmartGuide({ job, active, disabled, onCreate, onEdit, onExport }
           ? '已手调 · 撤销调整后可细化'
           : '细化 · ' + active.cells.length + ' 格';
   const index = hover ? slot(hover.at, src.size, src.min) : undefined;
+  const issue = index === undefined ? undefined : restricted.get(index);
   const view = (kind: 'iso' | 'top') => {
     viewer.current?.setView(kind);
     setHover(null);
@@ -280,6 +293,7 @@ export function SmartGuide({ job, active, disabled, onCreate, onEdit, onExport }
           icon={FileDown}
           disabled={
             disabled ||
+            exportBlocked ||
             !active?.guidance ||
             !active.manual ||
             !!active.reasons.length ||
@@ -296,6 +310,7 @@ export function SmartGuide({ job, active, disabled, onCreate, onEdit, onExport }
           tabIndex={0}
           data-ready={ready && !error}
           data-hit={index ?? ''}
+          data-hit-restricted={!!issue}
           data-hit-at={hover?.at.join(',') ?? ''}
           data-hit-face={hover?.face ?? ''}
           data-mask={active?.guidance ? active.id : ''}
@@ -325,7 +340,7 @@ export function SmartGuide({ job, active, disabled, onCreate, onEdit, onExport }
         </div>
       </div>
       <div className="smart-row smart-coords">
-        <span role="status" title={message}>
+        <span role="status" title={message || issue}>
           {message ||
             (hover
               ? 'X ' +
@@ -335,7 +350,7 @@ export function SmartGuide({ job, active, disabled, onCreate, onEdit, onExport }
                 ' · Z ' +
                 hover.at[2] +
                 '　' +
-                world.palette[hover.state]?.id
+                (issue ? '受阻 · ' + issue : world.palette[hover.state]?.id)
               : '蓝色为当前范围，揭顶仅影响显示和拾取')}
         </span>
         {count > dots.length && <span>已隐藏 {count - dots.length} 点</span>}

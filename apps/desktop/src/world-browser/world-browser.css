@@ -523,14 +523,17 @@
   accent-color: var(--ui-focus);
 }
 
-.wb-probe {
+.wb-probe,
+.wb-transfer {
   padding-top: 6px;
   color: var(--ui-muted);
 }
-.wb-probe strong {
+.wb-probe strong,
+.wb-transfer strong {
   color: var(--ui-text);
 }
-.wb-probe select {
+.wb-probe select,
+.wb-transfer select {
   max-width: min(250px, 100%);
 }
 .wb-blockers {

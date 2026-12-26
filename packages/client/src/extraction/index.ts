@@ -10,7 +10,8 @@ import { createSchematic, decodeSchematic, encodeSchematic } from '../archivox';
 import { blockState } from '../archivox/exchange-common';
 import type { Brush, XYZ } from '../voxels';
 import type { SelectionSpec } from '../selection-mask';
-import type { WorldExtraction } from '../world-browser/extraction';
+import { validateEntityNotes, type WorldExtraction } from '../world-browser/extraction';
+import { splitChestSlots } from './entity-policy';
 import shops from '../../../../contracts/attached-shops.example.json';
 
 export const saveExtraction = (bytes: Uint8Array) => invoke<string>('save_extraction', bytes);
@@ -41,7 +42,7 @@ export const pos = (i: number, size: XYZ, min: XYZ): XYZ => [
 export const slot = ([x, y, z]: XYZ, size: XYZ, min: XYZ) =>
   x - min[0] + size[0] * (z - min[2] + size[2] * (y - min[1]));
 export const volume = ([x, y, z]: XYZ) => x * y * z;
-const brushState = (b: Brush) =>
+export const brushState = (b: Brush) =>
   blockState(
     b.id,
     Object.fromEntries(Object.entries(b.properties ?? {}).map(([k, v]) => [k, String(v)])),
@@ -148,6 +149,17 @@ export function sourceBlocks(src: Snapshot): Block[] {
     out.push({ at, index, palette, x: at[0], y: at[1], z: at[2], state: states[palette]! });
   }
   if (!out.length) throw new Error('选区中没有可提取的实体方块');
+  validateEntityNotes(src, (i) => known[i] === 2);
+  if (
+    (!src.geometry &&
+      (src.nativeProof !== undefined ||
+        src.restricted?.length ||
+        (src.mode && src.mode !== 'lossless'))) ||
+    (src.geometry && !src.mode) ||
+    (src.source.platform === 'java' &&
+      ((src.mode && src.mode !== 'lossless') || src.nativeProof !== undefined))
+  )
+    throw Error('提取模式与使用场景不匹配');
   if (
     src.entities?.some(([index]) => known[index] !== 2) ||
     new Map(src.entities).size !== (src.entities?.length ?? 0)
@@ -215,7 +227,10 @@ export function crop(src: Snapshot, group: Block[], includeAir: boolean, trim: b
     holes: number[] = [],
     entities: NonNullable<Snapshot['entities']> = [];
   const payloads = new Map(src.entities);
+  const localBySlot = new Map<number, number>();
   const keep = new Set(group.map((b) => b.index));
+  const [missing] = splitChestSlots(src, keep);
+  if (missing) throw Error(missing[1]);
   const covered = new Uint8Array(n);
   for (const [i, p] of src.cells) {
     if (p === 0 ? !includeAir : !keep.has(i)) continue;
@@ -223,12 +238,34 @@ export function crop(src: Snapshot, group: Block[], includeAir: boolean, trim: b
     if (at.some((v, k) => v < min[k]! || v >= min[k]! + size[k]!)) continue;
     const local = slot(at, size, min);
     cells.push([local, p]);
+    if (p) localBySlot.set(i, local);
     covered[local] = 1;
     const entity = payloads.get(i);
     if (entity !== undefined) entities.push([local, entity]);
   }
   for (let i = 0; i < n; i++) if (!covered[i]) holes.push(i);
-  return { min, size, cells, holes, palette: src.palette, entities };
+  function remap<T>(rows?: [number, T][]): [number, T][] {
+    const result: [number, T][] = [];
+    for (const [i, value] of rows ?? []) {
+      const local = localBySlot.get(i);
+      if (local !== undefined) result.push([local, value]);
+    }
+    return result;
+  }
+  return {
+    min,
+    size,
+    cells,
+    holes,
+    palette: src.palette,
+    entities,
+    mode: src.mode,
+    ...(src.nativeProof !== undefined ? { nativeProof: src.nativeProof } : {}),
+    restricted: remap(src.restricted),
+    stripped: remap(src.stripped),
+    entityTypes: remap(src.entityTypes),
+    entityVersions: remap(src.entityVersions),
+  };
 }
 export type Slice = ReturnType<typeof crop>;
 export function anchorShift(part: Slice, anchor: XYZ) {
@@ -241,11 +278,13 @@ export function anchorShift(part: Slice, anchor: XYZ) {
 }
 export async function encodePart(src: Snapshot, part: Slice) {
   const { size, min, cells, holes, palette, entities } = part;
+  if (src.mode !== part.mode || src.nativeProof !== part.nativeProof || part.restricted.length)
+    throw new Error('包含受阻方块或提取模式已改变，无法输出');
   if (src.source.platform !== 'java') {
-    if (entities.length) throw new Error('暂不支持含实体的基岩副本');
+    if (!src.mode && entities.length) throw Error('缺少基岩实体迁移信息，请重新提取');
     const bytes = new Uint8Array(
       await invoke<ArrayBuffer>('bedrock_building_copy', {
-        copy: { min, size, cells, holes, palette },
+        copy: src.mode ? part : { min, size, cells, holes, palette },
       }),
     );
     return { ext: '.mcstructure', bytes };

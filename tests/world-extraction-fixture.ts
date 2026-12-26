@@ -9,7 +9,11 @@ import {
 
 // W05. Four adjacent Anvil chunks, each in a separate region file.
 // Select [-2,64,510]..[2,65,514] and remove the lamp at [0,65,512].
-export async function writeExtractionFixture(root: string, changed = false, probe = false) {
+export async function writeExtractionFixture(
+  root: string,
+  changed = false,
+  probe: boolean | 'linked' = false,
+) {
   await mkdir(root);
   await mkdir(join(root, 'region'));
   const version = new Int32(3465);
@@ -67,7 +71,32 @@ export async function writeExtractionFixture(root: string, changed = false, prob
         };
       entities.push(entity);
     }
-    if (probe) {
+    if (probe === 'linked') {
+      // Two separate walkable buildings across four regions. Only the elevated
+      // path physically joins them. No declared ownership or seed labels.
+      words.fill(0n);
+      entities.length = 0;
+      for (let dz = 0; dz < 16; dz++)
+        for (let dx = 0; dx < 16; dx++) {
+          const wx = cx * 16 + dx,
+            wz = cz * 16 + dz - 512;
+          for (let y = 2; y <= 9; y++) {
+            const wing = (a: number, b: number) =>
+              wx >= a &&
+              wx <= b &&
+              wz >= -6 &&
+              wz <= 6 &&
+              !(wx === a + 3 && wz === -6 && (y === 3 || y === 4)) &&
+              (wx === a || wx === b || wz === -6 || wz === 6 || y === 2 || y === 9);
+            if (
+              wing(-13, -5) ||
+              wing(4, 12) ||
+              (wx > -5 && wx < 4 && wz >= 0 && wz <= 1 && y === 7)
+            )
+              words[16 * y + dz] = words[16 * y + dz]! | (1n << BigInt(dx * 4));
+          }
+        }
+    } else if (probe) {
       // A supported 9×9 shell across four region seams and one unrelated
       // chest with no entity payload in the outer margin at (-6,73,506).
       words.fill(0n);

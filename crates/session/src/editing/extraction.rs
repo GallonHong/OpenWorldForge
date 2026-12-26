@@ -1,6 +1,26 @@
 //! Read an exact editor selection without creating a preview or changing history.
 use super::*;
 use owf_world::boundaries::{Point, partition};
+pub(crate) mod proof;
+mod snapshot;
+pub(crate) use snapshot::SnapshotExtras;
+
+/// Keep explicitly lossy copies identifiable when saved outside the workbench.
+/// This name is advisory only. The geometry marker lives in the file itself.
+pub fn bedrock_copy_prefix(bytes: &[u8]) -> &'static str {
+    use owf_formats::structure::{BedrockStructure, NbtValue};
+    let Ok(structure) = BedrockStructure::from_bytes(bytes, Default::default()) else {
+        return "extraction";
+    };
+    match structure
+        .root_field("owf_migration")
+        .and_then(|data| data.field("mode"))
+    {
+        Some(NbtValue::String(s)) if s == "training" => "training-geometry",
+        Some(NbtValue::String(s)) if s == "building" => "building",
+        _ => "extraction",
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -124,13 +144,27 @@ pub fn separate(points: Vec<Point>, seeds: [Point; 2]) -> std::result::Result<Se
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BedrockCopy {
+    #[serde(default)]
+    native_proof: Option<u64>,
     min: Point,
     size: Point,
     palette: Vec<Brush>,
     cells: Vec<(usize, usize)>,
     holes: Vec<usize>,
+    #[serde(default)]
+    mode: entity::migration::Mode,
+    #[serde(default, deserialize_with = "snapshot::payloads")]
+    entities: BTreeMap<usize, Vec<u8>>,
+    #[serde(default)]
+    entity_types: Vec<(usize, String)>,
+    #[serde(default)]
+    entity_versions: Vec<(usize, i32)>,
+    #[serde(default)]
+    restricted: Vec<(usize, String)>,
+    #[serde(default)]
+    stripped: Vec<(usize, String)>,
 }
 /// Sparse cells use -1 (no placement), never an inferred air block.
 pub fn bedrock_copy(copy: BedrockCopy) -> std::result::Result<Vec<u8>, String> {
@@ -160,7 +194,7 @@ pub fn bedrock_copy(copy: BedrockCopy) -> std::result::Result<Vec<u8>, String> {
     if !palette.first().is_some_and(BlockState::is_air) {
         return Err("基岩调色板首项必须为空气".into());
     }
-    for (i, id) in copy.cells {
+    for &(i, id) in &copy.cells {
         if !seen.insert(i) || id >= palette.len() {
             return Err("重复的格子或未知状态".into());
         }
@@ -168,13 +202,16 @@ pub fn bedrock_copy(copy: BedrockCopy) -> std::result::Result<Vec<u8>, String> {
     }
     if copy
         .holes
-        .into_iter()
+        .iter()
+        .copied()
         .any(|i| i >= grid.len() || !seen.insert(i))
     {
         return Err("孔洞与成员不一致".into());
     }
+    let extras = snapshot::prepare(&copy, &palette)?;
     crate::build_strokes::export_sparse_bedrock(
         bounds,
+        &extras,
         |at| {
             let [dx, dy, dz] = std::array::from_fn(|i| at[i] - copy.min[i]);
             Ok(grid[(dx + x * (dz + z * dy)) as usize].map(|id| palette[id].clone()))

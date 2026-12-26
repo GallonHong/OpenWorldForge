@@ -25,7 +25,7 @@ pub(super) fn post(name: &str) -> bool {
         )
 }
 
-fn footing(g: &Grid, s: usize) -> bool {
+pub(super) fn footing(g: &Grid, s: usize) -> bool {
     g.solid(s)
         && !thin(g.name(s))
         && !matches!(

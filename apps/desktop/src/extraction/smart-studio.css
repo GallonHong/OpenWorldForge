@@ -519,3 +519,39 @@
     font-size: 11px;
   }
 }
+.smart-policy {
+  background: var(--ui-field);
+  color: var(--ui-muted);
+  flex-wrap: wrap;
+  max-height: min(22vh, 130px);
+  overflow: auto;
+  border-top: 1px solid var(--ui-edge);
+}
+.smart-policy > :first-child {
+  color: var(--ui-text);
+}
+.smart-entity {
+  padding: 5px 10px;
+  color: var(--ui-muted);
+}
+.smart-studio .entity-details summary {
+  cursor: pointer;
+}
+.smart-studio .entity-details div {
+  user-select: text;
+  overflow-wrap: anywhere;
+  padding-top: 3px;
+}
+.smart-studio .smart-entity p {
+  margin: 4px 0;
+}
+.smart-studio .smart-actions button:disabled,
+.smart-studio .smart-info button:disabled {
+  background: transparent;
+  color: var(--ui-muted);
+  opacity: 0.53;
+}
+.smart-studio .smart-entity [data-restricted]:not([data-restricted='0']),
+.smart-studio .smart-policy [data-restricted]:not([data-restricted='0']) {
+  color: var(--ui-error);
+}

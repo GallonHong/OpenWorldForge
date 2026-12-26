@@ -83,6 +83,8 @@ pub struct Item {
     pub incomplete: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guidance: Option<Guidance>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested: Option<Guidance>,
 }
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -288,6 +290,12 @@ impl Review {
                     evidence: c.evidence,
                     manual: under.is_some() && !a.automatic,
                     guidance: None,
+                    suggested: c.suggested.map(|pins| Guidance {
+                        positive: pins.positive,
+                        negative: pins.negative,
+                        shared: pins.shared,
+                        edited: false,
+                    }),
                 })
                 .collect::<Vec<_>>()
         };
@@ -344,6 +352,24 @@ impl Review {
                 }
                 *items = convert(recognize_cancellable(&self.scene, None, &mut cancel)?, None);
             }
+            "suggest" => {
+                if a.automatic || indices.len() != 1 || !slots.is_empty() {
+                    return Err("请选择一个自动分栋候选生成蒙版".into());
+                }
+                let mut draft = items[indices[0]].clone();
+                let pins = draft.suggested.take().ok_or("该候选没有自动引导点")?;
+                if draft.manual || !pins.consistent(&draft.cells) {
+                    return Err("原分栋已修改，请改用手动打点".into());
+                }
+                // Copy the exact scan proposal first. Subsequent clicks refine
+                // a detached mask; the original candidate remains untouched.
+                draft.id = id(0);
+                draft.parent = None;
+                draft.guidance = Some(pins);
+                draft.manual = true;
+                draft.reasons.push("自动引导蒙版需要人工确认".into());
+                items.push(draft);
+            }
             "guide" => {
                 if indices.len() > 1 {
                     return Err("一次只能细化一个多点分割对象".into());
@@ -378,6 +404,7 @@ impl Review {
                     evidence: c.evidence,
                     incomplete: c.incomplete,
                     manual: !a.automatic,
+                    suggested: None,
                     guidance: Some(Guidance {
                         positive: a.slots.clone(),
                         negative: a.negative.clone(),
@@ -519,6 +546,14 @@ impl Review {
             return Err("候选数量超出上限，请缩小范围".into());
         }
         for item in items.iter_mut() {
+            if item.manual
+                || matches!(
+                    a.op.as_str(),
+                    "add" | "subtract" | "share" | "merge" | "split"
+                ) && a.ids.contains(&item.id)
+            {
+                item.suggested = None;
+            }
             normalize(&mut item.cells);
             if item.cells.is_empty() || !item.cells.iter().all(|s| self.solid.contains(s)) {
                 return Err("对象为空或超出已知方块范围".into());

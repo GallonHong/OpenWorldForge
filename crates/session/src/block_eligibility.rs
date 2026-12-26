@@ -341,8 +341,8 @@ fn check(m: &Material, partial: bool) -> (Verdict, Option<usize>) {
 
 // A positive construction subset. Membership of the mapping table alone does
 // not authorize creation of a block entity, a second cell or a dynamic block.
-fn restriction(id: &str) -> Option<&'static str> {
-    if id.starts_with("infested_")
+pub(crate) fn unsafe_snapshot_block(id: &str) -> bool {
+    id.starts_with("infested_")
         || matches!(
             id,
             "command_block"
@@ -364,7 +364,9 @@ fn restriction(id: &str) -> Option<&'static str> {
                 | "spawner"
                 | "mob_spawner"
         )
-    {
+}
+fn restriction(id: &str) -> Option<&'static str> {
+    if unsafe_snapshot_block(id) {
         return Some("危险或特殊用途方块仅可查看");
     }
     if id.ends_with("_door")

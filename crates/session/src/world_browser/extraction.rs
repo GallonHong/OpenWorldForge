@@ -1,5 +1,6 @@
 //! Resolve the same bounded selection recipe as desktop edits, without granting
 //! write access or treating an absent section as explicit air.
+use crate::editing::entity::migration::{self, Mode};
 use crate::editing::{Brush, entity, tools::brush};
 use owf_formats::{
     Volume,
@@ -7,7 +8,7 @@ use owf_formats::{
 };
 use owf_world::{
     grid::split,
-    selection_set::{Area, Mode, resolve},
+    selection_set::{Area, Mode as SelectionMode, resolve},
     tools::{Box3i, Budget, Selection, ToolError},
 };
 use serde::{Deserialize, Serialize};
@@ -22,15 +23,34 @@ pub(super) struct Request {
     subtract: Vec<[Point; 2]>,
     #[serde(default)]
     observe: bool,
+    #[serde(default)]
+    mode: Option<Mode>,
+    #[serde(default)]
+    geometry: bool,
 }
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Extracted {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_proof: Option<u64>,
     min: Point,
     size: Point,
     palette: Vec<Brush>,
     cells: Vec<(usize, u16)>,
     holes: Vec<usize>,
     entities: Vec<(usize, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<Mode>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    restricted: Vec<(usize, &'static str)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    stripped: Vec<(usize, &'static str)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    entity_types: Vec<(usize, String)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    entity_versions: Vec<(usize, i32)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    entity_pairs: Vec<(usize, usize)>,
 }
 
 /// Diagnostic-only response. The sparse members do not describe a transferable
@@ -89,11 +109,19 @@ fn collect(
     cancelled: impl Fn() -> bool,
 ) -> Result<Observation, String> {
     let [min, max] = req.bounds;
+    let bedrock = world.source == "bedrock";
+    let mode = req.mode.unwrap_or_default();
+    if req.geometry && req.mode.is_none() {
+        return Err("几何识别必须明确指定迁移模式".into());
+    }
+    if !bedrock && mode != Mode::Lossless {
+        return Err("建筑和训练副本仅用于基岩世界".into());
+    }
     let bounds = Box3i::new(min, max).map_err(|_| "请按最小角和最大角填写范围")?;
     if bounds.volume() > 65_536 || max[1].abs_diff(min[1]) >= 512 || req.subtract.len() > 63 {
         return Err("单栋最多 65,536 格、高 512 格，最多扣除 63 个范围".into());
     }
-    if req.observe
+    if (req.observe || req.geometry)
         && [0, 2].into_iter().any(|axis| {
             min[axis].abs_diff(max[axis]) >= 128
                 || min[axis].unsigned_abs() > 30_000_000
@@ -104,7 +132,7 @@ fn collect(
     }
     let mut recipe = vec![Area {
         bounds,
-        mode: Mode::Replace,
+        mode: SelectionMode::Replace,
         non_air_only: false,
     }];
     for [low, high] in req.subtract {
@@ -113,7 +141,7 @@ fn collect(
         }
         recipe.push(Area {
             bounds: Box3i::new(low, high).map_err(|_| "扣除范围坐标倒置")?,
-            mode: Mode::Subtract,
+            mode: SelectionMode::Subtract,
             non_air_only: false,
         });
     }
@@ -142,17 +170,26 @@ fn collect(
     }
     let size = [0, 1, 2].map(|axis| max[axis] - min[axis] + 1);
     let mut result = Extracted {
+        native_proof: None,
         min,
         size,
         palette: vec![brush(&world.states[0])],
         cells: vec![],
         holes: vec![],
         entities: vec![],
+        mode: (bedrock || req.geometry).then_some(mode),
+        restricted: vec![],
+        stripped: vec![],
+        entity_types: vec![],
+        entity_versions: vec![],
+        entity_pairs: vec![],
     };
     let mut palette = BTreeMap::from([(0, 0)]);
     let mut entity_bytes = 0;
     let mut blocked = BTreeMap::new();
     let mut pairs = Vec::new();
+    let mut linked = BTreeMap::new();
+    let mut restricted = BTreeMap::new();
     let index_at = |[x, y, z]: Point| {
         ((x - min[0]) + size[0] * ((z - min[2]) + size[2] * (y - min[1]))) as usize
     };
@@ -162,7 +199,7 @@ fn collect(
         }
         let local = [0, 1, 2].map(|k| at[k] - min[k]);
         let index = index_at(at);
-        if req.observe && !world.known_pages.contains(&split(at).0) {
+        if (req.observe || req.geometry) && !world.known_pages.contains(&split(at).0) {
             return Err(at_error(at, "观察范围包含未载入或损坏的页"));
         }
         if !selected.cells.contains(at) {
@@ -171,7 +208,58 @@ fn collect(
         }
         let state_id = id(at);
         let state = &world.states[state_id as usize];
-        match entity_data(world, &selected.cells, at, local, req.observe) {
+        let payload = if bedrock {
+            let raw = world.bedrock_entities.get(&at);
+            if let Some(source) = raw
+                && state_id != 0
+            {
+                if !source.kind.is_empty() {
+                    result.entity_types.push((index, source.kind.clone()));
+                }
+                if let Some(version) = source.version {
+                    result.entity_versions.push((index, version));
+                }
+            }
+            if req.geometry
+                && crate::block_eligibility::unsafe_snapshot_block(
+                    state.id().trim_start_matches("minecraft:"),
+                )
+            {
+                Err(Issue::Blocked("危险或特殊用途方块仅可查看"))
+            } else if let Some(reason) = world.extraction_losses.get(at) {
+                Err(Issue::Blocked(reason))
+            } else if (world.entity_cells.contains(&at) && raw.is_none())
+                || (raw.is_some() && migration::shell(state.id()).is_none())
+            {
+                Err(Issue::Blocked("缺少可无损迁移的方块实体"))
+            } else {
+                match migration::prepare(mode, state, at, raw.map(|s| s.raw.as_ref())) {
+                    Err(reason) => Err(Issue::Blocked(reason)),
+                    Ok(None) => Ok(None),
+                    Ok(Some(record)) => {
+                        if raw.is_none() {
+                            result.entity_types.push((index, record.kind));
+                        }
+                        if let Some(reason) = record.stripped {
+                            result.stripped.push((index, reason));
+                        }
+                        if let Some(peer) = record.partner {
+                            linked.insert(index, (at, peer));
+                        }
+                        Ok(record.raw)
+                    }
+                }
+            }
+        } else {
+            entity_data(
+                world,
+                &selected.cells,
+                at,
+                local,
+                req.observe || req.geometry,
+            )
+        };
+        match payload {
             Ok(Some(bytes)) => {
                 entity_bytes += bytes.len();
                 if bytes.len() > entity::MAX_ENTITY_BYTES
@@ -180,13 +268,17 @@ fn collect(
                     return Err(at_error(at, "方块实体数据超限"));
                 }
                 result.entities.push((index, entity::b64_encode(&bytes)));
-                if req.observe
+                if !bedrock
+                    && (req.observe || req.geometry)
                     && let Some(partner) = entity::java_double_chest_partner(state, at)
                 {
                     pairs.push((index, index_at(partner)));
                 }
             }
             Ok(None) => {}
+            Err(Issue::Blocked(reason)) if req.geometry && state_id != 0 => {
+                restricted.insert(index, reason);
+            }
             Err(Issue::Blocked(reason)) if req.observe => {
                 blocked.insert(index, reason);
                 continue;
@@ -201,10 +293,31 @@ fn collect(
         });
         result.cells.push((index, slot));
     }
+    for (&index, &(at, peer)) in &linked {
+        if !selected.cells.contains(peer)
+            || linked
+                .get(&index_at(peer))
+                .is_none_or(|&(_, back)| back != at)
+            || world.states[id(at) as usize].id() != world.states[id(peer) as usize].id()
+        {
+            let reason = "床或双箱缺少有效的另一半";
+            if req.geometry {
+                restricted.insert(index, reason);
+            } else if req.observe {
+                blocked.insert(index, reason);
+            } else {
+                return Err(at_error(at, reason));
+            }
+        }
+    }
     // A valid half must not escape when the other half cannot be observed.
     for (index, partner) in pairs {
         if blocked.contains_key(&partner) {
             blocked.insert(index, "双箱另一半不可迁移");
+        } else if restricted.contains_key(&partner) {
+            restricted.insert(index, "双箱另一半不可迁移");
+        } else if req.geometry && index < partner {
+            result.entity_pairs.push((index, partner));
         }
     }
     if !blocked.is_empty() {
@@ -214,10 +327,36 @@ fn collect(
         result
             .entities
             .retain(|(index, _)| !blocked.contains_key(index));
+        result
+            .entity_types
+            .retain(|(i, _)| !blocked.contains_key(i));
+        result
+            .entity_versions
+            .retain(|(i, _)| !blocked.contains_key(i));
     }
+    result.entities.retain(|(i, _)| !restricted.contains_key(i));
+    result
+        .stripped
+        .retain(|(i, _)| !restricted.contains_key(i) && !blocked.contains_key(i));
+    result.restricted = restricted.into_iter().collect();
+    result.stripped.sort_unstable();
+    result.entity_types.sort_unstable();
+    result.entity_versions.sort_unstable();
+    result.entity_pairs.sort_unstable();
     result.cells.sort_unstable();
     result.holes.sort_unstable();
     result.entities.sort_unstable();
+    if bedrock && req.geometry && !req.observe {
+        result.native_proof = Some(crate::editing::extraction::proof::issue(
+            world,
+            mode,
+            [min, size],
+            &result.cells,
+            &result.restricted,
+            &result.entities,
+            &linked,
+        )?);
+    }
     Ok(Observation {
         data: result,
         blocked: blocked.into_iter().collect(),
@@ -307,6 +446,8 @@ mod tests {
                 bounds: [[-2, 65, 512], [1, 65, 512]],
                 subtract,
                 observe: false,
+                mode: None,
+                geometry: false,
             }
             .evaluate(&v, None, || false)
             .extraction
@@ -362,9 +503,24 @@ mod tests {
                 bounds: [[-1, 64, 0], [1, 64, 0]],
                 subtract: vec![],
                 observe: true,
+                mode: None,
+                geometry: false,
             }
             .evaluate(v, None, || false)
             .observation
+            .unwrap()
+        };
+        let geometry = |v: &Volume, mode, geometry| {
+            Request {
+                generation: 2,
+                bounds: [[-1, 64, 0], [1, 64, 0]],
+                subtract: vec![],
+                observe: false,
+                mode,
+                geometry,
+            }
+            .evaluate(v, None, || false)
+            .extraction
             .unwrap()
         };
         world
@@ -375,12 +531,33 @@ mod tests {
         assert_eq!(partial.blocked[1].0, 1);
         assert!(partial.data.entities.is_empty() && partial.data.holes.is_empty());
         assert_eq!(partial.data.cells, [(2, 0)]);
+        for (mode, enabled) in [
+            (None, false),
+            (None, true),
+            (Some(Mode::Building), true),
+            (Some(Mode::Training), true),
+            (Some(Mode::Lossless), false),
+        ] {
+            assert!(geometry(&world, mode, enabled).is_err());
+        }
+        let report = geometry(&world, Some(Mode::Lossless), true).unwrap();
+        assert_eq!(report.mode, Some(Mode::Lossless));
+        assert_eq!(report.cells, [(0, 1), (1, 2), (2, 0)]);
+        assert_eq!(report.restricted[0], (0, "双箱另一半不可迁移"));
+        assert_eq!(report.restricted[1].0, 1);
+        assert!(
+            report.entities.is_empty() && report.holes.is_empty() && report.native_proof.is_none()
+        );
         world
             .java_entities
             .insert([0, 64, 0], raw("minecraft:chest"));
         let complete = observe(&world).unwrap();
         assert!(complete.blocked.is_empty());
         assert_eq!(complete.data.entities.len(), 2);
+        let clean = geometry(&world, Some(Mode::Lossless), true).unwrap();
+        assert_eq!(clean.entities.len(), 2);
+        assert_eq!(clean.entity_pairs, [(0, 1)]);
+        assert!(clean.restricted.is_empty());
         world
             .java_entities
             .insert([-1, 64, 0], raw("minecraft:command_block"));
@@ -388,8 +565,24 @@ mod tests {
         assert_eq!(guarded.blocked.len(), 2);
         assert!(guarded.blocked[0].1.contains("安全限制"));
         assert!(guarded.data.entities.is_empty());
+        let blocked = geometry(&world, Some(Mode::Lossless), true).unwrap();
+        assert_eq!(blocked.restricted.len(), 2);
+        assert!(blocked.entities.is_empty());
         world.java_entities.insert([-1, 64, 0], vec![10, 0].into());
         assert!(observe(&world).err().unwrap().contains("NBT 无效"));
+        assert!(
+            geometry(&world, Some(Mode::Lossless), true)
+                .err()
+                .unwrap()
+                .contains("NBT 无效")
+        );
+        world.known_pages.remove(&[0, 4, 0]);
+        assert!(
+            geometry(&world, Some(Mode::Lossless), true)
+                .err()
+                .unwrap()
+                .contains("未载入")
+        );
     }
 
     #[test]
@@ -403,6 +596,8 @@ mod tests {
                 bounds: [at, at],
                 subtract: vec![],
                 observe: true,
+                mode: None,
+                geometry: false,
             }
             .evaluate(&world, None, || cancelled)
             .observation
