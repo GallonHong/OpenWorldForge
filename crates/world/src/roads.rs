@@ -1,4 +1,5 @@
 //! Field-level inheritance and symmetric road transitions on a block grid.
+pub mod corridors;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Lock,

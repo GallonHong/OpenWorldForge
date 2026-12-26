@@ -1,0 +1,308 @@
+.town-lot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.town-camera {
+  background: var(--ui-field);
+  color: var(--ui-text);
+  border: 1px solid var(--ui-rule);
+  border-radius: 4px;
+  padding: 4px 8px;
+  margin-left: auto;
+  max-width: 175px;
+  height: 28px;
+}
+.town-relink {
+  margin: 6px 11px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.town-relink span {
+  color: var(--ui-muted);
+  line-height: 1.5;
+}
+.town-relink button {
+  background: var(--ui-raised);
+  color: var(--ui-focus);
+}
+.town-samples {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.wp-toolbar .town-samples .ui-tool {
+  color: var(--ui-bright);
+  background: var(--ui-raised);
+  border: 1px solid var(--ui-rule);
+}
+.wp-toolbar .town-samples .ui-tool:hover:enabled {
+  background: var(--ui-hover);
+}
+.wp-toolbar .town-samples .ui-tool[aria-pressed='true'] {
+  background: var(--ui-selected);
+  border-color: var(--ui-focus);
+}
+.town-samples button:first-child svg {
+  color: #74d7ff;
+}
+.town-samples button + button svg {
+  color: #b8e98c;
+}
+.wp-chart:has(.town-labels) {
+  width: min(calc(100cqw - 202px), calc(100cqh - 42px));
+}
+.town-labels,
+.town-labels .town-leaders {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+.town-labels .town-leaders polyline {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  opacity: 0.86;
+  filter: drop-shadow(0 1px 1px #122029);
+}
+.town-labels .town-leaders circle {
+  stroke: #172128;
+  stroke-width: 1.7;
+  fill: currentColor;
+}
+.town-labels .town-leaders [data-selected='true'] polyline {
+  stroke-width: 2.4;
+  opacity: 1;
+}
+.town-labels .town-leaders [data-selected='true'] circle {
+  stroke: #fff;
+}
+.town-labels button {
+  position: absolute;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transform: translateY(-50%);
+  height: 24px;
+  width: 70px;
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-rule);
+  font: 600 var(--ui-small) var(--ui-font);
+  border-radius: 4px;
+}
+.town-labels button[data-side='left'] {
+  right: calc(100% + 27px);
+}
+.town-labels button[data-side='right'] {
+  left: calc(100% + 27px);
+}
+.town-labels button:hover,
+.town-labels button[aria-pressed='true'] {
+  border-color: currentColor;
+  background: var(--ui-raised);
+}
+.wp-chart .town-labels button svg {
+  position: static;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.town-grade {
+  margin-top: 7px;
+  font-size: var(--ui-small);
+  color: var(--ui-muted);
+  font-variant-numeric: tabular-nums;
+}
+.town-grade label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.town-grade select {
+  flex: 1;
+  min-width: 0;
+}
+.town-grade-data {
+  display: grid;
+  gap: 2px;
+  margin: 5px 0;
+  color: var(--ui-text);
+  line-height: 1.5;
+}
+.town-grade-data b {
+  color: var(--ui-focus);
+}
+.city-overlay[data-interactive='true'] [data-road] {
+  pointer-events: visibleStroke;
+  cursor: pointer;
+}
+.city-overlay [data-road]:hover,
+.city-overlay .city-centerline[data-focused='true'] {
+  filter: brightness(1.3);
+  stroke: var(--ui-focus);
+}
+.town-samples-used {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin-top: 7px;
+}
+.town-samples-used small {
+  color: var(--ui-muted);
+  font-size: var(--ui-small);
+}
+.town-samples-used button {
+  background: var(--ui-panel);
+  color: var(--ui-text);
+  font-size: var(--ui-small);
+}
+.town-samples-used button b {
+  color: var(--ui-focus);
+  margin-left: 3px;
+}
+.town-samples-used button[aria-pressed='true'] {
+  background: var(--ui-selected);
+}
+.town-samples-used button:disabled {
+  opacity: 0.6;
+}
+.town-place-list {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 9px;
+}
+.town-place-list button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--ui-panel);
+  color: var(--ui-text);
+  font-size: var(--ui-small);
+}
+.town-place-list button[aria-pressed='true'] {
+  background: var(--ui-selected);
+}
+.town-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 8px 0 3px;
+  padding: 8px 0;
+  border-block: 1px solid var(--ui-rule);
+}
+.town-detail strong {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+}
+.town-detail small {
+  color: var(--ui-muted);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--ui-small);
+}
+.town-detail p {
+  flex-basis: 100%;
+  margin: 0;
+}
+.town-switch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 12px 3px;
+  font-weight: 600;
+}
+.town-switch input {
+  accent-color: var(--ui-focus);
+  margin: 0;
+}
+.wp-overlay .town-street {
+  vector-effect: none;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.city-building[data-place-kind='fishMarket']:not([data-pinned='true']) {
+  fill: #ec914b;
+}
+.city-building[data-place-kind='tavern']:not([data-pinned='true']) {
+  fill: #c56081;
+}
+.city-building[data-place-kind='lookout']:not([data-pinned='true']) {
+  fill: #8db960;
+}
+.city-building[data-place-kind][data-selected='true']:not([data-pinned='true']) {
+  stroke: white;
+}
+.town-road-legend {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+}
+.wp-legend .town-road-legend i {
+  width: 16px;
+  height: 5px;
+  outline: none;
+  border-radius: 1px;
+}
+.wp-legend .town-road-legend [data-tier='main'] i {
+  height: 8px;
+}
+.wp-legend .town-road-legend [data-tier='path'] i {
+  height: 2px;
+}
+.wp-legend:has(.town-road-legend) {
+  gap: 6px 11px;
+}
+@container (max-width:400px) {
+  .wp-chart:has(.town-labels) {
+    width: min(calc(100cqw - 150px), calc(100cqh - 42px));
+  }
+  .town-labels button {
+    width: 48px;
+    font-size: 11px;
+  }
+  .wp-chart .town-labels button svg {
+    display: none;
+  }
+}
+@media (max-width: 1070px) {
+  .wp-editor[data-workspace='city'] .wp-toolbar .ui-tool:not([aria-pressed]):has(span) {
+    padding-inline: 5px;
+    gap: 4px;
+  }
+  .wp-editor[data-workspace='city']
+    .wp-toolbar
+    > .ui-tool:is([aria-label='跨河商街'], [aria-label='手绘示例'], [aria-label='商街示例'])
+    svg {
+    display: none;
+  }
+}
+@media (max-width: 880px) {
+  .wp-editor[data-workspace='city']
+    .wp-toolbar
+    > .ui-tool:is(
+      [aria-label='生成流程'],
+      [aria-label='返回地图'],
+      [aria-label='圈选新区'],
+      [aria-label='绘制道路']
+    )
+    svg {
+    display: none;
+  }
+  .wp-editor[data-workspace='city'] .wp-toolbar {
+    gap: 2px;
+  }
+  .wp-editor[data-workspace='city'] .wp-toolbar > .ui-sep {
+    margin-inline: 1px;
+  }
+}

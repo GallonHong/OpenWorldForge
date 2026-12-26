@@ -1,12 +1,20 @@
 //! Read-only planning preview. Geography is sampled in absolute XZ, including
 //! a one-column apron for slopes, lake edges and tree spacing.
 use crate::{
+    materials::Detail,
     terrain::{HeightTile, Surface, field},
     tools::{Budget, ToolError, ops::splitmix64},
 };
 
 pub const MAX_SIDE: usize = 128;
 pub const MAX_LAYERS: usize = 12;
+
+/// Stable world-space draw for a one-cell-wide strip of water-edge plants.
+/// The caller verifies the final shoreline and substrate before placement.
+pub fn reed_density(seed: u32, [x, z]: [i32; 2], density: u8) -> bool {
+    let key = (u64::from(x as u32) << 32) | u64::from(z as u32);
+    splitmix64(splitmix64(u64::from(seed) ^ 0x72656564) ^ key) % 100 < u64::from(density)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LandscapeKind {
@@ -54,6 +62,8 @@ pub struct LandscapeColumn {
     pub step: Option<u32>,
     /// Optional ground-only override selected from the registered material graph.
     pub material: Option<&'static str>,
+    /// Optional attachment to the painted surface, subject to canopy clearance.
+    pub detail: Option<Detail>,
 }
 
 #[derive(Clone, Copy, Default)]

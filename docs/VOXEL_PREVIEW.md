@@ -12,7 +12,7 @@
 
 | 类型 | 支持与限制 |
 | --- | --- |
-| Java | 现代 Anvil 地形区块的 `sections[].block_states`。支持内置 Gzip、Zlib、未压缩记录。暂不支持旧 Level 格式、LZ4 或外部 .mcc。只读当前文件中的局部窗口 |
+| Java | 现代 Anvil 的 `sections[].block_states`，以及 [1.12.x 正式版数字区块](qa/JAVA-112-AND-GRADES.md)的 `Level.Sections[].Blocks/Data/Add`。支持内置 Gzip、Zlib、未压缩记录。暂不支持中间版本的 `Level.Sections[].Palette/BlockStates`、LZ4 和外部 .mcc。独立文件只读局部窗口，完整目录另校验区域槽位和区块坐标 |
 | 基岩版 | 小端 NBT，format_version 1。按 Z 最快的顺序解码。主层为空时可显示附加层，重叠位置仅显示主层。未接入 .mcworld、LevelDB、实体或方块实体 |
 | 几何 | 按 16³ 页剔除相邻遮挡面。同状态同方向可见面合并为矩形。加载窗口外及切面外按外露处理。支持[本地贴图与资源包](RESOURCE_PACKS.md)，缺图时显示示意色。楼梯和半砖等使用局部模型。玻璃和水使用透明批次，[支持范围与近似](EDITING.md) |
 | 限额 | 请求净数据最多 16 MiB，单次解压 16 MiB，Java 合计 32 MiB。结构体积最多 1048576 格。预览各轴最多 512 格，640 页，8192 个状态（含空位），合并面与异形格共 12 万项，其中异形最多 1.2 万格。超过限制会报错 |

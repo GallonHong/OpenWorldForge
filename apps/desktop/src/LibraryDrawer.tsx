@@ -19,10 +19,13 @@ import {
   type LibraryBatchFailure,
   type LibraryFormat,
   type LibraryVersionRef,
+  type PartSource,
+  type EntranceMark,
   type ThumbnailQueue,
 } from '@owf/client';
 import { ToolButton } from '@owf/ui';
 import { clamp } from './layout';
+import { FacadeReview } from './asset-editor/FacadeReview';
 import './library.css';
 
 export const LIBRARY_DRAG_MIME = 'application/x-owf-library-ref';
@@ -97,6 +100,12 @@ export function LibraryDrawer({
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState('');
   const [failures, setFailures] = useState<LibraryBatchFailure[]>([]);
+  const [source, setSource] = useState<PartSource>();
+  const [reviewable, setReviewable] = useState<string>();
+  const [entrance, setEntrance] = useState<EntranceMark>();
+  const importing = useRef<AbortController | null>(null);
+  const [progress, setProgress] = useState<number>();
+  const [report, setReport] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [preferredHeight, setPreferredHeight] = useState<number>();
   const [windowHeight, setWindowHeight] = useState(window.innerHeight);
@@ -163,24 +172,79 @@ export function LibraryDrawer({
     setTagsDraft(selected ? selected.tags.join('，') : '');
   }, [selected?.assetId, tagsKey]);
 
+  useEffect(() => {
+    setSource(undefined);
+    setEntrance(undefined);
+    if (!open || !selectedId || !effectiveVersion) return;
+    let current = true;
+    void store.getVersion({ assetId: selectedId, version: effectiveVersion }).then(
+      ({ version }) => {
+        if (current) {
+          setSource(version.part);
+          setReviewable(
+            version.format === 'schem' ? `${version.assetId}@${version.version}` : undefined,
+          );
+          setEntrance(version.entrance);
+        }
+      },
+      (err: unknown) => {
+        if (current) setError(err instanceof Error ? err.message : String(err));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [open, store, selectedId, effectiveVersion, refresh]);
+
+  useEffect(() => () => importing.current?.abort(), []);
+
   if (!open) return null;
 
   async function importFiles(fileList: FileList | File[]) {
     const files = Array.from(fileList);
-    if (!files.length) return;
+    if (!files.length || importing.current) return;
     setError('');
     setFailures([]);
-    const result = await store.addBatch(files);
-    if (result.added.length > 0) {
-      const first = result.added[0]!;
-      setSelectedId(first.entry.assetId);
-      setSelectedVersion(first.version.version);
-      setPage(0);
-      setRefresh((n) => n + 1);
-      onNotice?.(`已添加 ${result.added.length} 项到素材库`);
-    }
-    if (result.failed.length > 0) {
+    setReport('');
+    const controller = new AbortController();
+    importing.current = controller;
+    setProgress(0);
+    try {
+      const result = await store.addBatch(files, setProgress, controller.signal);
+      const parts = result.added.filter((item) => item.version.part);
+      const latest = parts.length ? result.added.at(-1) : result.added[0];
+      if (latest) {
+        setSelectedId(latest.entry.assetId);
+        setSelectedVersion(latest.version.version);
+        setPage(0);
+        setRefresh((n) => n + 1);
+      }
+      const unknown = parts.filter((item) => item.version.part?.frontAxis === 'unknown').length;
+      const message = [
+        controller.signal.aborted ? '已停止' : '',
+        `已添加 ${result.added.length} 项到素材库`,
+        result.failed.length ? `跳过 ${result.failed.length} 项` : '',
+        parts.length ? `${parts.length} 件来源朝向与入口待核（${unknown} 件朝向未知）` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      if (parts.length || controller.signal.aborted) {
+        setReport(message);
+        if (latest) {
+          setView('all');
+          setSearch('');
+          setFormat('');
+          setActiveTag('');
+        }
+      }
       setFailures(result.failed);
+      onNotice?.(message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setRefresh((n) => n + 1);
+    } finally {
+      importing.current = null;
+      setProgress(undefined);
     }
   }
 
@@ -252,6 +316,8 @@ export function LibraryDrawer({
         setFailures([]);
       } else if (error) {
         setError('');
+      } else if (report) {
+        setReport('');
       } else if (search) {
         setSearch('');
         setPage(0);
@@ -413,7 +479,7 @@ export function LibraryDrawer({
           type="file"
           hidden
           multiple
-          accept=".schem,.litematic,.nbt,.mcstructure"
+          accept=".schem,.litematic,.nbt,.mcstructure,.owfpart.json,.jsonl"
           aria-label="添加素材到素材库"
           onChange={(e) => {
             const list = e.currentTarget.files;
@@ -425,7 +491,8 @@ export function LibraryDrawer({
           compact
           icon={Plus}
           label="＋ 添加"
-          title="将本地 .schem / .nbt / .litematic / .mcstructure 添加到跨工程素材库"
+          title="添加 .schem / .nbt / .litematic / .mcstructure 或导入 .owfpart.json 与 .jsonl（Java 来源，转换为 .schem，每文件最多 16 MiB）"
+          disabled={progress !== undefined}
           onClick={() => addRef.current?.click()}
         />
         <ToolButton
@@ -465,6 +532,26 @@ export function LibraryDrawer({
         </div>
       )}
 
+      {progress !== undefined && (
+        <div className="lib-alert" role="status">
+          <span>正在添加素材，已处理 {progress} 项</span>
+          <button
+            type="button"
+            onClick={() => importing.current?.abort()}
+            title="保留已添加的素材，在本项结束后停止"
+          >
+            停止添加
+          </button>
+        </div>
+      )}
+      {report && (
+        <div className="lib-alert" role="status">
+          <span>{report}</span>
+          <button type="button" aria-label="关闭导入统计" onClick={() => setReport('')}>
+            <X size={12} />
+          </button>
+        </div>
+      )}
       {(error || failures.length > 0) && (
         <div className="lib-alert" role="alert">
           <div>
@@ -494,7 +581,7 @@ export function LibraryDrawer({
             <div className="lib-empty">
               {search || format || activeTag || view !== 'all'
                 ? '没有符合条件的素材，可清除筛选或切换视图。'
-                : '素材库为空。点击“＋ 添加”或拖入 .schem / .nbt / .litematic / .mcstructure 文件。'}
+                : '素材库为空。点击“＋ 添加”或拖入 .schem / .nbt / .litematic / .mcstructure / .owfpart.json / .jsonl 文件。'}
             </div>
           ) : (
             items.map((entry) => {
@@ -604,12 +691,33 @@ export function LibraryDrawer({
               />
             </div>
 
+            {source && (
+              <span className="lib-size" title={source.issues.join('、') || undefined}>
+                来源朝向 {source.frontAxis === 'unknown' ? '未知' : source.frontAxis} ·
+                {entrance ? '已标入口' : '朝向与入口待核'}
+                {source.issues.length > 0 && ` · ${source.issues.length} 项来源提示`}
+              </span>
+            )}
+            {entrance && (
+              <span className="lib-size">
+                入口 {entrance.local.join(', ')} · 朝向 {entrance.face} · 通行待核
+              </span>
+            )}
+            {reviewable === `${selected.assetId}@${effectiveVersion}` && (
+              <FacadeReview
+                key={`${selected.assetId}@${effectiveVersion}`}
+                store={store}
+                entry={selected}
+                version={effectiveVersion}
+                onSaved={() => setRefresh((r) => r + 1)}
+              />
+            )}
             <div className="lib-detail-actions">
               <input
                 ref={verRef}
                 type="file"
                 hidden
-                accept=".schem,.litematic,.nbt,.mcstructure"
+                accept=".schem,.litematic,.nbt,.mcstructure,.owfpart.json"
                 aria-label="上传新版本文件"
                 onChange={(e) => {
                   const file = e.currentTarget.files?.[0];

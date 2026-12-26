@@ -102,7 +102,8 @@ test('classic tool calls and guided dispatch use identical bounded extraction ar
     };
     await withMcp34(port, secret, async (c) => {
       const names = await c.list();
-      assert.equal(names.length, 19);
+      assert.equal(names.length, 20);
+      assert.ok(names.includes('survey_area'));
       assert.ok(['observe', 'point', 'review'].every((name) => names.includes(name)));
       assert.ok(names.includes('guide_mask'));
       assert.ok(names.includes('owf_help') && names.includes('store_candidates'));
@@ -152,7 +153,7 @@ test('protocol versions, bounded frames, closed tool list and image results', as
         assert.deepEqual(discovery.result.supportedVersions, ['2026-07-28']);
         assert.equal(discovery.result.resultType, 'complete');
         const tools = (await rpc('tools/list', { _meta })).result.tools;
-        assert.equal(tools.length, 19);
+        assert.equal(tools.length, 20);
         const fields = tools.find((t) => t.name === 'point').inputSchema.properties;
         for (const key of ['positive', 'negative', 'shared']) {
           assert.deepEqual(fields[key].items, { type: 'integer', minimum: 1, maximum: 1_000_000 });
@@ -421,4 +422,88 @@ test('observation and review preserve image and full response in either MCP prof
     },
     (socket, name) => socket.end(JSON.stringify({ name, labels, pngBase64: 'YWJj' }) + '\n'),
   );
+});
+
+test('planning discovery keeps the desktop transport but rejects other domains and malformed coordinates', async () => {
+  await fixture(async (port, received) => {
+    await withMcp34(
+      port,
+      secret,
+      async (c) => {
+        const names = await c.list();
+        assert.ok(
+          [
+            'plan_context',
+            'plan_inspect',
+            'plan_style',
+            'plan_mainline',
+            'plan_landscape',
+            'plan_apply',
+            'plan_cancel',
+            'plan_undo',
+            'plan_preview',
+            'plan_asset',
+            'plan_lot',
+            'plan_places',
+          ].every((n) => names.includes(n)),
+        );
+        assert.ok(names.every((n) => n.startsWith('plan_')));
+        assert.equal((await c.call('plan_context')).name, 'plan_context');
+        const base = { batchId: 'trial', revision: 0 };
+        const route = {
+          ...base,
+          streetId: 0,
+          width: 3,
+          points: [
+            [-64, 1],
+            [63, 1],
+          ],
+        };
+        assert.deepEqual((await c.call('plan_mainline', route)).args, route);
+        assert.equal(
+          (await c.call('plan_lot', { ...base, lotId: 'l-1:0,1', action: 'skip' })).name,
+          'plan_lot',
+        );
+        const harbor = { ...base, regionId: 1, style: 'waterfront', landmarks: true };
+        const places = { ...base, kind: 'fishMarket', previewId: 'p-2', lotId: 'lot-0', limit: 1 };
+        assert.deepEqual((await c.call('plan_style', harbor)).args, harbor);
+        assert.deepEqual((await c.call('plan_places', places)).args, places);
+        for (const [name, args] of [
+          ['plan_style', { ...harbor, landmarks: 1 }],
+          ['plan_style', { ...harbor, landmarks: 'false' }],
+          ['plan_places', { ...places, kind: 'house' }],
+          ['plan_places', { ...places, limit: 101 }],
+          ['plan_places', { ...places, apply: true }],
+          ['plan_mainline', { ...route, width: 4 }],
+          [
+            'plan_mainline',
+            {
+              ...route,
+              points: [
+                [0, -65],
+                [1, 0],
+              ],
+            },
+          ],
+          [
+            'plan_mainline',
+            {
+              ...route,
+              points: [
+                [0, 1, 2],
+                [1, 0],
+              ],
+            },
+          ],
+          ['plan_apply', { ...base, opId: 'not-previewed' }],
+          ['plan_style', { ...base, regionId: 1, style: 'grid', path: 'private' }],
+          ['plan_lot', { ...base, lotId: 'line\nbreak', action: 'skip' }],
+          ['plan_asset', { ...base, assetId: 'valid', version: 0 }],
+        ])
+          assert.equal((await c.call(name, args)).error.code, 'INVALID_REQUEST');
+        assert.equal(received.length, 5);
+      },
+      'planning',
+    );
+  });
 });

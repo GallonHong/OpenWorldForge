@@ -1,3 +1,7 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { EntityDetails, legacyCopyHint } from '../extraction/EntityReport';
+import { entityReport } from '../../../../packages/client/src/extraction/entity-policy';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type {
   BrowserView,
@@ -10,6 +14,58 @@ import {
   type WorldExtraction,
 } from '../../../../packages/client/src/world-browser/extraction';
 import { checkAutoScope } from './WorldExtraction';
+import { readPoint, worldBlockLabel } from './overview';
+
+it('旧版未知方块保留 ID 和数据值，负坐标拾取不会将它们显示为空气', () => {
+  const id = 'owf:legacy_4095_11';
+  const tile = {
+    chunkX: -33,
+    chunkZ: -1,
+    status: 'loaded' as const,
+    top: Array(256).fill(64),
+    blocks: Array(256).fill(id),
+  };
+  const point = readPoint([-513, -1], new Map([['-33,-1', tile]]), new Set(['-2,-1']));
+  expect(point.label).toBe('Y 64 · 旧版未知方块 · ID 4095 · 数据值 11 · 仅供观察');
+  expect(worldBlockLabel('minecraft:stone')).toBe('minecraft:stone');
+});
+
+it('旧世界在两种工作台都说明副本目标版本，不把受限方块标为无损', () => {
+  const src: WorldExtraction = {
+    source: {
+      sourceId: 'fixture',
+      displayName: '老城',
+      platform: 'java',
+      version: '1.12.1',
+      readOnly: true,
+      dimension: 'overworld',
+    },
+    fingerprint: 'sample',
+    dataVersion: 1241,
+    cells: [[0, 1]],
+    holes: [],
+    palette: [{ id: 'minecraft:air' }, { id: 'minecraft:stone' }],
+    min: [-1, 64, -1],
+    size: [1, 1, 1],
+  };
+  expect(legacyCopyHint(src)).toContain('Java 1.12.1 → 1.20.1');
+  const geometry: WorldExtraction = {
+    ...src,
+    mode: 'lossless',
+    geometry: true,
+    restricted: [[0, '旧版方块实体']],
+  };
+  const html = renderToStaticMarkup(
+    createElement(EntityDetails, { src: geometry, report: entityReport(geometry) }),
+  );
+  expect(html).toContain('旧版复核');
+  expect(html).toContain('旧版方块实体');
+  expect(html).not.toContain('无损');
+  expect(legacyCopyHint({ ...src, dataVersion: 3465 })).toBeUndefined();
+  expect(
+    legacyCopyHint({ ...src, source: { ...src.source, sourceId: 'editor-5' } }),
+  ).toBeUndefined();
+});
 
 // Drive the real expansion and overlap checks. Only the native discovery
 // service and the immutable session reader are substituted.

@@ -10,6 +10,7 @@ import {
   type Prepared,
 } from './extracted';
 import type { XYZ } from '../voxels';
+import { importLibraryBatch, readOwfPart } from './owf-part';
 import {
   formatFromFileName,
   MAX_LIBRARY_THUMBNAIL_BYTES,
@@ -31,6 +32,7 @@ import {
   type LibraryThumbnail,
   type LibraryVersionInfo,
   type LibraryVersionRef,
+  type EntranceMark,
   type ExtractionReceipt,
   type ExtractionUndo,
 } from './types';
@@ -148,10 +150,22 @@ export interface LibraryBackend {
     version: LibraryVersionInfo,
     blob: Uint8Array,
   ): Promise<void>;
-  putEntry(entry: LibraryAssetEntry): Promise<void>;
+  putEntry(entry: LibraryAssetEntry, review?: FacadeUpdate): Promise<void>;
   putThumbnail(thumb: LibraryThumbnail): Promise<void>;
   deleteAsset(assetId: string, versions: readonly number[]): Promise<void>;
   clearThumbnails(): Promise<void>;
+}
+
+interface FacadeUpdate {
+  entrance?: EntranceMark;
+  version: number;
+  digest: string;
+  labels: string;
+}
+
+function reviewedVersion(current: LibraryVersionInfo | undefined, review: FacadeUpdate) {
+  if (!current || current.digest !== review.digest) throw new Error('复核的素材版本已失效');
+  return { ...current, facade: review.labels, entrance: structuredClone(review.entrance) };
 }
 
 /** In-memory backend for unit tests and environments without IndexedDB. */
@@ -185,7 +199,7 @@ export class MemoryLibraryBackend implements LibraryBackend {
 
   async getVersion(ref: LibraryVersionRef): Promise<LibraryVersionInfo | undefined> {
     const v = this.versions.get(versionKey(ref));
-    return v ? { ...v, ...(v.size ? { size: [...v.size] as XYZ } : {}) } : undefined;
+    return v ? structuredClone(v) : undefined;
   }
 
   async getBlob(ref: LibraryVersionRef): Promise<Uint8Array | undefined> {
@@ -207,10 +221,7 @@ export class MemoryLibraryBackend implements LibraryBackend {
     checkHead(this.entries.get(entry.assetId), version.version - 1, entry);
     if (this.versions.has(key)) throw new Error('素材版本已存在');
     this.blobs.set(key, cloneBytes(blob));
-    this.versions.set(key, {
-      ...version,
-      ...(version.size ? { size: [...version.size] as XYZ } : {}),
-    });
+    this.versions.set(key, structuredClone(version));
     this.entries.set(entry.assetId, {
       ...entry,
       tags: [...entry.tags],
@@ -219,8 +230,12 @@ export class MemoryLibraryBackend implements LibraryBackend {
     });
   }
 
-  async putEntry(entry: LibraryAssetEntry): Promise<void> {
+  async putEntry(entry: LibraryAssetEntry, review?: FacadeUpdate): Promise<void> {
     checkHead(this.entries.get(entry.assetId), entry.latestVersion, entry);
+    if (review) {
+      const key = versionKey({ assetId: entry.assetId, version: review.version });
+      this.versions.set(key, reviewedVersion(this.versions.get(key), review));
+    }
     this.entries.set(entry.assetId, {
       ...entry,
       tags: [...entry.tags],
@@ -485,15 +500,27 @@ export class IndexedDbLibraryBackend implements LibraryBackend {
     });
   }
 
-  async putEntry(entry: LibraryAssetEntry): Promise<void> {
-    await this.runTx([STORE_ASSETS], 'readwrite', async (tx) => {
-      checkHead(
-        await this.reqToPromise(tx.objectStore(STORE_ASSETS).get(entry.assetId)),
-        entry.latestVersion,
-        entry,
-      );
-      tx.objectStore(STORE_ASSETS).put(entry);
-    });
+  async putEntry(entry: LibraryAssetEntry, review?: FacadeUpdate): Promise<void> {
+    await this.runTx(
+      review ? [STORE_ASSETS, STORE_VERSIONS] : [STORE_ASSETS],
+      'readwrite',
+      async (tx) => {
+        checkHead(
+          await this.reqToPromise(tx.objectStore(STORE_ASSETS).get(entry.assetId)),
+          entry.latestVersion,
+          entry,
+        );
+        if (review) {
+          const versions = tx.objectStore(STORE_VERSIONS);
+          const key = versionKey({ assetId: entry.assetId, version: review.version });
+          const current = await this.reqToPromise<LibraryVersionInfo | undefined>(
+            versions.get(key),
+          );
+          versions.put(reviewedVersion(current, review), key);
+        }
+        tx.objectStore(STORE_ASSETS).put(entry);
+      },
+    );
   }
 
   async putThumbnail(thumb: LibraryThumbnail): Promise<void> {
@@ -671,7 +698,9 @@ export class AssetLibraryStore {
     tags: string[];
     favorite: boolean;
     size?: XYZ;
+    part?: LibraryVersionInfo['part'];
   }> {
+    if (/\.owfpart\.json$/i.test(input.name)) input = await readOwfPart(input);
     const fileName = input.name.split(/[\\/]/).pop() ?? input.name;
     const format = formatFromFileName(fileName);
     if (!format) {
@@ -702,6 +731,7 @@ export class AssetLibraryStore {
       tags,
       favorite,
       size,
+      ...(!isFileLike(input) && input.part ? { part: structuredClone(input.part) } : {}),
     };
   }
 
@@ -761,6 +791,7 @@ export class AssetLibraryStore {
       bytes: normalized.raw.byteLength,
       digest,
       createdAt: ts,
+      ...(normalized.part ? { part: normalized.part } : {}),
       ...(normalized.size ? { size: normalized.size } : {}),
     };
     const entry: LibraryAssetEntry = {
@@ -781,20 +812,12 @@ export class AssetLibraryStore {
   }
 
   /** Adds multiple files with per-item failure isolation. Never alters the active scene. */
-  async addBatch(inputs: readonly (File | LibraryAddInput)[]): Promise<LibraryBatchResult> {
-    const added: LibraryAssetDetail[] = [];
-    const failed: LibraryBatchResult['failed'] = [];
-    for (const input of inputs) {
-      try {
-        added.push(await this.addAsset(input));
-      } catch (err) {
-        failed.push({
-          name: input.name,
-          reason: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
-    return { added, failed };
+  async addBatch(
+    inputs: readonly (File | LibraryAddInput)[],
+    progress?: (count: number) => void,
+    signal?: AbortSignal,
+  ): Promise<LibraryBatchResult> {
+    return importLibraryBatch(inputs, (input) => this.addAsset(input), progress, signal);
   }
 
   /** Explicitly creates a new immutable version (`latest + 1`) on an existing asset. */
@@ -817,6 +840,7 @@ export class AssetLibraryStore {
       bytes: normalized.raw.byteLength,
       digest,
       createdAt: ts,
+      ...(normalized.part ? { part: normalized.part } : {}),
       ...(normalized.size ? { size: normalized.size } : {}),
     };
     const nextEntry: LibraryAssetEntry = {
@@ -846,6 +870,41 @@ export class AssetLibraryStore {
       throw new Error(`素材 ${entry.name} 的版本 v${clean.version} 不存在，请重新选择`);
     }
     return { entry, version, record: buildRecord(entry, version) };
+  }
+
+  /** Persist only the review. Compare the head inside the same transaction as the version update. */
+  async confirmFacade(
+    ref: LibraryVersionRef,
+    digest: string,
+    revision: number,
+    labels: string,
+    entrance?: EntranceMark,
+  ) {
+    const { entry, version } = await this.getVersion(ref);
+    if ((entry.revision ?? 0) !== revision || version.digest !== digest) {
+      throw new Error('素材已变化，请重新打开立面复核');
+    }
+    if (
+      version.format !== 'schem' ||
+      !version.size ||
+      labels.length !== version.size.reduce((a, b) => a * b, 1) ||
+      !/^[0-5]+$/.test(labels)
+    )
+      throw new Error('立面标注与素材不匹配');
+    const size = version.size;
+    if (
+      entrance &&
+      (!['+X', '-X', '+Z', '-Z'].includes(entrance.face) ||
+        entrance.local.length !== 3 ||
+        entrance.local.some((n, i) => !Number.isInteger(n) || n < 0 || n >= size[i]!))
+    ) {
+      throw new Error('入口坐标或朝向无效');
+    }
+    await this.backend.putEntry(
+      { ...entry, revision: revision + 1, updatedAt: validateTimestamp(this.now()) },
+      { version: ref.version, digest, labels, entrance: structuredClone(entrance) },
+    );
+    return revision + 1;
   }
 
   /** Rebuilds a transient `AssetPayload` on demand via `assetInput` for session placement. */

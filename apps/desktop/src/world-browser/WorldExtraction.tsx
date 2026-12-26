@@ -129,6 +129,7 @@ export function useWorldExtraction(
   tools?: {
     map: boolean;
     bedrock: boolean;
+    java112?: boolean;
     auto: (
       scope: ExtractionSelection,
     ) => Promise<Awaited<ReturnType<typeof checkAutoScope>> | undefined>;
@@ -311,7 +312,7 @@ export function useWorldExtraction(
               </select>
             </label>
           ) : (
-            <strong>Java · 无损</strong>
+            <strong>{tools.java112 ? 'Java 1.12.x · 旧版复核' : 'Java · 无损'}</strong>
           )}
           <label>
             <input
@@ -324,10 +325,14 @@ export function useWorldExtraction(
             几何识别
           </label>
           <span>
-            {modeHint[mode]}
+            {tools.java112
+              ? '歧义方块和旧方块实体仅供观察。通过核对的副本使用 Java 1.20.1 方块状态。'
+              : modeHint[mode]}
             {selection.geometry
               ? '受阻格可参与识别，含受阻格的对象不能保存。'
-              : '遇到不可迁移的实体将停止提取。'}
+              : tools.java112
+                ? '遇到受阻格将停止提取，请先预检边界。'
+                : '遇到不可迁移的实体将停止提取。'}
           </span>
         </div>
       )}
@@ -591,7 +596,7 @@ export function useWorldExtraction(
                 (district ? '请先框回此栋，再核对选区。' : '请核对选区后进入工作台。')}
             </p>
           )}
-          {district && selected && (
+          {selected && (district || !!selected.restricted) && (
             <p className="wb-district-box">
               候选边界 XYZ · ({selected.box[0].join(', ')}) 至 ({selected.box[1].join(', ')})
               {selected.restricted

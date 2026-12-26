@@ -34,7 +34,28 @@ export interface LibraryVersionRef {
   version: number;
 }
 
+/** Read-only hints from an owf-part-v1 source, never a verified entrance. */
+export interface PartSource {
+  id: string;
+  sourceFormat: 'schem' | 'litematic' | 'nbt';
+  frontAxis: '+X' | '-X' | '+Z' | '-Z' | 'unknown';
+  entryPoint: null;
+  role: string;
+  bucket: string;
+  quality: number;
+  issues: string[];
+}
+
+/** A manually picked threshold on the original blueprint, not a passability check. */
+export interface EntranceMark {
+  local: XYZ;
+  face: '+X' | '-X' | '+Z' | '-Z';
+}
 export interface LibraryVersionInfo {
+  entrance?: EntranceMark;
+  /** Confirmed local surface labels in Sponge y,z,x order. Never changes the source blob. */
+  facade?: string;
+  part?: PartSource;
   assetId: string;
   version: number;
   fileName: string;
@@ -100,6 +121,7 @@ export interface LibraryPage {
 }
 
 export interface LibraryAddInput {
+  part?: PartSource;
   name: string;
   bytes: Uint8Array;
   displayName?: string;

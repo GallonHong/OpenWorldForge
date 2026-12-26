@@ -14,6 +14,7 @@ import {
 import { bounds, pos, slot } from '../../../../packages/client/src/extraction';
 import type { SmartAction, SmartCandidate, SmartJob } from './SmartJob';
 import { annotate } from './anchor-capture';
+import { surveyArea, frameSamples, visibleSurface } from './area-survey';
 import {
   entityReport,
   trainingWarning,
@@ -51,15 +52,17 @@ type Args = {
   frameId?: string;
   x?: number;
   y?: number;
+  crossX?: number;
+  crossZ?: number;
   offset?: number;
   limit?: number;
 };
-type Message = {
+type Message<A> = {
   id: number;
   name: string;
   scope: string;
   deadline: number;
-  args: Args;
+  args: A;
   cancelled?: boolean;
 };
 export type Connection = {
@@ -155,6 +158,12 @@ export function dispatcher(job: SmartJob) {
     const { revision, batchId } = v;
     const { summary, leafTotal } = catalogue(job, v.candidates, v.saved);
     if (args.batchId && args.batchId !== batchId) throw Error('批次已切换');
+    if (name === 'survey_area')
+      return {
+        revision,
+        batchId,
+        ...surveyArea(job.blocks, job.src.min, job.src.size, args.crossX, args.crossZ),
+      };
     if (name === 'list_candidates') {
       const start = args.offset ?? 0,
         end = start + (args.limit ?? 50);
@@ -238,7 +247,9 @@ export function dispatcher(job: SmartJob) {
       const comparison = mask && args.targetId ? job.candidate(args.targetId) : undefined;
       const blocks = mask ? job.group(mask) : job.blocks;
       const source = captureSnapshot(
-        comparison ? [...new Set([...blocks, ...job.group(comparison)])] : blocks,
+        (comparison ? [...new Set([...blocks, ...job.group(comparison)])] : blocks).filter(
+          visibleSurface,
+        ),
       );
       const frame = renderCapture(source, view, {
         size: 512,
@@ -265,7 +276,7 @@ export function dispatcher(job: SmartJob) {
       if ((args.axis === undefined) !== (args.level === undefined))
         throw Error('请同时给出 axis 和 level');
       const axis = args.axis === 'X' ? 0 : args.axis === 'Y' ? 1 : 2;
-      const source = captureSnapshot(blocks);
+      const source = captureSnapshot(blocks.filter(visibleSurface));
       const frame = renderCapture(source, args.view!, {
         size: 320,
         slice: args.level === undefined ? undefined : { axis, min: args.level, max: args.level },
@@ -282,6 +293,7 @@ export function dispatcher(job: SmartJob) {
         frameId: frame.camera.frameId,
         size: frame.camera.size,
         view: args.view,
+        samples: frameSamples(frame.ids, frame.camera.size),
         pngBase64: btoa(binary),
       };
     }
@@ -408,14 +420,31 @@ export function dispatcher(job: SmartJob) {
 }
 
 export async function openGuide(job: SmartJob, expire: () => void): Promise<Connection> {
-  const channel = new Channel<Message>();
+  return openDesktopMcp(job.getSnapshot().batchId, dispatcher(job), expire);
+}
+
+// A single native bridge owns the current grant, deadlines and cancellation.
+export async function openDesktopMcp<A>(
+  batchId: string,
+  call: (name: string, args: A, signal: AbortSignal) => Promise<Record<string, unknown>>,
+  expire: () => void,
+  domain?: 'planning-preview' | 'planning-draft',
+): Promise<Connection> {
+  const channel = new Channel<Message<A>>();
   const scope = crypto.randomUUID();
   const secret = (crypto.randomUUID() + crypto.randomUUID()).replaceAll('-', '');
   const pending = new Map<number, AbortController>();
-  const call = dispatcher(job);
   let closed = false;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
   channel.onmessage = (msg) => {
     if (closed || scope !== msg.scope) return;
+    if (msg.name === '__revoked__') {
+      closed = true;
+      clearTimeout(timeout);
+      pending.forEach((c) => c.abort());
+      expire();
+      return;
+    }
     if (msg.cancelled) {
       pending.get(msg.id)?.abort();
       return;
@@ -442,9 +471,15 @@ export async function openGuide(job: SmartJob, expire: () => void): Promise<Conn
   };
   const { port, expiresAt } = await invoke<{ port: number; expiresAt: number }>(
     'extraction_mcp_open',
-    { scope, secret, channel, batchId: job.getSnapshot().batchId },
+    { scope, secret, channel, batchId, ...(domain ? { domain } : {}) },
   );
-  const timeout = setTimeout(expire, Math.max(0, expiresAt - Date.now()));
+  if (!closed)
+    timeout = setTimeout(
+      () => {
+        if (!closed) expire();
+      },
+      Math.max(0, expiresAt - Date.now()),
+    );
   return {
     info: { port, expiresAt, secret },
     close() {

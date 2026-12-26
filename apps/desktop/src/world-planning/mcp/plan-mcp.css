@@ -1,0 +1,42 @@
+.wp-mcp {
+  width: min(410px, 90vw);
+  max-height: 85dvh;
+  overflow: auto;
+  padding: 14px;
+  color: var(--ui-text);
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-edge);
+  border-radius: 6px;
+  line-height: 1.6;
+  font-size: var(--ui-small);
+}
+.wp-mcp::backdrop {
+  background: #0810179c;
+}
+.wp-mcp-row,
+.wp-mcp label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: normal;
+}
+.wp-mcp-row {
+  justify-content: space-between;
+  margin-top: 8px;
+}
+.wp-mcp-row:first-child {
+  margin-top: 0;
+}
+.wp-mcp code {
+  display: block;
+  padding: 6px 8px;
+  background: var(--ui-field);
+  user-select: text;
+}
+.wp-mcp p {
+  color: var(--ui-muted);
+  white-space: normal;
+}
+.wp-mcp label input {
+  width: auto;
+}

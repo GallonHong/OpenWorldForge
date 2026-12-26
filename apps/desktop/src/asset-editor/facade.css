@@ -1,0 +1,237 @@
+.facade-review {
+  width: min(870px, 96vw);
+  max-height: 96vh;
+  overflow: auto;
+  padding: 0;
+  background: var(--ui-panel);
+  color: var(--ui-text);
+  border: 1px solid var(--ui-rule);
+  border-radius: 8px;
+  box-shadow: 0 14px 60px #0007;
+  font: inherit;
+}
+.facade-review::backdrop {
+  background: #080d16aa;
+}
+.facade-review header,
+.facade-copy,
+.facade-faces {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.facade-review header {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--ui-rule);
+  background: var(--ui-bar);
+}
+.facade-review header strong {
+  font-size: 14px;
+}
+.facade-review header span {
+  flex: 1;
+  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.facade-review small,
+.facade-review header span,
+.facade-copy span {
+  color: var(--ui-muted);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.facade-review button:not(.tool-button) {
+  padding: 6px 10px;
+  border: 1px solid var(--ui-rule);
+  border-radius: 4px;
+  color: var(--ui-text);
+  background: var(--ui-field);
+  font: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+}
+.facade-review button:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+.facade-review button[aria-pressed='true'],
+.facade-review .facade-primary:not(:disabled),
+.facade-review button:enabled:hover {
+  border-color: var(--ui-accent);
+  background: color-mix(in srgb, var(--ui-accent) 18%, var(--ui-panel));
+}
+.facade-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 196px;
+  gap: 16px;
+  padding: 14px;
+}
+.facade-content aside,
+.facade-view {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+.facade-surface {
+  display: grid;
+  place-items: center;
+  min-height: 220px;
+  flex: 1;
+  background:
+    radial-gradient(circle, var(--ui-rule) 1px, transparent 1.1px) center/14px 14px,
+    var(--ui-field);
+  grid-template-columns: minmax(0, 1fr);
+  border: 1px solid var(--ui-rule);
+  padding: 8px;
+  border-radius: 4px;
+}
+.facade-surface canvas {
+  display: block;
+  image-rendering: pixelated;
+  cursor: crosshair;
+  outline-offset: 3px;
+}
+.facade-surface canvas[data-mode='original'],
+.facade-surface canvas[data-mode='preview'] {
+  cursor: default;
+}
+.facade-controls,
+.facade-readout,
+.facade-section {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.facade-controls {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.facade-faces {
+  gap: 2px;
+}
+.facade-faces button:not(.tool-button) {
+  padding: 6px 9px;
+}
+.facade-section {
+  min-height: 28px;
+  margin: 0 3px;
+}
+.facade-section small,
+.facade-readout small:last-child {
+  margin-left: auto;
+}
+.facade-readout {
+  height: 29px;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+.facade-readout span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.facade-readout small {
+  white-space: nowrap;
+}
+.facade-review .facade-primary:not(.tool-button):enabled {
+  background: color-mix(in srgb, var(--ui-accent) 65%, var(--ui-field));
+  border-color: var(--ui-accent);
+}
+.facade-palette {
+  display: grid;
+  grid-template-columns: repeat(9, minmax(0, 1fr));
+  gap: 6px;
+}
+.facade-palette button:not(.tool-button) {
+  flex-direction: column;
+  padding: 6px 2px;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 16px;
+  min-width: 0;
+}
+.facade-copy .facade-material {
+  color: var(--ui-text);
+}
+.facade-review footer [role='status'] {
+  color: var(--ui-text);
+}
+@media (max-width: 740px) {
+  .facade-palette {
+    grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+  }
+}
+@media (max-height: 680px) and (min-width: 741px) {
+  .facade-review {
+    max-height: 98vh;
+  }
+  .facade-content {
+    padding: 7px 10px;
+    gap: 12px;
+  }
+  .facade-content aside,
+  .facade-view {
+    gap: 4px;
+  }
+  .facade-review header {
+    padding: 4px 10px;
+  }
+  .facade-review button:not(.tool-button) {
+    padding: 3px 7px;
+  }
+  .facade-surface canvas {
+    max-height: 235px;
+    width: auto !important;
+    max-width: 100%;
+    height: auto;
+  }
+  .facade-review .facade-palette button:not(.tool-button) {
+    padding: 3px 0;
+  }
+  .facade-review footer {
+    padding: 6px 10px;
+    gap: 5px;
+  }
+}
+.facade-role {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.facade-role i {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+.facade-role span {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.facade-review footer {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--ui-rule);
+}
+.facade-copy button {
+  margin-left: auto;
+}
+@media (max-width: 600px) {
+  .facade-content {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .facade-content aside {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .facade-content aside strong {
+    grid-column: 1/-1;
+  }
+}

@@ -25,7 +25,12 @@ import './resources.css';
 
 type Layer = { pack: ResourcePack; enabled: boolean };
 type Viewer = RefObject<ReturnType<typeof createViewport> | null>;
-export function useResources(data: VoxelPreview | undefined, viewer: Viewer, desktop: boolean) {
+export function useResources(
+  data: VoxelPreview | undefined,
+  viewer: Viewer,
+  desktop: boolean,
+  needIcons = false,
+) {
   const [versions, setVersions] = useState<string[]>([]);
   const [version, selectVersion] = useState('');
   const [layers, setLayers] = useState<Layer[]>([]);
@@ -71,11 +76,11 @@ export function useResources(data: VoxelPreview | undefined, viewer: Viewer, des
     }
   }
   useEffect(() => {
-    if (data && version && !started.current && !reading) {
+    if ((data || needIcons) && version && !started.current && !reading) {
       started.current = true;
       void add(() => vanillaPack(version));
     }
-  }, [data, version, reading]);
+  }, [data, needIcons, version, reading]);
   useEffect(() => {
     setReport(undefined);
     setMapping(false);

@@ -24,6 +24,16 @@ const call = async (name, input) => {
   return { batchId: 'local.123', revision: 15, candidates, total: 39, nextOffset: 25 };
 };
 const help = (query) => guidedCall('owf_help', { query }, tools, call);
+test('area survey uses world coordinates, never guesses a building or a write', async () => {
+  const { actions } = await help('调研街区道路与水岸 X=-32 Z=24');
+  assert.deepEqual(
+    actions.map((a) => a.arguments),
+    [
+      { action: 'survey_area', input: { crossX: -32, crossZ: 24 } },
+      { action: 'capture_slice', input: { view: 'top' } },
+    ],
+  );
+});
 test('tool discovery supplies current grant and exact eligible targets without writing', async () => {
   for (const query of ['把这排店铺加入素材库', '把商铺入库', 'store shops']) {
     const { actions } = await help(query);

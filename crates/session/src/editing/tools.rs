@@ -24,8 +24,28 @@ fn explain(error: ToolError) -> &'static str {
     }
 }
 
+/// Anvil previews can show approximations and reserved slots. A visible
+/// palette index alone cannot authorize copying or changing one in a project.
+pub(crate) fn java_loss(world: &Volume, at: Point) -> Option<&'static str> {
+    if world.source == "java" {
+        world.extraction_losses.get(at).copied()
+    } else {
+        None
+    }
+}
+
 pub(super) fn known(world: &Volume, at: Point) -> Option<u16> {
-    if world.entity_cells.contains(&at) {
+    known_cell(world, at, None)
+}
+
+fn known_cell(
+    world: &Volume,
+    at: Point,
+    managed: Option<&BTreeMap<Point, entity::EntityPayload>>,
+) -> Option<u16> {
+    if java_loss(world, at).is_some()
+        || (world.entity_cells.contains(&at) && !managed.is_some_and(|m| m.contains_key(&at)))
+    {
         return None;
     }
     let existing = world.grid.get(at).copied();
@@ -102,20 +122,7 @@ pub(super) fn known_allowing_managed(
     managed: &BTreeMap<Point, entity::EntityPayload>,
     at: Point,
 ) -> Option<u16> {
-    if world.entity_cells.contains(&at) && !managed.contains_key(&at) {
-        return None;
-    }
-    let existing = world.grid.get(at).copied();
-    let [x, y, z] = at;
-    let loaded = match world.source {
-        "demo" => (-64..64).contains(&x) && (-64..64).contains(&z) && (0..128).contains(&y),
-        "java" => world.known_pages.contains(&split(at).0),
-        project_origin::JAVA_SOURCE | project_origin::BEDROCK_SOURCE => {
-            project_origin::contains(world, at)
-        }
-        _ => existing.is_some(),
-    };
-    loaded.then_some(existing.unwrap_or(0))
+    known_cell(world, at, Some(managed))
 }
 fn source_with_entities(
     world: &Volume,
@@ -761,6 +768,11 @@ impl Patch {
             .collect::<Result<Vec<_>>>()?;
         let mut ent_coords = BTreeSet::new();
         for (at, _) in &self.entity_writes {
+            // Entity replacement normally bypasses known() below. A history
+            // entry cannot turn a lossy Anvil cell into a managed payload.
+            if let Some(reason) = java_loss(world, *at) {
+                return Err(reason);
+            }
             if !ent_coords.insert(*at) {
                 return Err("工程方块实体坐标重复");
             }
@@ -804,6 +816,9 @@ impl Patch {
         if let Some(sec_writes) = &self.secondary_writes {
             for &[x, y, z, flag] in sec_writes {
                 let at = [x, y, z];
+                if let Some(reason) = java_loss(world, at) {
+                    return Err(reason);
+                }
                 secondary_water.push((at, flag != 0));
                 if !cells.contains(&at) {
                     cells.push(at);

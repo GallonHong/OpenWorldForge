@@ -103,6 +103,23 @@ test('partial checkpoints never claim unknown slots and restore only matching co
   expect(centers.length).toBe(4);
   expect(s).toMatchObject({ done: 3, restored: 0 });
 });
+
+test('rebuilds cached barrier tops once and restores only the marker-free surface revision', async () => {
+  const disk = store();
+  const stale = region.chunks.map(([x, z]) => summarize(tile(x, z, 'minecraft:barrier'), color));
+  await disk.save('v3/main/abc/-1,-1', stale);
+  const scan = vi.fn(async (x: number, z: number) => windowAt(x, z));
+  let restored = 0;
+  const run = () => runner(region, scan, disk, (state) => (restored = state.restored)).run();
+  await run();
+  expect(restored).toBe(0);
+  expect(scan).toHaveBeenCalledTimes(2);
+  expect(await disk.read('v4/main/abc/-1,-1')).toHaveLength(3);
+  await run();
+  expect(restored).toBe(3);
+  expect(scan).toHaveBeenCalledTimes(2);
+});
+
 test('foreground interrupts the background window without losing it and pause really waits', async () => {
   let calls = 0;
   let s: SurveyState | undefined;

@@ -1,4 +1,8 @@
 {
+  "survey_area": {
+    "description": "只读调研已授权选区的河岸、街道和山坡。返回最高可见方块、高差、材料统计、穿过交点的 X 与 Z 断面。可选 crossX、crossZ 为世界坐标，默认选区中心。无需建筑候选。",
+    "args": { "crossX": "coordinate?", "crossZ": "coordinate?" }
+  },
   "list_candidates": {
     "description": "列出当前范围内的候选、批次号和修订号。写操作必须沿用此次返回的 batchId 与 revision。",
     "args": {

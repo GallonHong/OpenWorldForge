@@ -1,3 +1,4 @@
+import { legacyPlaceholder } from '../../../../packages/client/src/world-browser/java-legacy';
 import type { Marker } from '../../../../packages/client/src/world-browser/preflight';
 import type { ExtractionBox } from '../../../../packages/client/src/world-browser/extraction';
 import type {
@@ -35,6 +36,11 @@ export const legend = {
   unsupported: ['不支持', '#cb9240'],
 } as const;
 
+export function worldBlockLabel(id: string) {
+  const match = legacyPlaceholder.exec(id);
+  return match ? `旧版未知方块 · ID ${match[1]} · 数据值 ${match[2]} · 仅供观察` : id;
+}
+
 export function readPoint(
   [x, z]: Pair,
   tiles: ReadonlyMap<string, MapTile>,
@@ -69,7 +75,7 @@ export function readPoint(
   else if (top === undefined || !Number.isFinite(top)) label = '尚未读';
   else label = 'Y ' + top + (color?.toLowerCase() === legend.water[1] ? ' · 水面' : '');
   const id = tile?.blocks?.[offset];
-  if (id && top !== air) label += ' · ' + id;
+  if (id && top !== air) label += ' · ' + worldBlockLabel(id);
   return { label, chunkX, chunkZ, regionX, regionZ, diagnostic: tile?.diagnostic };
 }
 

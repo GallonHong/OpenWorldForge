@@ -1,0 +1,137 @@
+{
+  "plan_context": {
+    "description": "先查询草稿修订、授权、种子、分区、道路和已绑定素材版本。用 plan_inspect 看街巷等级与设施统计，plan_places 看实际选址，plan_routes 比较高差与挖填。无世界写权限。",
+    "args": {}
+  },
+  "plan_inspect": {
+    "description": "只读检查草稿或 previewId 候选。返回分级道路、地块、入口、码头与生活设施统计、冲突和保护摘要。offset 从 0 开始，详情用 plan_places 或 plan_routes。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "previewId": "id?",
+      "offset": "offset?",
+      "limit": "limit?"
+    }
+  },
+  "plan_preview": {
+    "description": "在同一 Rust 规划器中重算当前草稿或已有预览，核对确定性结果、保留清单、逐格差异、诊断和重算页。替换上次预览，不应用。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "previewId": "id?"
+    }
+  },
+  "plan_style": {
+    "description": "按 plan_context 的 regionId 预览。waterfront 是滨水渔港，hillside 是依山城镇，oldtown 是老街，grid 是方格。paving 选 town 可按道路等级铺装。需要自动生活设施时传 landmarks=true，仅切换风格会保留原开关。使用原轮廓，能否落地请查 plan_places 和诊断。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "previewId": "id?",
+      "regionId": "planId",
+      "style": "planStyle",
+      "spacing": "planSpacing?",
+      "lotWidth": "planLot?",
+      "depth": "planLot?",
+      "paving": "planPaving?",
+      "landmarks": "planToggle?"
+    }
+  },
+  "plan_mainline": {
+    "description": "预览一条主线。streetId 已存在则改该线，否则新增。points 是从西向东 X、从北向南 Z 的折点数组，宽度为奇数。自动模式将切换为半自动。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "previewId": "id?",
+      "streetId": "planId",
+      "width": "planWidth",
+      "points": "planLine"
+    }
+  },
+  "plan_landscape": {
+    "description": "在既有轮廓内预览调整。regionId 指向山地时传 height，林区传 density，湖区传 waterLevel 或 depth。保留轮廓、孔洞、种子、材质图和其他区域。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "previewId": "id?",
+      "regionId": "planId",
+      "height": "planHeight?",
+      "density": "planDensity?",
+      "waterLevel": "planLevel?",
+      "depth": "planDepth?"
+    }
+  },
+  "plan_apply": {
+    "description": "仅明确开放草稿写入后可用。把已预览且通过检查的方案加入独立草稿历史，不保存、不写入世界。opId 为本次唯一操作号，重试须完全相同。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "previewId": "id",
+      "opId": "id"
+    }
+  },
+  "plan_cancel": {
+    "description": "丢弃指定的待应用预览，不改草稿或已提交的历史。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "previewId": "id",
+      "opId": "id"
+    }
+  },
+  "plan_undo": {
+    "description": "仅撤销本授权刚应用的最后一次变更。要求当前修订未被手工改动，不能撤销玩家操作。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "opId": "id"
+    }
+  },
+  "plan_lot": {
+    "description": "从 plan_inspect 或 plan_places 的真实 lotId 预览跳过或重试落位。已保留建筑不可跳过。无关联地块的码头不能据距离猜测归属。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "previewId": "id?",
+      "lotId": "planLotId",
+      "action": "planLotAction"
+    }
+  },
+  "plan_asset": {
+    "description": "按精确 ID 和版本检查已绑定素材或本次结果中的内置设施，返回落点、地块、入口与接路信息，区分来源，不查询个人素材库。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "previewId": "id?",
+      "assetId": "id",
+      "version": "planVersion",
+      "offset": "offset?",
+      "limit": "limit?"
+    }
+  },
+  "plan_places": {
+    "description": "只读查询设施和已关联的地块、店铺及入口。kind 可选 pier 码头、fishMarket 鱼市、tavern 酒馆或 lookout 观景台。水平格距和高差仅是现场证据。regionId 按原生分区编号过滤，包括没有地块的码头。查看候选时传 previewId，按 nextOffset 翻页。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "previewId": "id?",
+      "kind": "planPlaceKind?",
+      "regionId": "planId?",
+      "lotId": "planLotId?",
+      "offset": "offset?",
+      "limit": "limit?"
+    }
+  },
+  "plan_routes": {
+    "description": "只读比较路线。按 routeId 或 tier（main 主路、lane 支巷、path 步道、pier 码头、unspecified 未分级）筛选。order 可用 gentle 找平缓路线、earthwork 找局部挖填较浅的路线、steep 复核陡段、plan 按原顺序。返回两端 XYZ、步差、累计升降和回头弯，不传整条点列。用 previewId 查询候选，按 nextOffset 翻页。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "previewId": "id?",
+      "routeId": "id?",
+      "tier": "id?",
+      "order": "id?",
+      "offset": "offset?",
+      "limit": "limit?"
+    }
+  }
+}

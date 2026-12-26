@@ -1,5 +1,6 @@
 import { pos, type Snapshot } from '../../../../packages/client/src/extraction';
 import type { EntityReport } from '../../../../packages/client/src/extraction/entity-policy';
+import { java112World } from '../../../../packages/client/src/world-browser/java-legacy';
 import { extractionModes } from '../../../../packages/client/src/world-browser/extraction';
 
 export const modeHint = {
@@ -8,6 +9,13 @@ export const modeHint = {
   training: '仅保留方块与状态，不带实体内容。仅手动导出，不入库、不启动训练。',
 };
 
+export function legacyCopyHint(src: Snapshot) {
+  const version = java112World(src);
+  return version
+    ? `Java ${version} → 1.20.1 独立副本。旧方块实体和歧义方块仅供观察，含受阻格不能保存。`
+    : undefined;
+}
+
 export function EntityDetails({ src, report }: { src: Snapshot; report: EntityReport }) {
   if (!src.mode) return null;
   const types = new Map(report.types);
@@ -15,8 +23,8 @@ export function EntityDetails({ src, report }: { src: Snapshot; report: EntityRe
   const count = restricted.length + stripped.length;
   const summary = (
     <span data-restricted={restricted.length} data-stripped={stripped.length}>
-      {extractionModes[src.mode]} · 实体 {retained} · 简化 {stripped.length} · 受阻{' '}
-      {restricted.length}
+      {java112World(src) ? '旧版复核' : extractionModes[src.mode]} · 实体 {retained} · 简化{' '}
+      {stripped.length} · 受阻 {restricted.length}
     </span>
   );
   if (!count) return summary;

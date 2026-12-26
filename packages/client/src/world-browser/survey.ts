@@ -162,7 +162,8 @@ export class SurfaceSurvey {
   private async index(r: SurfaceRegion) {
     const [x, z] = r.region;
     if (r.diagnostic) this.fail(r.diagnostic);
-    const key = r.fingerprint ? 'v3/main/' + r.fingerprint + '/' + chunkKey(x, z) : '';
+    // v4 skips invisible barrier/light markers in the shared native surface scan.
+    const key = r.fingerprint ? 'v4/main/' + r.fingerprint + '/' + chunkKey(x, z) : '';
     let previous: Stamp[] = [];
     if (this.cache && key) {
       try {

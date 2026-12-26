@@ -84,6 +84,7 @@ fn window(
                 | UNSUPPORTED_SECTION
                 | NO_SECTIONS
                 | RUNTIME
+                | crate::legacy_java::UNSUPPORTED
                 | "仅支持含 sections 的现代 Java 地形区块"),
             ) => ("unsupported", Some(reason)),
             Err(reason) => ("corrupted", Some(reason)),
@@ -141,7 +142,8 @@ pub fn java_window(
         }
     }
     let mut remaining = 32usize * 1024 * 1024;
-    window(center, "java", &cancelled, |at, world| {
+    let mut neighbours = Vec::new();
+    let mut result = window(center, "java", &cancelled, |at, world| {
         let Some(record) = slots.get(&at) else {
             return Ok(false);
         };
@@ -167,13 +169,18 @@ pub fn java_window(
             return Err("Java 压缩区块存在尾随数据");
         }
         let mut seen = BTreeSet::new();
-        chunk(world, &data, &mut seen)?;
+        let pending = chunk(world, &data, &mut seen)?;
         if !seen.contains(&at) {
             return Err("Java 区块 xPos/zPos 与区域索引不符");
         }
         if !world.known_pages.iter().any(|&[x, _, z]| [x, z] == at) {
             return Err("区块不含可识别的方块数据");
         }
+        neighbours.extend(pending);
         Ok(true)
-    })
+    })?;
+    check(&cancelled)?;
+    crate::legacy_java::resolve(&mut result.volume, neighbours)?;
+    check(&cancelled)?;
+    Ok(result)
 }

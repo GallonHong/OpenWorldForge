@@ -47,7 +47,7 @@ import {
   entityReport,
   trainingWarning,
 } from '../../../../packages/client/src/extraction/entity-policy';
-import { EntityDetails, modeHint } from './EntityReport';
+import { EntityDetails, legacyCopyHint, modeHint } from './EntityReport';
 import { BenchmarkWorkbench, BenchBar, useBenchmark } from './Benchmark';
 import './smart-studio.css';
 
@@ -78,6 +78,7 @@ export function SmartStudio({ src, library, onClose, blind }: Props) {
   }
   const remembered = useRef(new Map<string, string>());
   const training = src.mode === 'training';
+  const legacyHint = legacyCopyHint(src);
   const grantText = training
     ? '授权整个提取窗口，可调整候选和撤回本批，禁止入库。关闭工作台或停用 MCP 即撤权。'
     : '授权整个提取窗口，可自动入库和撤回本批。关闭工作台或停用 MCP 即撤权。';
@@ -340,11 +341,12 @@ export function SmartStudio({ src, library, onClose, blind }: Props) {
               onClick={toggleMcp}
             />
           </div>
-          {src.mode && (
+          {(src.mode || legacyHint) && (
             <div className="smart-row smart-policy">
-              <EntityDetails src={src} report={entityReport(src)} />
+              {src.mode && <EntityDetails src={src} report={entityReport(src)} />}
               <span>
-                {modeHint[src.mode]} {!!src.restricted?.length && '红色方块受阻，仅可识别。'}
+                {legacyHint ?? (src.mode && modeHint[src.mode])}{' '}
+                {!!src.restricted?.length && '红色方块受阻，仅可识别。'}
               </span>
             </div>
           )}
@@ -706,7 +708,7 @@ export function SmartStudio({ src, library, onClose, blind }: Props) {
                   ? '含受阻方块，不能导出'
                   : training
                     ? '仅导出几何结构，实体内容已去除'
-                    : '保存独立结构副本，不覆盖原地图'
+                    : (legacyHint ?? '保存独立结构副本，不覆盖原地图')
               }
               onClick={() =>
                 active &&

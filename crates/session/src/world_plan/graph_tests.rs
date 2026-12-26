@@ -3,6 +3,8 @@ use crate::editing::generation::Clock;
 use owf_world::materials::EDGES;
 use serde_json::{Value, json};
 
+mod editable;
+
 fn rect(x: i32, z: i32, w: i32, d: i32) -> Value {
     json!([[x, z], [x + w, z], [x + w, z + d], [x, z + d]])
 }
@@ -148,9 +150,12 @@ fn invalid_graph_or_superseded_request_does_not_replace_the_cache() {
 
 #[test]
 fn map_mesh_and_java_copy_agree_on_ground_coordinates_and_material_counts() {
+    check_material_outputs(|| doc(&[brush(-48)]));
+}
+
+fn check_material_outputs(draft: impl Fn() -> Document) {
     let cache = PlanCache::default();
     let stop = Stop::default();
-    let draft = || doc(&[brush(-48)]);
     let map = cache.map(draft(), &stop).unwrap();
     let mesh = serde_json::to_value(cache.mesh(draft(), &stop).unwrap()).unwrap();
     let copy = cache.blueprint(draft(), &stop).unwrap();

@@ -81,7 +81,11 @@ impl Editor {
             || false,
         )
         .map_err(|e| match e {
-            ToolError::UnknownBlock { at } => ("选区包含未载入的格子或受保护的方块实体", Some(at)),
+            ToolError::UnknownBlock { at } => (
+                tools::java_loss(&self.current, at)
+                    .unwrap_or("选区包含未载入的格子或受保护的方块实体"),
+                Some(at),
+            ),
             ToolError::ScanBudgetExceeded { .. } => ("组合选区累计扫描超过 262,144 格", None),
             ToolError::OutputBudgetExceeded { .. } => ("选区超过 65,536 格", None),
             _ => ("选区请求无效或已取消", None),

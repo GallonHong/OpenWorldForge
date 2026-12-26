@@ -20,6 +20,12 @@
       "items": {
         "$ref": "#/$defs/region"
       }
+    },
+    "city": {
+      "$ref": "#/$defs/city"
+    },
+    "nature": {
+      "$ref": "#/$defs/nature"
     }
   },
   "$defs": {
@@ -129,6 +135,454 @@
       }
     },
     "materialGraph": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/fixedGraph"
+        },
+        {
+          "$ref": "#/$defs/editableGraph"
+        }
+      ]
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "cell": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "integer",
+        "minimum": -64,
+        "maximum": 63
+      }
+    },
+    "naturePoint": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "prefixItems": [
+        {
+          "type": "integer",
+          "minimum": -64,
+          "maximum": 63
+        },
+        {
+          "type": "integer",
+          "minimum": -2048,
+          "maximum": 2048
+        },
+        {
+          "type": "integer",
+          "minimum": -64,
+          "maximum": 63
+        }
+      ]
+    },
+    "sweep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "curve", "points", "radius", "clearance", "material"],
+      "properties": {
+        "mode": {
+          "enum": ["cut", "fill"]
+        },
+        "curve": {
+          "enum": ["linear", "smooth"]
+        },
+        "points": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/naturePoint"
+          }
+        },
+        "radius": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
+        },
+        "clearance": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "material": {
+          "enum": ["stone", "andesite", "dirt"]
+        }
+      }
+    },
+    "nature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bindings", "keep", "locks", "reeds"],
+      "properties": {
+        "bindings": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["forest", "mountain", "origin"],
+            "properties": {
+              "forest": {
+                "$ref": "#/$defs/u32"
+              },
+              "mountain": {
+                "$ref": "#/$defs/u32"
+              },
+              "origin": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "type": "integer",
+                  "minimum": -64,
+                  "maximum": 64
+                }
+              }
+            }
+          }
+        },
+        "keep": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/naturePoint"
+          },
+          "uniqueItems": true
+        },
+        "locks": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 12,
+          "items": {
+            "$ref": "#/$defs/u32"
+          },
+          "uniqueItems": true
+        },
+        "reeds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "sweep": {
+          "$ref": "#/$defs/sweep"
+        }
+      }
+    },
+    "cityZone": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["regionId", "style", "spacing", "lotWidth", "depth", "paving"],
+      "properties": {
+        "regionId": {
+          "$ref": "#/$defs/u32"
+        },
+        "style": {
+          "enum": ["grid", "waterfront", "hillside", "oldtown"]
+        },
+        "spacing": {
+          "type": "integer",
+          "minimum": 12,
+          "maximum": 64
+        },
+        "lotWidth": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 48
+        },
+        "depth": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 48
+        },
+        "paving": {
+          "enum": ["stone", "brick", "gravel", "town"]
+        },
+        "landmarks": {
+          "type": "boolean"
+        }
+      }
+    },
+    "cityStreet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "points", "width"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/u32"
+        },
+        "points": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/cell"
+          }
+        },
+        "width": {
+          "enum": [1, 3, 5, 7, 9, 11, 13]
+        },
+        "bridge": {
+          "type": "boolean"
+        }
+      },
+      "if": {
+        "required": ["bridge"],
+        "properties": {
+          "bridge": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "width": {
+            "const": 13
+          },
+          "points": {
+            "type": "array",
+            "maxItems": 2
+          }
+        }
+      }
+    },
+    "cityShop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "digest", "name", "size", "entrance", "palette", "blocks"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "digest": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9:_-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?=.*\\S)[^\\x00-\\x1f\\x7f-\\x9f]+$"
+        },
+        "size": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 128
+          }
+        },
+        "entrance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["local", "face"],
+          "properties": {
+            "local": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 127
+              }
+            },
+            "face": {
+              "enum": ["+X", "-X", "+Z", "-Z"]
+            }
+          }
+        },
+        "palette": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8192,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^minecraft:[a-z0-9_./-]+(\\[[^\\s\\[\\]]+\\])?$"
+          }
+        },
+        "blocks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 65536,
+          "items": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "prefixItems": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 127
+              },
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 127
+              },
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 127
+              },
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8191
+              }
+            ]
+          }
+        }
+      }
+    },
+    "city": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "width", "zones", "streets", "assets"],
+      "properties": {
+        "mode": {
+          "enum": ["auto", "semi", "manual"]
+        },
+        "width": {
+          "enum": [3, 5, 7, 9, 11, 13]
+        },
+        "zones": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "$ref": "#/$defs/cityZone"
+          }
+        },
+        "streets": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/cityStreet"
+          }
+        },
+        "assets": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/cityShop"
+          }
+        },
+        "omit": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[\\x21-\\x7e]+$"
+          },
+          "uniqueItems": true
+        },
+        "pins": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "type": "object",
+            "required": ["lotId", "assetId", "version", "origin", "rotation"],
+            "additionalProperties": false,
+            "properties": {
+              "lotId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[\\x21-\\x7e]+$"
+              },
+              "assetId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "origin": {
+                "$ref": "#/$defs/naturePoint"
+              },
+              "rotation": {
+                "enum": [0, 90, 180, 270]
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "mode": {
+            "enum": ["semi", "manual"]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "streets": {
+            "type": "array",
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "materialPool": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "required": ["id", "weight"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "enum": [
+              "minecraft:stone",
+              "minecraft:andesite",
+              "minecraft:cobblestone",
+              "minecraft:mossy_cobblestone",
+              "minecraft:dirt",
+              "minecraft:grass_block",
+              "minecraft:sand",
+              "minecraft:snow_block"
+            ]
+          },
+          "weight": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000
+          }
+        }
+      }
+    },
+    "fixedGraph": {
       "type": "object",
       "additionalProperties": false,
       "required": ["version", "enabled", "seed", "minSlope", "bypass", "edges", "pool"],
@@ -165,31 +619,204 @@
           }
         },
         "pool": {
+          "$ref": "#/$defs/materialPool"
+        }
+      }
+    },
+    "nodeId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+    },
+    "materialNode": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "kind"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/nodeId"
+            },
+            "kind": {
+              "enum": ["height", "range", "invert"]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "kind"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/nodeId"
+            },
+            "kind": {
+              "enum": ["output"]
+            },
+            "vegetation": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "decoration": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "kind", "min"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/nodeId"
+            },
+            "kind": {
+              "enum": ["slope"]
+            },
+            "min": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 90
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "kind", "min", "max"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/nodeId"
+            },
+            "kind": {
+              "enum": ["altitude"]
+            },
+            "min": {
+              "type": "integer",
+              "minimum": -2048,
+              "maximum": 2048
+            },
+            "max": {
+              "type": "integer",
+              "minimum": -2048,
+              "maximum": 2048
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "kind", "scale", "threshold"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/nodeId"
+            },
+            "kind": {
+              "enum": ["noise"]
+            },
+            "scale": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 128
+            },
+            "threshold": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "kind", "op"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/nodeId"
+            },
+            "kind": {
+              "enum": ["mix"]
+            },
+            "op": {
+              "enum": ["and", "or", "subtract"]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "kind", "pool"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/nodeId"
+            },
+            "kind": {
+              "enum": ["palette"]
+            },
+            "pool": {
+              "$ref": "#/$defs/materialPool"
+            }
+          }
+        }
+      ]
+    },
+    "editableGraph": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "enabled", "seed", "nodes", "edges"],
+      "properties": {
+        "version": {
+          "const": 2
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "seed": {
+          "$ref": "#/$defs/u32"
+        },
+        "nodes": {
           "type": "array",
-          "maxItems": 8,
+          "minItems": 1,
+          "maxItems": 32,
           "items": {
+            "$ref": "#/$defs/materialNode"
+          },
+          "contains": {
             "type": "object",
-            "required": ["id", "weight"],
-            "additionalProperties": false,
+            "required": ["kind"],
             "properties": {
-              "id": {
-                "enum": [
-                  "minecraft:stone",
-                  "minecraft:andesite",
-                  "minecraft:cobblestone",
-                  "minecraft:mossy_cobblestone",
-                  "minecraft:dirt",
-                  "minecraft:grass_block",
-                  "minecraft:sand",
-                  "minecraft:snow_block"
-                ]
-              },
-              "weight": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 1000
+              "kind": {
+                "const": "output"
               }
             }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        "edges": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 64,
+          "items": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/nodeId"
+              },
+              {
+                "$ref": "#/$defs/nodeId"
+              },
+              {
+                "enum": ["height", "a", "b", "mask", "material"]
+              }
+            ]
           }
         }
       }

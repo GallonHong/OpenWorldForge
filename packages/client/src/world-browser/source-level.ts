@@ -1,5 +1,6 @@
-import { read } from 'nbtify';
+import { Int32, read } from 'nbtify';
 import { MUtf8Decoder } from 'mutf-8';
+import { java112Release } from './java-legacy';
 import { checkJavaCompound, inflateSchematic } from '../archivox/nbt-limits';
 
 // Browser adaptation of tools/arnis/bedrock-db.mjs skipLeNbtPayload.
@@ -96,18 +97,27 @@ export async function readLevel(
   const data = (java ? (root.Data ?? root) : root) as Record<string, unknown>;
   const versionName = (data.Version as { Name?: string } | undefined)?.Name;
   const bedrockVersion = data.lastOpenedWithVersion;
+  const dataVersion = data.DataVersion instanceof Int32 ? Number(data.DataVersion) : undefined;
+  const legacy = java ? java112Release(dataVersion) : undefined;
   const version = java
-    ? typeof versionName === 'string' && versionName
-      ? versionName
-      : Number.isInteger(Number(data.DataVersion))
-        ? 'DataVersion ' + Number(data.DataVersion)
-        : '未知 Java 版本'
+    ? (legacy ??
+      (typeof versionName === 'string' && versionName
+        ? versionName
+        : Number.isInteger(dataVersion)
+          ? 'DataVersion ' + dataVersion
+          : '未知 Java 版本'))
     : Array.isArray(bedrockVersion) &&
         bedrockVersion.length >= 3 &&
         bedrockVersion.every((v) => Number.isInteger(Number(v)))
       ? bedrockVersion.slice(0, 3).join('.')
       : 'StorageVersion ' + storage;
-  if (java && !data.DataVersion) warnings.push('缺少 Java DataVersion，仅尝试读取现代 Anvil 区块');
+  if (legacy) {
+    warnings.push('旧版数字 ID 按区块读取。歧义方块和旧方块实体仅供观察，请在「预检边界」中复核。');
+    if (versionName && versionName !== legacy)
+      warnings.push('世界版本名与 DataVersion 不一致，按区块数据判断');
+  }
+  if (java && (!dataVersion || dataVersion < 0))
+    warnings.push('缺少有效的 Java DataVersion，按各区块自身的版本和格式读取');
   if (!java && data.StorageVersion !== undefined && Number(data.StorageVersion) !== storage)
     throw new Error('基岩存储版本与文件头不一致');
   const spawn: [number, number] = [Number(data.SpawnX), Number(data.SpawnZ)];
@@ -117,14 +127,10 @@ export async function readLevel(
   }
   const name = typeof data.LevelName === 'string' ? data.LevelName.trim().slice(0, 128) : '';
   if (!name && !data.DataVersion && !data.StorageVersion) throw new Error('缺少世界名称和版本信息');
-  const dataVersion = Number(data.DataVersion);
   return {
     version,
     spawn,
     name,
-    dataVersion:
-      java && Number.isInteger(dataVersion) && dataVersion > 0 && dataVersion <= 2147483647
-        ? dataVersion
-        : undefined,
+    dataVersion: java && dataVersion !== undefined && dataVersion > 0 ? dataVersion : undefined,
   };
 }

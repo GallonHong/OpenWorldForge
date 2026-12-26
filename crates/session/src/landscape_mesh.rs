@@ -1,13 +1,16 @@
 //! Full-resolution planning snapshot. No project, history or write permissions.
 use crate::{block_eligibility::default_material, voxels};
 use owf_formats::Volume;
-use owf_world::{landscape::LandscapeColumn, terrain::Surface};
+use owf_world::{landscape::LandscapeColumn, materials::Detail, terrain::Surface};
 
 const SIDE: usize = 128;
 const ORIGIN: i32 = -64;
 const MAX_BLOCKS: usize = 2_097_152;
 const CANCELLED: &str = "已取消世界规划三维预览";
 const CARDINAL: [(isize, isize); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+// Moss carpets use the partial-block path in voxels::render_cached.
+const MAX_CARPETS: usize = 12_000;
+const TOO_MANY_CARPETS: &str = "苔藓地毯超过 12,000 格，请降低装饰密度或缩小范围";
 
 fn at(i: usize, y: i32) -> [i32; 3] {
     [ORIGIN + (i % SIDE) as i32, y, ORIGIN + (i / SIDE) as i32]
@@ -17,6 +20,77 @@ fn neighbour(i: usize, dx: isize, dz: isize) -> Option<usize> {
     let x = (i % SIDE).checked_add_signed(dx)?;
     let z = (i / SIDE).checked_add_signed(dz)?;
     (x < SIDE && z < SIDE).then_some(x + z * SIDE)
+}
+
+fn trunk_top(i: usize, ground: i32) -> Option<i32> {
+    let [x, _, z] = at(i, ground);
+    ground.checked_add(3 + ((x ^ z) & 1))
+}
+
+fn supported(c: LandscapeColumn, detail: Detail) -> bool {
+    !c.protected
+        && !c.reserved
+        && !c.road
+        && !c.leak
+        && !c.tree
+        && c.step.is_some()
+        && c.surface.is_some_and(|s| s.water().is_none())
+        && c.material.is_some_and(|id| detail.supports(id))
+}
+
+// Reserve the potential crown at the same heights as canopy(), including a
+// corner clipped by neighbouring terrain. No new attachment may displace a leaf.
+fn under_branch(columns: &[LandscapeColumn], i: usize, y: i32) -> bool {
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let Some(root) = neighbour(i, dx, dz) else {
+                continue;
+            };
+            let tree = columns[root];
+            if !tree.tree || (tree.forest && !columns[i].forest) {
+                continue;
+            }
+            if let Some(top) = tree.surface.and_then(|s| trunk_top(root, s.ground()))
+                && (y == top - 1 || ((dx == 0 || dz == 0) && y == top))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn resolve_details(
+    columns: &mut [LandscapeColumn],
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<(usize, usize), &'static str> {
+    if columns.len() != SIDE * SIDE {
+        return Err("地表装饰需要 128×128 个地表列");
+    }
+    let (mut plants, mut decorations) = (0, 0);
+    for i in 0..columns.len() {
+        if i % SIDE == 0 && cancelled() {
+            return Err(CANCELLED);
+        }
+        let c = columns[i];
+        let Some(detail) = c.detail else { continue };
+        if !supported(c, detail)
+            || c.surface
+                .and_then(|s| s.ground().checked_add(1))
+                .is_none_or(|y| under_branch(columns, i, y))
+        {
+            columns[i].detail = None;
+            continue;
+        }
+        match detail {
+            Detail::Plant => plants += 1,
+            Detail::Decoration => decorations += 1,
+        }
+        if decorations > MAX_CARPETS {
+            return Err(TOO_MANY_CARPETS);
+        }
+    }
+    Ok((plants, decorations))
 }
 
 fn material(world: &mut Volume, id: &str) -> Result<u16, &'static str> {
@@ -99,13 +173,33 @@ pub(crate) fn volume(
         .and_then(|y| y.checked_sub(2))
         .ok_or("规划底面高度越界")?;
     let mut blocks = 0;
-    for (c, &s) in columns.iter().zip(&surfaces) {
+    let mut carpets = 0;
+    let mut attachments = Vec::new();
+    for (i, (&c, &s)) in columns.iter().zip(&surfaces).enumerate() {
         // Four logs and at most twelve side leaves plus one cap per tree.
         let height = s.water().unwrap_or(s.ground()).abs_diff(bottom);
         if height >= 512 || (c.tree && s.ground().checked_add(5).is_none()) {
             return Err("规划高度超出预览范围");
         }
         blocks += height as usize + 1 + if c.tree { 17 } else { 0 };
+        if let Some(detail) = c.detail {
+            if !supported(c, detail) {
+                return Err("植物或装饰缺少有效支撑或占用受限列");
+            }
+            let y = s.ground().checked_add(1).ok_or("地表装饰高度越界")?;
+            let id = match detail {
+                Detail::Plant => "minecraft:fern",
+                Detail::Decoration => {
+                    carpets += 1;
+                    if carpets > MAX_CARPETS {
+                        return Err(TOO_MANY_CARPETS);
+                    }
+                    "minecraft:moss_carpet"
+                }
+            };
+            attachments.push((at(i, y), id));
+            blocks += 1;
+        }
         if blocks > MAX_BLOCKS {
             return Err("规划方块超过 2,097,152 格，请降低山体高度或水深");
         }
@@ -176,8 +270,7 @@ pub(crate) fn volume(
                 world.put(at(i, y), water)?;
             }
         } else if c.tree && !c.reserved && !c.protected && !c.road && step <= 1 {
-            let [x, _, z] = at(i, ground);
-            let trunk = ground + 3 + ((x ^ z) & 1);
+            let trunk = trunk_top(i, ground).ok_or("树干高度越界")?;
             for y in ground + 1..=trunk {
                 world.put(at(i, y), log)?;
             }
@@ -189,6 +282,19 @@ pub(crate) fn volume(
             return Err(CANCELLED);
         }
         canopy(&mut world, columns, root, top, leaves)?;
+    }
+    for (i, (p, id)) in attachments.into_iter().enumerate() {
+        if i % SIDE == 0 && cancelled() {
+            return Err(CANCELLED);
+        }
+        if world.grid.get(p).is_some() {
+            return Err("植物或装饰与树冠、树干或地形冲突");
+        }
+        let block = match overrides.entry(id) {
+            std::collections::btree_map::Entry::Occupied(e) => *e.get(),
+            std::collections::btree_map::Entry::Vacant(e) => *e.insert(material(&mut world, id)?),
+        };
+        world.put(p, block)?;
     }
     if cancelled() {
         return Err(CANCELLED);
@@ -225,6 +331,50 @@ mod tests {
             };
             SIDE * SIDE
         ]
+    }
+
+    #[test]
+    fn attachments_respect_unknown_restricted_cells_and_crowns_on_the_next_page() {
+        let mut columns = flat();
+        for c in &mut columns[..10] {
+            c.material = Some("minecraft:dirt");
+            c.step = Some(0);
+            c.detail = Some(Detail::Plant);
+        }
+        columns[0].protected = true;
+        columns[1].reserved = true;
+        columns[2].road = true;
+        columns[3].leak = true;
+        columns[4].surface = Some(Surface::new(64, Some(65)).unwrap());
+        columns[5].step = None;
+        columns[6].material = None;
+        columns[7].material = Some("minecraft:stone");
+        columns[8].tree = true;
+        let root = 63 * SIDE + 63;
+        columns[root].tree = true;
+        columns[root + 1] = LandscapeColumn {
+            step: Some(1),
+            surface: Some(Surface::new(65, None).unwrap()),
+            material: Some("minecraft:stone"),
+            detail: Some(Detail::Decoration),
+            ..Default::default()
+        };
+        assert_eq!(resolve_details(&mut columns, || true), Err(CANCELLED));
+        assert_eq!(resolve_details(&mut columns, || false), Ok((1, 0)));
+        assert!(columns[..9].iter().all(|c| c.detail.is_none()));
+        assert_eq!(columns[9].detail, Some(Detail::Plant));
+        assert_eq!(columns[root + 1].detail, None);
+        let world = volume(&columns, || false).unwrap();
+        let name = |p| {
+            world
+                .grid
+                .get(p)
+                .map(|&id| world.states[id as usize].name())
+        };
+        assert_eq!(name(at(9, 65)), Some("fern"));
+        assert_eq!(name(at(root + 1, 66)), Some("oak_leaves"));
+        columns[root + 1].detail = Some(Detail::Decoration);
+        assert!(volume(&columns, || false).is_err_and(|e| e.contains("树冠")));
     }
 
     #[test]

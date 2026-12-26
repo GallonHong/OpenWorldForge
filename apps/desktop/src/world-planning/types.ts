@@ -1,4 +1,4 @@
-import type { PlanDocument, PlanPreview } from '@owf/client';
+import type { PlanDocument, PlanPreview, AssetLibraryStore } from '@owf/client';
 export {
   riverValleyExample,
   type GridPoint,
@@ -10,6 +10,7 @@ export {
 } from '@owf/client';
 export interface WorldPlannerProps {
   initial: PlanDocument;
+  library?: AssetLibraryStore;
   onPreview: (doc: PlanDocument) => Promise<PlanPreview>;
   onSave: (doc: PlanDocument) => void;
   onDirty: (dirty: boolean) => void;

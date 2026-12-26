@@ -7,7 +7,8 @@ import {
   ZipWriter,
 } from '@zip.js/zip.js/lib/zip-core-native.js';
 import { createSchematic, decodeSchematic, encodeSchematic } from '../archivox';
-import { blockState } from '../archivox/exchange-common';
+import { blockState, JAVA_1201_DATA_VERSION } from '../archivox/exchange-common';
+import { java112World, legacyPlaceholder } from '../world-browser/java-legacy';
 import type { Brush, XYZ } from '../voxels';
 import type { SelectionSpec } from '../selection-mask';
 import { validateEntityNotes, type WorldExtraction } from '../world-browser/extraction';
@@ -289,6 +290,13 @@ export async function encodePart(src: Snapshot, part: Slice) {
     );
     return { ext: '.mcstructure', bytes };
   }
+  // Region extraction already resolved numeric IDs in Rust. Never label the
+  // resulting namespaced states as pre-flattening data, or mutate the source.
+  // Editor selections (e.g. an existing .schem) keep their own format version.
+  const legacyWorld = java112World(src);
+  if (legacyWorld && entities.length) throw Error('旧版方块实体仅供观察，请先复核选区');
+  if (cells.some(([, p]) => p !== 0 && legacyPlaceholder.test(palette[p]!.id)))
+    throw Error('存在无法识别的旧版方块，不能保存副本');
   const byIndex = new Map(entities);
   const states = palette.map(brushState);
   const blocks = cells
@@ -308,7 +316,11 @@ export async function encodePart(src: Snapshot, part: Slice) {
     const [x, y, z] = pos(i, size, [0, 0, 0]);
     blocks.push({ x, y, z, state: 'minecraft:structure_void', entity: undefined });
   }
-  const dataVersion = src.dataVersion && src.dataVersion > 0 ? src.dataVersion : 0;
+  const dataVersion = legacyWorld
+    ? JAVA_1201_DATA_VERSION
+    : src.dataVersion && src.dataVersion > 0
+      ? src.dataVersion
+      : 0;
   const bytes = await encodeSchematic(
     {
       ...createSchematic({ width: size[0], height: size[1], length: size[2] }, dataVersion),
@@ -317,8 +329,12 @@ export async function encodePart(src: Snapshot, part: Slice) {
     blocks,
   );
   const check = await decodeSchematic(bytes);
-  if (check.blocks.length !== blocks.length || check.offset.some((v, k) => v !== min[k]))
-    throw new Error('副本回读数量或偏移不一致');
+  if (
+    check.dataVersion !== dataVersion ||
+    check.blocks.length !== blocks.length ||
+    check.offset.some((v, k) => v !== min[k])
+  )
+    throw new Error('副本回读版本、数量或偏移不一致');
   const expected = new Map(blocks.map((b) => [b.x + size[0] * (b.z + size[2] * b.y), b]));
   for (const b of check.blocks) {
     const key = b.x + size[0] * (b.z + size[2] * b.y);

@@ -39,9 +39,9 @@ function file(path: string, bytes: Uint8Array) {
     { value: path },
   );
 }
-async function source() {
+async function source(dataVersion = 3465) {
   const level = await write(
-    { Data: { DataVersion: new Int32(3465), LevelName: 'Sample' } },
+    { Data: { DataVersion: new Int32(dataVersion), LevelName: 'Sample' } },
     { rootName: '', endian: 'big', compression: 'gzip' },
   );
   return DesktopWorld.open(
@@ -433,43 +433,48 @@ if (base && frames)
       }
     },
   );
-it('sends Java lossless geometry explicitly, never building simplification or training', async () => {
-  const session = await source();
-  const view = await session.jump(0, 0, false, live);
-  const scope = {
-    bounds: [
-      [0, 0, 0],
-      [0, 0, 0],
-    ] as [[number, number, number], [number, number, number]],
-    subtract: [],
-    geometry: true,
-  };
-  for (const mode of ['building', 'training'] as const)
-    await expect(session.extract(view, { ...scope, mode }, live)).rejects.toThrow(/Java/);
-  ipc.mockImplementationOnce(async (cmd, body) => {
-    const { token, generation, extract } = metadata(body);
-    expect(cmd).toBe('world_window');
-    expect(extract).toMatchObject({ geometry: true, mode: 'lossless' });
-    return {
-      token,
-      generation,
-      extraction: {
-        Ok: {
-          min: [0, 0, 0],
-          size: [1, 1, 1],
-          palette: [{ id: 'minecraft:air' }, { id: 'minecraft:stone' }],
-          cells: [[0, 1]],
-          holes: [],
-          mode: 'lossless',
-          restricted: [[0, '不可迁移']],
-        },
-      },
+it.each([3465, 1139, 1241, 1343])(
+  'sends only Java lossless geometry, preserving source DataVersion %i',
+  async (dataVersion) => {
+    const session = await source(dataVersion);
+    const view = await session.jump(0, 0, false, live);
+    const scope = {
+      bounds: [
+        [0, 0, 0],
+        [0, 0, 0],
+      ] as [[number, number, number], [number, number, number]],
+      subtract: [],
+      geometry: true,
     };
-  });
-  expect(await session.extract(view, { ...scope, mode: 'lossless' }, live)).toMatchObject({
-    geometry: true,
-    mode: 'lossless',
-    restricted: [[0, '不可迁移']],
-  });
-  session.close();
-});
+    for (const mode of ['building', 'training'] as const)
+      await expect(session.extract(view, { ...scope, mode }, live)).rejects.toThrow(/Java/);
+    ipc.mockImplementationOnce(async (cmd, body) => {
+      const { token, generation, extract } = metadata(body);
+      expect(cmd).toBe('world_window');
+      expect(extract).toMatchObject({ geometry: true, mode: 'lossless' });
+      return {
+        token,
+        generation,
+        extraction: {
+          Ok: {
+            min: [0, 0, 0],
+            size: [1, 1, 1],
+            palette: [{ id: 'minecraft:air' }, { id: 'minecraft:stone' }],
+            cells: [[0, 1]],
+            holes: [],
+            mode: 'lossless',
+            restricted: [[0, '不可迁移']],
+          },
+        },
+      };
+    });
+    expect(await session.extract(view, { ...scope, mode: 'lossless' }, live)).toMatchObject({
+      dataVersion,
+      source: session.source.descriptor,
+      geometry: true,
+      mode: 'lossless',
+      restricted: [[0, '不可迁移']],
+    });
+    session.close();
+  },
+);

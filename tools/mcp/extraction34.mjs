@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The desktop owns the grant and all operations. Only the enumerated
-// extraction calls cross this private connection, never raw MCP messages.
+// tools for the selected grant cross this private connection, never raw MCP messages.
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { connect } from 'node:net';
@@ -13,10 +13,15 @@ const requestLimit = 256 * 1024;
 const resultLimit = 1024 * 1024;
 const version = '2026-07-28';
 const legacy = '2025-11-25';
-const serverInfo = { name: 'OpenWorldForge Extraction', version: '1.0.0' };
+const planning = process.env.OWF_MCP_MODE === 'planning';
+const serverInfo = {
+  name: planning ? 'OpenWorldForge Planning' : 'OpenWorldForge Extraction',
+  version: '1.0.0',
+};
 const capabilities = { tools: { listChanged: false } };
-const instructions =
-  process.env.OWF_MCP_MODE === 'classic'
+const instructions = planning
+  ? '先调 plan_context，按真实编号请求分区风格、主线或地形，使用 plan_inspect 检查影响。渔港或山城需要生活设施时明确传 landmarks:true，再用 plan_places 查实际位置。重试使用相同 opId。仅明确授权时应用到独立草稿，不会保存或写入真实地图。'
+  : process.env.OWF_MCP_MODE === 'classic'
     ? '目标限定为桌面选区。按编号分割时先 observe，再 point，最后 review。写入前读取修订和对象编号，按 opId 重试，跳过待核项。'
     : '先用 owf_help(query=用户目标)。从 actions 选一个动作，把 arguments 原样传给 owf_run。按编号分割时依次查询 observe、point、review。若 needs 非空先补齐。不要猜编号、坐标或修订。超时先查进度，重试沿用相同 opId。操作完成后只报告成功数、待核数和原因。';
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -45,9 +50,28 @@ const types = {
   pins: { ...array(anchorNumber, 1, 64), uniqueItems: true },
   extraPins: { ...array(anchorNumber, 0, 63), uniqueItems: true },
   pinBudget: integer(1, 64),
+  planLotId: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[!-~]+$' },
+  planToggle: { type: 'boolean' },
+  planPlaceKind: { type: 'string', enum: ['pier', 'fishMarket', 'tavern', 'lookout'] },
+  planLotAction: { type: 'string', enum: ['skip', 'retry'] },
+  planVersion: integer(1, Number.MAX_SAFE_INTEGER),
+  planId: integer(0, 0xffff_ffff),
+  planStyle: { type: 'string', enum: ['grid', 'waterfront', 'hillside', 'oldtown'] },
+  planPaving: { type: 'string', enum: ['stone', 'brick', 'gravel', 'town'] },
+  planSpacing: integer(12, 64),
+  planLot: integer(5, 48),
+  planWidth: { ...integer(1, 13), enum: [1, 3, 5, 7, 9, 11, 13] },
+  planLine: array(array(integer(-64, 63), 2, 2), 2, 32),
+  planHeight: integer(1, 80),
+  planDensity: integer(0, 100),
+  planLevel: integer(40, 120),
+  planDepth: integer(1, 32),
 };
 const catalog = JSON.parse(
-  readFileSync(new URL('./extraction34-tools.json', import.meta.url), 'utf8'),
+  readFileSync(
+    new URL(planning ? './plan-tools.json' : './extraction34-tools.json', import.meta.url),
+    'utf8',
+  ),
 );
 const tools = Object.entries(catalog).map(([name, { description, args }]) => {
   const properties = {},
@@ -62,10 +86,16 @@ const tools = Object.entries(catalog).map(([name, { description, args }]) => {
     inputSchema: { type: 'object', properties, required, additionalProperties: false },
   };
 });
-const published = guidedTools(tools);
+const published = planning ? tools : guidedTools(tools);
 function valid(schema, value) {
+  if (schema.type === 'boolean') return typeof value === 'boolean';
   if (schema.type === 'integer')
-    return Number.isSafeInteger(value) && value >= schema.minimum && value <= schema.maximum;
+    return (
+      Number.isSafeInteger(value) &&
+      value >= schema.minimum &&
+      value <= schema.maximum &&
+      (!schema.enum || schema.enum.includes(value))
+    );
   if (schema.type === 'array')
     return (
       Array.isArray(value) &&
@@ -78,7 +108,7 @@ function valid(schema, value) {
     typeof value === 'string' &&
     (schema.enum
       ? schema.enum.includes(value)
-      : value.length <= schema.maxLength && /^[a-zA-Z0-9._:-]+$/.test(value))
+      : value.length <= schema.maxLength && new RegExp(schema.pattern).test(value))
   );
 }
 const failure = (code, message) => ({ error: { code, message } });
@@ -98,7 +128,9 @@ function callDesktop(name, args, signal) {
       'INVALID_REQUEST',
       name === 'point'
         ? '使用 observe 返回的整数编号 1 至 1000000，至少一个正点。不要填 XYZ。请核对批次、操作号和修订。'
-        : '请核对参数、当前修订和候选编号。可用 owf_help 查询。',
+        : planning
+          ? '请核对规划参数、对象编号、批次和修订，先查询 plan_context。'
+          : '请核对参数、当前修订和候选编号。可用 owf_help 查询。',
     );
   if (name === 'point') {
     const pins = [...args.positive, ...(args.negative ?? []), ...(args.shared ?? [])];
@@ -117,7 +149,12 @@ function callDesktop(name, args, signal) {
       );
   }
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !/^[a-fA-F0-9]{64}$/.test(token))
-    return failure('NOT_CONFIGURED', '请在提取窗口启用 MCP，并配置本机端口与授权凭据。');
+    return failure(
+      'NOT_CONFIGURED',
+      planning
+        ? '请在世界规划中授权 MCP 并配置本机端口和临时密钥。'
+        : '请在提取窗口启用 MCP，并配置本机端口与授权凭据。',
+    );
   const body = JSON.stringify({ token, name, args }) + '\n';
   if (Buffer.byteLength(body) > requestLimit) return failure('LIMIT', '请求过大，请缩小操作范围。');
   return new Promise((resolve) => {

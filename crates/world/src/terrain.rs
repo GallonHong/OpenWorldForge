@@ -3,6 +3,7 @@
 use crate::tools::{Box3i, Budget, ToolError, ops::splitmix64};
 
 pub mod layers;
+pub mod sweep;
 
 pub const MAX_SIDE: usize = 512;
 

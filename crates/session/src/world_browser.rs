@@ -302,7 +302,7 @@ impl Browser {
             }
             java_window(center, inputs, cancelled)?
         };
-        let volume = result.volume;
+        let mut volume = result.volume;
         let extraction::Reply {
             extraction,
             observation,
@@ -341,6 +341,11 @@ impl Browser {
             tiles.push(surface);
         }
         let palette = volume.states.iter().map(|s| s.id().to_owned()).collect();
+        // Only the transient viewing mesh may drop marker cells. The raw
+        // records, extraction/observation above and known sections stay intact.
+        if mesh {
+            hide_markers(&mut volume, &cancelled)?;
+        }
         let (preview, mesh_error) = if mesh && !volume.pages.is_empty() {
             let visibility = exposure::Exposure::build(&volume, center, &mut tiles, cancelled)?;
             let rendered = match mesh_y {
@@ -397,6 +402,56 @@ impl Browser {
     }
 }
 
+fn marker(id: &str) -> bool {
+    matches!(
+        id,
+        "minecraft:barrier" | "minecraft:light" | "minecraft:light_block"
+    )
+}
+
+// Remove before sky traversal and mesh culling, otherwise invisible solids
+// still seal caves and hide the adjacent face. Recompute visible bounds for
+// both the outdoor mesh and the user-selected underground slice.
+fn hide_markers(volume: &mut Volume, cancelled: &impl Fn() -> bool) -> Result<()> {
+    let hidden: Vec<_> = volume
+        .states
+        .iter()
+        .map(|state| marker(state.id()))
+        .collect();
+    if !hidden.contains(&true) {
+        return Ok(());
+    }
+    let pages = std::mem::take(&mut volume.pages);
+    volume.min = [i32::MAX; 3];
+    volume.max = [i32::MIN; 3];
+    for page in pages {
+        if cancelled() {
+            return Err(CANCELLED);
+        }
+        let mut visible = false;
+        for slot in 0..4096 {
+            let at = owf_world::grid::join(page, slot).ok_or("页坐标无效")?;
+            let Some(&id) = volume.grid.get(at).filter(|&&id| id != 0) else {
+                continue;
+            };
+            if hidden[id as usize] {
+                volume.grid.remove(at);
+                volume.counts[id as usize] -= 1;
+            } else {
+                visible = true;
+                for (axis, value) in at.into_iter().enumerate() {
+                    volume.min[axis] = volume.min[axis].min(value);
+                    volume.max[axis] = volume.max[axis].max(value);
+                }
+            }
+        }
+        if visible {
+            volume.pages.insert(page);
+        }
+    }
+    Ok(())
+}
+
 impl Surface {
     fn scan(&mut self, volume: &Volume, cancelled: &impl Fn() -> bool) -> Result<()> {
         self.top = vec![i32::MIN; 256];
@@ -416,7 +471,9 @@ impl Surface {
                 let x = px * 16 + (i % 16) as i32;
                 let z = pz * 16 + (i / 16) as i32;
                 for y in (py * 16..=py * 16 + 15).rev() {
-                    if let Some(&id) = volume.grid.get([x, y, z]).filter(|&&id| id != 0) {
+                    if let Some(&id) = volume.grid.get([x, y, z]).filter(|&&id| id != 0)
+                        && !marker(volume.states[id as usize].id())
+                    {
                         self.ids[i] = id;
                         self.top[i] = y;
                         remaining -= 1;

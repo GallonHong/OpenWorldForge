@@ -83,6 +83,7 @@ export function describeObservation(
   };
   const blocked = data.blocked.map(([slot, reason]) => ({ at: point(slot), reason }));
   const restricted = (data.restricted ?? []).map(([slot, reason]) => ({ at: point(slot), reason }));
+  const restrictedSlots = new Set(data.restricted?.map(([slot]) => slot));
   const known = new Set(data.cells.filter(([, id]) => id !== 0).map(([i]) => i));
   const [a, b] = scope.bounds;
   const items: Outline[] = [];
@@ -90,7 +91,9 @@ export function describeObservation(
     if (!row.cells.length) continue;
     const lo: XYZ = [...b],
       hi: XYZ = [...a];
+    let restrictedCount = 0;
     for (const slot of row.cells) {
+      if (restrictedSlots.has(slot)) restrictedCount++;
       if (!known.has(slot)) throw Error('预检包含未知或受阻的方块');
       const p = point(slot);
       for (const i of axes) {
@@ -134,6 +137,7 @@ export function describeObservation(
     const note: Outline = {
       name: row.name,
       count: row.cells.length,
+      ...(restrictedCount ? { restricted: restrictedCount } : {}),
       box: [lo, hi],
       notes: row.reasons,
       incomplete: row.incomplete,
