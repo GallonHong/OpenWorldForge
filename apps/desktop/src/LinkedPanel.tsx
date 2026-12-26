@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BoxSelect, Link2Off, ArrowUpCircle, Plus } from 'lucide-react';
+import { Move3D, BoxSelect, Link2Off, ArrowUpCircle, Plus } from 'lucide-react';
 import { ToolButton } from '@owf/ui';
 import type {
   EditAction,
@@ -32,6 +32,7 @@ export function LinkedPanel({
   run: (a: EditAction) => void;
 }) {
   const [selected, pick] = useState<number>();
+  const [keep, setKeep] = useState(false);
   const [partId, selectPart] = useState('');
   const [name, rename] = useState('');
   const [role, setRole] = useState<LinkedPart['role']>('roof');
@@ -50,6 +51,7 @@ export function LinkedPanel({
           value={id}
           onChange={(e) => {
             pick(Number(e.target.value));
+            setKeep(false);
             selectPart('');
           }}
         >
@@ -77,6 +79,22 @@ export function LinkedPanel({
         目标 {item.target.join(', ')} · {item.orientation.rotation}° ·{' '}
         {item.parts.filter((p) => p.locked).length} 已锁定
       </small>
+      <details>
+        <summary>移动关联实例</summary>
+        <small>点选空地或填写选区，最小角作为新目标。移动母版与构件，默认遇手改停止。</small>
+        <label>
+          <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} />
+          手改留在原位，新址用母版
+        </label>
+        <ToolButton
+          label="预览移动实例"
+          icon={Move3D}
+          disabled={!box}
+          onClick={() =>
+            box && send({ kind: 'move', id, previous: version, target: box.min, keep_manual: keep })
+          }
+        />
+      </details>
       {next ? (
         <ToolButton
           icon={ArrowUpCircle}

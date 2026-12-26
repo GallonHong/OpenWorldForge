@@ -150,3 +150,65 @@ impl Span {
         Ok(result)
     }
 }
+
+/// Propagate side-by-side support through consecutive rows. A route can
+/// step one block vertically, but a diagonal-only contact is not a path.
+pub fn continuous_walks(
+    rows: &[crate::roads::Slice],
+    mut free: impl FnMut(Point) -> bool,
+) -> Result<(), BridgeError> {
+    use std::collections::BTreeSet;
+    let mut previous: Option<Point> = None;
+    let mut paths: [BTreeSet<i32>; 2] = Default::default();
+    for row in rows {
+        let [x, y, z] = row.center;
+        if let Some(last) = previous
+            && (last[1].abs_diff(y) > 1 || last[2].checked_add(1) != Some(z))
+        {
+            return Err(BridgeError::NoMatch(row.center));
+        }
+        let mut next: [BTreeSet<i32>; 2] = Default::default();
+        let s = row.section;
+        for c in 0..s.width() {
+            let side = match s.strip(c) {
+                Some(crate::roads::Strip::LeftWalk) => 0,
+                Some(crate::roads::Strip::RightWalk) => 1,
+                _ => continue,
+            };
+            let at = x
+                .checked_add(c as i32 - (s.width() / 2) as i32)
+                .ok_or(BridgeError::InvalidDimensions)?;
+            if free([at, y, z]) {
+                next[side].insert(at);
+            }
+        }
+        for (side, set) in next.iter_mut().enumerate() {
+            if previous.is_some() {
+                let whole = std::mem::take(set);
+                let mut frontier: Vec<_> = whole.intersection(&paths[side]).copied().collect();
+                while let Some(v) = frontier.pop() {
+                    if !set.insert(v) {
+                        continue;
+                    }
+                    for p in [v.checked_sub(1), v.checked_add(1)].into_iter().flatten() {
+                        if whole.contains(&p) && !set.contains(&p) {
+                            frontier.push(p);
+                        }
+                    }
+                }
+            }
+            if set.is_empty() {
+                let edge = if side == 0 {
+                    -(s.width() as i32 / 2)
+                } else {
+                    s.width() as i32 / 2
+                };
+                return Err(BridgeError::Obstructed([x.saturating_add(edge), y, z]));
+            }
+        }
+        paths = next;
+        previous = Some(row.center);
+    }
+    previous.ok_or(BridgeError::InvalidDimensions)?;
+    Ok(())
+}

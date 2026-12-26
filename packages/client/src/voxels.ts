@@ -37,6 +37,7 @@ export type InstanceOp =
   | ({ kind: 'upgrade'; id: number; previous: number } & Omit<LinkedSource, 'name'>)
   | { kind: 'mark'; id: number; part: LinkedPart }
   | { kind: 'lock'; id: number; part_id: string; locked: boolean }
+  | { kind: 'move'; id: number; previous: number; target: XYZ; keep_manual: boolean }
   | { kind: 'detach'; id: number };
 export type EditStatus = {
   road?: RoadReport;
@@ -100,6 +101,7 @@ export type SelectionTool =
     };
 export type EditAction =
   | { action: 'road'; op: RoadSpec }
+  | { action: 'cableRepair'; line: [XYZ, XYZ] }
   | { action: 'copy'; source: Selection }
   | { action: 'tool'; tool: SelectionTool }
   | ({ action: 'protect' } & Selection)

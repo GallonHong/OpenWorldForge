@@ -8,7 +8,7 @@ import {
 } from '../../../../packages/client/src/bridge-inspector';
 
 export interface SocketSnapPanelProps {
-  spec: BridgeSpec;
+  spec: Pick<BridgeSpec, 'north' | 'south' | 'mirrored'>;
   result: SnapEvaluationResult;
   transitionMode: DualEndTransitionMode;
   onTransitionModeChange: (mode: DualEndTransitionMode) => void;

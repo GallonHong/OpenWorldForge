@@ -66,6 +66,13 @@ pub enum Action {
         part_id: String,
         locked: bool,
     },
+    Move {
+        id: u32,
+        previous: u64,
+        target: Point,
+        #[serde(default)]
+        keep_manual: bool,
+    },
     Detach {
         id: u32,
     },
@@ -178,7 +185,10 @@ pub(super) fn validate_history(h: &History) -> Result<()> {
                         && ((i.version == *version
                             && e.patch.is_none()
                             && e.baseline.is_none())
-                            || (i.version > *version && e.baseline.is_some())) =>
+                            || (i.version > *version && e.baseline.is_some())
+                            || (i.version == *version
+                                && e.baseline.is_some()
+                                && e.patch.is_some())) =>
                 {
                     versions.insert(i.id, (&i.library_id, i.version));
                 }
@@ -368,6 +378,127 @@ impl Editor {
                 part.locked = locked;
                 (id, Some(i))
             }
+            Action::Move {
+                id,
+                previous,
+                target,
+                keep_manual,
+            } => {
+                let (old, stored) = get(&id)?;
+                if previous != old.version || target == old.target {
+                    return Err("请选择不同落点并核对关联版本");
+                }
+                let mut delta = [0; 3];
+                for i in 0..3 {
+                    delta[i] = target[i].checked_sub(old.target[i]).ok_or("移动距离溢出")?;
+                }
+                let translate = |p: Point| -> Result<Point> {
+                    let mut out = p;
+                    for i in 0..3 {
+                        out[i] = p[i].checked_add(delta[i]).ok_or("移动坐标溢出")?;
+                    }
+                    Ok(out)
+                };
+                let mut new = old.clone();
+                new.target = target;
+                for b in std::iter::once(&mut new.bounds)
+                    .chain(new.parts.iter_mut().map(|p| &mut p.bounds))
+                {
+                    *b = [translate(b[0])?, translate(b[1])?];
+                }
+                if old.bounds[0][1] < self.low
+                    || old.bounds[1][1] > self.high
+                    || new.bounds[0][1] < self.low
+                    || new.bounds[1][1] > self.high
+                {
+                    return Err("实例或目标超过当前高度范围");
+                }
+                let original = cells(stored, old)?;
+                let mut preserved = BTreeSet::new();
+                for (&p, c) in &original {
+                    let now = tools::read(&self.current, p).ok_or("实例包含未知格或方块实体")?;
+                    if now != c.state {
+                        if !keep_manual {
+                            self.instance_conflict = Some(p);
+                            return Err("实例含手改，选择保留原位后重试");
+                        }
+                        preserved.insert(p);
+                    }
+                }
+                let mut snapshot = stored.clone();
+                let mut indexes = BTreeMap::new();
+                let other: BTreeSet<_> = links
+                    .iter()
+                    .filter(|(k, _)| **k != id)
+                    .flat_map(|(_, (_, p))| p.writes.iter().map(|&[x, y, z, _]| [x, y, z]))
+                    .collect();
+                for v in &mut snapshot.writes {
+                    let [x, y, z, i] = *v;
+                    let p = translate([x, y, z])?;
+                    if preserved.contains(&p)
+                        || other.contains(&p)
+                        || (!original.contains_key(&p)
+                            && !tools::read(&self.current, p).is_some_and(|b| b.is_air()))
+                    {
+                        self.instance_conflict = Some(p);
+                        return Err("移动落点非空、未知或归属其他实例");
+                    }
+                    indexes.insert(p, i);
+                    *v = [p[0], p[1], p[2], i];
+                }
+                snapshot.writes.sort_by(|a, b| {
+                    owf_world::tools::compare_coords([a[0], a[1], a[2]], [b[0], b[1], b[2]])
+                });
+                let sel = Selection::from_coords(
+                    original.keys().copied(),
+                    Budget::new(MAX_CELLS, MAX_CELLS),
+                )
+                .map_err(|_| "移动实例超限")?;
+                // Linked placement only accepts empty destinations. Its exact
+                // non-air footprint (not its box) is the set safe to restore.
+                let batch = owf_world::tools::move_selection(
+                    &sel,
+                    old.target,
+                    target,
+                    Default::default(),
+                    Budget::new(2 * MAX_CELLS, MAX_CELLS),
+                    |p| {
+                        original
+                            .get(&p)
+                            .map(|c| c.state.clone())
+                            .or_else(|| tools::read(&self.current, p))
+                    },
+                )
+                .map_err(|_| "实例移动超限或越界")?;
+                let mut changes = snapshot.clone();
+                let empty = changes.palette.len() as i32;
+                changes.palette.push(tools::brush(&BlockState::air()));
+                if let Some(raw) = &mut changes.bedrock_palette {
+                    raw.push(None);
+                }
+                changes.writes = batch
+                    .intents
+                    .into_iter()
+                    .filter(|i| !preserved.contains(&i.at))
+                    .map(|i| {
+                        let [x, y, z] = i.at;
+                        [x, y, z, indexes.get(&i.at).copied().unwrap_or(empty)]
+                    })
+                    .collect();
+                if changes.writes.is_empty() {
+                    return Err("没有可移动的关联方块");
+                }
+                summary = Some(Summary {
+                    previous,
+                    version: previous,
+                    instance_id: id,
+                    preserved: preserved.into_iter().collect(),
+                    changed: changes.writes.len(),
+                });
+                baseline = Some(snapshot);
+                patch = Some(changes);
+                (id, Some(new))
+            }
             Action::Detach { id } => {
                 get(&id)?;
                 (id, None)
@@ -463,4 +594,38 @@ impl Editor {
             asset,
         })
     }
+}
+
+/// A bridge planner must not repurpose locked instances, towers or supports.
+pub(super) fn reserved(history: &History) -> Result<BTreeSet<Point>> {
+    let mut set = BTreeSet::new();
+    for (_, (info, stored)) in active(history) {
+        for &[x, y, z, _] in &stored.writes {
+            let p = [x, y, z];
+            if info.part(p).is_some_and(|v| {
+                v.locked || matches!(v.role.as_str(), "tower" | "pier" | "protected")
+            }) {
+                set.insert(p);
+            }
+        }
+    }
+    Ok(set)
+}
+
+/// Only explicitly tagged, active parts inherit a road. A detached instance
+/// becomes ordinary user content, even if its original placement is in history.
+pub(super) fn road_parts(history: &History) -> BTreeSet<Point> {
+    let mut set = BTreeSet::new();
+    for (_, (info, stored)) in active(history) {
+        for &[x, y, z, _] in &stored.writes {
+            let p = [x, y, z];
+            if info
+                .part(p)
+                .is_some_and(|v| !v.locked && matches!(v.role.as_str(), "road" | "lamp"))
+            {
+                set.insert(p);
+            }
+        }
+    }
+    set
 }

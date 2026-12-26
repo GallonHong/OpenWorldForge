@@ -121,3 +121,28 @@ fn checked_bounds_budget_and_cancel() {
         .is_err()
     );
 }
+
+#[test]
+fn footways_reject_diagonal_only_and_allow_sideways_detours() {
+    use owf_world::{
+        bridges::continuous_walks,
+        roads::{Section, Slice},
+    };
+    let mut rows: Vec<_> = (0..4)
+        .map(|z| Slice {
+            center: [0, 68, z],
+            station: 0,
+            section: Section {
+                left: 2,
+                carriageway: 7,
+                right: 2,
+            },
+        })
+        .collect();
+    assert!(
+        continuous_walks(&rows, |[x, _, z]| !(x == -5 && z == 1 || x == -4 && z == 2)).is_err()
+    );
+    assert!(continuous_walks(&rows, |[x, _, z]| !(x == -5 && z == 0 || x == -4 && z == 3)).is_ok());
+    rows[2].center[1] = 70;
+    assert!(continuous_walks(&rows, |_| true).is_err());
+}

@@ -28,8 +28,10 @@ pub struct Request {
     follow: bool,
     mirrored: bool,
     pub(super) layers: Layers,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) join: Option<crossing::Join>,
     #[serde(default)]
-    build: bool,
+    pub(super) build: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -151,6 +153,15 @@ impl Request {
         Ok(out)
     }
     fn validate(&self) -> Result<()> {
+        if let Some(link) = &self.join
+            && (link.south.len() > ROLES.len()
+                || link
+                    .south
+                    .iter()
+                    .any(|(k, v)| !ROLES.contains(&k.as_str()) || v.len() > 96))
+        {
+            return Err("南端道路参数无效");
+        }
         if self.half_span == 0
             || self.half_span > 512
             || self.approaches.iter().any(|&a| a > 500)
@@ -220,7 +231,7 @@ impl Request {
     }
 }
 
-fn paving(id: &str) -> bool {
+pub(super) fn paving(id: &str) -> bool {
     matches!(
         id.strip_prefix("minecraft:"),
         Some(
@@ -250,7 +261,7 @@ fn paving(id: &str) -> bool {
         )
     )
 }
-fn lamp(id: &str) -> bool {
+pub(super) fn lamp(id: &str) -> bool {
     matches!(
         id,
         "minecraft:sea_lantern"
@@ -272,44 +283,68 @@ fn material(v: &str, is_lamp: bool) -> Result<BlockState> {
     .map_err(|_| "道路方块状态无效")
 }
 impl Editor {
-    pub(super) fn plan_road(&self, spec: Request) -> Result<Event> {
+    pub(super) fn plan_road(&mut self, spec: Request) -> Result<Event> {
         let rows = spec.geometry(&self.current)?;
         let fields = spec.resolve()?;
+        if spec.join.is_some() {
+            self.inspect_span(&spec, &rows).map_err(|e| {
+                self.instance_conflict = e.at;
+                e.message
+            })?;
+        }
         let bedrock = self.current.source == "bedrock";
         let ver = if bedrock {
             asset::target_bedrock_version(&self.source)
         } else {
             None
         };
-        let mut palette = BTreeMap::new();
-        for role in ["road_surface", "sidewalk", "lane_marking", "lamp"] {
-            let v = &fields[role][1];
-            if v == "none" {
-                continue;
+        let materials = |fields: &Resolved| -> Result<_> {
+            let mut palette = BTreeMap::new();
+            for role in ["road_surface", "sidewalk", "lane_marking", "lamp"] {
+                let v = &fields[role][1];
+                if v == "none" {
+                    continue;
+                }
+                let state = material(v, role == "lamp")?;
+                let pair = if bedrock {
+                    let mapped = bridge::java_to_bedrock(&state, ver)
+                        .map_err(|_| "道路材料缺少可靠的基岩映射")?;
+                    (
+                        mapped
+                            .entry
+                            .to_world_block_state()
+                            .ok_or("无法显示道路材料")?,
+                        Some(mapped.entry),
+                    )
+                } else {
+                    (state, None)
+                };
+                palette.insert(role, pair);
             }
-            let state = material(v, role == "lamp")?;
-            let pair = if bedrock {
-                let mapped = bridge::java_to_bedrock(&state, ver)
-                    .map_err(|_| "道路材料缺少可靠的基岩映射")?;
-                (
-                    mapped
-                        .entry
-                        .to_world_block_state()
-                        .ok_or("无法显示道路材料")?,
-                    Some(mapped.entry),
-                )
-            } else {
-                (state, None)
-            };
-            palette.insert(role, pair);
-        }
+            Ok(palette)
+        };
+        let north = materials(&fields)?;
+        let south = if let Some(join) = &spec.join {
+            let mut other = spec.clone();
+            other.layers.insert("road".into(), join.south.clone());
+            Some(materials(&other.resolve()?)?)
+        } else {
+            None
+        };
+        let tagged = linked::road_parts(&self.history);
         let mut manual = BTreeSet::new();
         for (s, e) in self.history.steps[..self.history.cursor]
             .iter()
             .zip(&self.effects)
         {
             if !e.is_terrain && !matches!(s, Step::Road(_)) {
-                manual.extend(e.cells.iter().copied());
+                for p in &e.cells {
+                    if matches!(s, Step::Linked(_)) && tagged.contains(p) {
+                        manual.remove(p);
+                    } else {
+                        manual.insert(*p);
+                    }
+                }
             }
         }
         let mut writes = Vec::new();
@@ -346,12 +381,22 @@ impl Editor {
                     return Err("铺装遇到空气，请核对标高或启用新建路面");
                 }
                 if manual.contains(&at) {
+                    if spec.join.is_some() && old.is_air() {
+                        self.instance_conflict = Some(at);
+                        return Err("接驳遇到手工留空的格子，请先确认原作");
+                    }
                     preserved += 1;
                     continue;
                 }
                 if !old.is_air() && !paving(old.id()) {
                     return Err("路线上有非路面方块，请调整标高或避开建筑");
                 }
+                let palette = match (&spec.join, &south) {
+                    (Some(join), Some(other)) if join.southern(at, spec.center, spec.half_span) => {
+                        other
+                    }
+                    _ => &north,
+                };
                 let role = match s.strip(column) {
                     Some(Strip::Road) if dx == 0 && palette.contains_key("lane_marking") => {
                         "lane_marking"

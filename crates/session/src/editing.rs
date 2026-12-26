@@ -3,6 +3,7 @@ mod asset;
 pub use asset::{AssetMeta, PlacementStats};
 mod bridge;
 pub mod building;
+pub mod crossing;
 mod entity;
 pub mod linked;
 pub mod road;
@@ -289,6 +290,9 @@ pub enum Action {
     Preview {
         stroke: Stroke,
     },
+    CableRepair {
+        line: [[i32; 3]; 2],
+    },
     Road {
         op: Box<road::Request>,
     },
@@ -531,6 +535,11 @@ impl Editor {
                 }
                 pending = Some(Step::Brush(stroke));
             }
+            Action::CableRepair { line } => {
+                let plan = self.cable_repairs(line)?;
+                warning = Some(format!("仅补空缺索段 · {} 格", plan.writes.len()));
+                pending = Some(Step::Patch(plan));
+            }
             Action::Road { op } => {
                 let plan = self.plan_road(*op)?;
                 destination = Some(plan.report.bounds);
@@ -541,15 +550,17 @@ impl Editor {
                 pending = Some(Step::Road(Box::new(plan)));
             }
             Action::Instance { op } => {
+                let moving = matches!(op, linked::Action::Move { .. });
                 let plan = self.plan_link(op)?;
                 next_pending_asset = plan.asset;
-                commit = plan.asset.is_none();
+                commit = plan.asset.is_none() && !moving;
                 if !commit {
                     destination = plan.event.info.as_ref().map(|i| i.bounds);
                 }
                 if let Some(summary) = &plan.event.summary {
                     warning = Some(format!(
-                        "实例 #{} · v{} → v{} · 保留 {} 格",
+                        "{} #{} · v{} → v{} · 保留 {} 格",
+                        if moving { "移动实例" } else { "实例" },
                         plan.event.linked_id,
                         summary.previous,
                         summary.version,
