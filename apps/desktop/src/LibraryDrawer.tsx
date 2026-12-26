@@ -1,5 +1,16 @@
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
-import { ChevronDown, Clock, Layers, Plus, Search, Star, Trash2, Upload, X } from 'lucide-react';
+import {
+  BoxSelect,
+  ChevronDown,
+  Clock,
+  Layers,
+  Plus,
+  Search,
+  Star,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import {
   buildPlaceholderSvg,
   svgToDataUrl,
@@ -53,6 +64,7 @@ export interface LibraryDrawerProps {
   busy: boolean;
   onClose: () => void;
   onPlace: (ref: LibraryVersionRef) => void;
+  onMaster: (ref: LibraryVersionRef) => void;
   onNotice?: (message: string) => void;
 }
 
@@ -64,6 +76,7 @@ export function LibraryDrawer({
   busy,
   onClose,
   onPlace,
+  onMaster,
   onNotice,
 }: LibraryDrawerProps) {
   const addRef = useRef<HTMLInputElement>(null);
@@ -611,6 +624,14 @@ export function LibraryDrawer({
                 title={canPlace ? '从素材库放置到当前工程预览' : '请先打开可编辑世界或结构'}
                 disabled={!canPlace || busy}
                 onClick={() => onPlace({ assetId: selected.assetId, version: effectiveVersion })}
+              />
+              <ToolButton
+                compact
+                icon={BoxSelect}
+                label="载入母版"
+                title="在方块细节中关联放置，或预览单个实例升级"
+                disabled={!canPlace || busy}
+                onClick={() => onMaster({ assetId: selected.assetId, version: effectiveVersion })}
               />
               <ToolButton
                 compact

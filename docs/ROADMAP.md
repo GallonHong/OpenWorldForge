@@ -41,7 +41,8 @@
 
 | 轮次 | 目标 | 验收边界 |
 | --- | --- | --- |
-| [P1-17 · 当前](../.agents/ACTIVE.md) | 接入母版、构件标注与实例升级 | 先核对[四轮独立测试和已知缺口](qa/P1-17-20-PREINTEGRATION.md)，再验收真实会话与重开 |
+| [P1-17 · 已验收](../.agents/rounds/P1-17.md) | 智能资产、母版与实例 | [Windows 集成结果和限制](qa/P1-17-CODEX.md) |
+| [P1-18 · 当前](../.agents/ACTIVE.md) | 世界风格、道路样条与横断面 | [验收契约](../.agents/contracts/P1-18.md) |
 
 ## P1-17 至 P1-20 · 智能资产并行开发
 
@@ -73,7 +74,7 @@
 
 ## 后续执行顺序 · 从河边仓库到整座河湾镇
 
-[PRD 009 · 世界生成专家系统](prd/009-world-planning.md) 把选址、约束、评分和局部返工接入现有程序化生成图。建议先在小范围证明能解释、能撤销、能保留手改，再扩大到整城。下表是后续产品建议，F、W、D 分别引用 [007](prd/007-projects-and-building.md)、[008](prd/008-world-import-and-editing.md)、[009](prd/009-world-planning.md) 的验收项。**P1-16 已通过，P1-17 至 P1-20 先按顺序集成。**
+[PRD 009 · 世界生成专家系统](prd/009-world-planning.md) 把选址、约束、评分和局部返工接入现有程序化生成图。建议先在小范围证明能解释、能撤销、能保留手改，再扩大到整城。下表是后续产品建议，F、W、D 分别引用 [007](prd/007-projects-and-building.md)、[008](prd/008-world-import-and-editing.md)、[009](prd/009-world-planning.md) 的验收项。**P1-17 已通过，P1-18 至 P1-28 先按顺序集成。**
 
 | 建议顺序 | 先给玩家的能力 | 可并行验证 | 进入下一步的证据 |
 | --- | --- | --- | --- |

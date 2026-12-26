@@ -37,7 +37,7 @@ pub(super) fn known(world: &Volume, at: Point) -> Option<u16> {
     };
     loaded.then_some(existing.unwrap_or(0))
 }
-fn read(world: &Volume, at: Point) -> Option<BlockState> {
+pub(super) fn read(world: &Volume, at: Point) -> Option<BlockState> {
     known(world, at).map(|id| world.states[id as usize].clone())
 }
 pub(super) fn brush(state: &BlockState) -> Brush {
@@ -245,7 +245,7 @@ impl Snapshot {
     }
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Orientation {
     rotation: u16,
@@ -591,8 +591,8 @@ impl Editor {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Patch {
-    palette: Vec<Brush>,
-    writes: Vec<[i32; 4]>,
+    pub(super) palette: Vec<Brush>,
+    pub(super) writes: Vec<[i32; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) bedrock_palette: Option<Vec<Option<Vec<u8>>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -837,6 +837,7 @@ pub(super) enum Step {
     Brush(Stroke),
     Patch(Patch),
     Terrain(terrain::TerrainStep),
+    Linked(Box<linked::Event>),
 }
 impl Step {
     pub(super) fn size(&self) -> Result<usize> {
@@ -844,6 +845,7 @@ impl Step {
             Self::Brush(s) => s.size(),
             Self::Patch(p) => p.size(),
             Self::Terrain(t) => t.size(),
+            Self::Linked(event) => event.size(),
         }
     }
     pub(super) fn apply(&self, world: &mut Volume) -> Result<Effect> {
@@ -851,6 +853,7 @@ impl Step {
             Self::Brush(s) => s.apply(world),
             Self::Patch(p) => p.apply(world),
             Self::Terrain(t) => t.apply(world),
+            Self::Linked(event) => event.apply(world),
         }
     }
     pub(super) fn terrain_doc(&self) -> Option<&terrain::TerrainDocument> {

@@ -591,6 +591,8 @@ impl Editor {
             warning: None,
             placement: None,
             assets: self.list_assets(),
+            instances: linked::summaries(&self.history),
+            instance_preview: None,
             protected: self.history.protected,
             terrain: self
                 .pending
@@ -622,6 +624,9 @@ impl Editor {
         orientation: tools::Orientation,
         empty: bool,
         allow_partial: bool,
+        // Return all transformed cells for a linked upgrade, including unchanged ones.
+        // Only the filtered three-way patch is ever applied by Editor::run.
+        snapshot: bool,
     ) -> Result<(
         tools::Patch,
         Box3i,
@@ -679,6 +684,7 @@ impl Editor {
         let guard = self
             .history
             .protected
+            .filter(|_| !snapshot)
             .and_then(|[a, b]| Box3i::new(a, b).ok());
 
         let mut stats = PlacementStats::default();
@@ -913,7 +919,7 @@ impl Editor {
                     let (next_state, mut w) =
                         owf_world::tools::transform_block_state(state, rotation, mirror, dst);
                     warnings.append(&mut w);
-                    if *old_state == next_state {
+                    if !snapshot && *old_state == next_state {
                         stats.skipped += 1;
                         continue;
                     }
@@ -1091,7 +1097,7 @@ impl Editor {
                             })
                             .unwrap_or(false)
                     });
-                    let primary_diff = *old_state != display_state;
+                    let primary_diff = snapshot || *old_state != display_state;
                     let wet_diff = mapped.waterlogged != old_wet;
                     if !primary_diff && !wet_diff && converted_entity.is_none() {
                         stats.skipped += 1;
@@ -1281,7 +1287,7 @@ impl Editor {
                     );
                     warnings.append(&mut w);
                     let old_wet = current_water_map.get(&dst).copied().unwrap_or(false);
-                    let primary_diff = *old_state != display_state;
+                    let primary_diff = snapshot || *old_state != display_state;
                     let wet_diff = src_wet != old_wet;
                     if !primary_diff && !wet_diff && migrated_entity.is_none() {
                         stats.skipped += 1;
