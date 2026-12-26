@@ -11,6 +11,11 @@ import {
   type SurfaceMaterial,
 } from './material-graph';
 export * from './material-graph';
+import { isPlanNature, isNaturePreview, type PlanNature, type NaturePreview } from './plan-nature';
+import { isCityPlan, isCityPreview, type CityPlan, type CityPreview } from './city-plan';
+export * from './plan-nature';
+export * from './city-plan';
+export { readCityAsset } from './city-asset';
 
 // Region vertices are integral grid edges. +X is east, +Z south.
 export type GridPoint = [number, number];
@@ -36,6 +41,8 @@ export interface PlanDocument {
   version: 1;
   seed: number;
   regions: PlanRegion[];
+  nature?: PlanNature;
+  city?: CityPlan;
 }
 // Row-major 128x128 from (-64,-64). Water is null on dry land.
 export type PlanColumn = [
@@ -47,10 +54,20 @@ export type PlanColumn = [
 ];
 export interface PlanPreview {
   columns: PlanColumn[];
+  city?: CityPreview;
+  nature?: NaturePreview;
   materials?: (SurfaceMaterial | null)[];
   roads?: boolean[];
   diagnostics?: string[];
-  stats?: { recomputedPages: number; reusedPages: number; painted: number; trees: number };
+  details?: ('plant' | 'decoration' | null)[];
+  stats?: {
+    recomputedPages: number;
+    reusedPages: number;
+    painted: number;
+    trees: number;
+    plants?: number;
+    decorations?: number;
+  };
 }
 
 type Runs = {
@@ -75,11 +92,17 @@ export function isWorldPlan(value: unknown): value is PlanDocument {
   const ids = new Set<number>();
   return (
     !!doc &&
-    Object.keys(doc).length === 3 &&
+    Object.keys(doc).every((k) => ['version', 'seed', 'regions', 'city', 'nature'].includes(k)) &&
+    (!Object.hasOwn(doc, 'nature') || isPlanNature(doc.nature)) &&
+    (!Object.hasOwn(doc, 'city') || isCityPlan(doc.city)) &&
     doc.version === 1 &&
     u32(doc.seed) &&
     Array.isArray(doc.regions) &&
     doc.regions.length <= 12 &&
+    (!doc.city ||
+      doc.city.zones.every((z) =>
+        doc.regions.some((r) => r?.id === z.regionId && r.kind === 'reserve' && r.enabled),
+      )) &&
     doc.regions.every((r) => {
       if (
         !r ||
@@ -136,9 +159,13 @@ export function parseWorldPlanPreview(value: unknown): PlanPreview {
     )
   )
     throw new Error('规划地表响应无效');
-  const { materials, roads, diagnostics, stats } = preview;
+  if (preview.nature !== undefined && !isNaturePreview(preview.nature))
+    throw new Error('地形生态预览无效');
+  if (preview.city !== undefined && !isCityPreview(preview.city))
+    throw new Error('城市规划预览无效');
+  const { materials, roads, diagnostics, stats, details } = preview;
   // Legacy snapshots only contain columns. A partial set of overlays would be misleading.
-  if ([materials, roads, diagnostics, stats].some((v) => v !== undefined)) {
+  if ([materials, roads, diagnostics, stats, details].some((v) => v !== undefined)) {
     const size = preview.columns.length;
     if (
       !Array.isArray(materials) ||
@@ -157,6 +184,28 @@ export function parseWorldPlanPreview(value: unknown): PlanPreview {
       !integer(stats.trees, 0, size)
     )
       throw new Error('规划材质或避让信息无效');
+    // Older previews contain neither densities nor markers. Never paint guessed positions.
+    if (details !== undefined || stats.plants !== undefined || stats.decorations !== undefined) {
+      let plants = 0,
+        decorations = 0;
+      if (details !== undefined) {
+        if (!Array.isArray(details) || details.length !== size) throw new Error('地表点缀列数无效');
+        for (const [i, item] of details.entries()) {
+          if (item === null) continue;
+          const [, water, tree, reserved] = preview.columns[i]!;
+          if (!materials[i] || roads[i] || water !== null || tree || reserved)
+            throw new Error('地表点缀与规划列冲突');
+          if (item === 'plant') plants++;
+          else if (item === 'decoration') decorations++;
+          else throw new Error('地表点缀类型无效');
+        }
+      }
+      if (
+        (stats.plants === undefined ? 0 : stats.plants) !== plants ||
+        (stats.decorations === undefined ? 0 : stats.decorations) !== decorations
+      )
+        throw new Error('地表点缀统计与预览不一致');
+    }
   }
   return preview;
 }
@@ -176,7 +225,9 @@ async function request<T>(command: string, doc: PlanDocument): Promise<T> {
   }
 }
 export async function previewWorldPlan(doc: PlanDocument) {
-  return parseWorldPlanPreview(await request('world_plan_map', doc));
+  const result = parseWorldPlanPreview(await request('world_plan_map', doc));
+  if (doc.city && !result.city) throw Error('没有收到城市规划结果，请检查桌面版是否支持城市生成。');
+  return result;
 }
 export async function meshWorldPlan(doc: PlanDocument) {
   const mesh = parsePreview(await request('world_plan_mesh', doc));
@@ -228,8 +279,11 @@ export function unpackWorldPlan(src: Runs): SceneBlock[] {
   }
   return blocks;
 }
+export async function worldPlanRuns(doc: PlanDocument) {
+  return request<Runs>('world_plan_copy', doc);
+}
 export async function worldPlanInput(doc: PlanDocument) {
-  const src = await request<Runs>('world_plan_copy', doc);
+  const src = await worldPlanRuns(doc);
   const { schematicInput } = await import('./blueprints');
   const blocks = unpackWorldPlan(src);
   const schematic = {

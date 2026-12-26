@@ -444,12 +444,18 @@ fn window(token: u64, generation: u64, mesh: bool, records: Value, data: &[u8]) 
 }
 // One marker at local [15,4,3], section -1. Its world column is [-1,3].
 fn java_chunk() -> Vec<u8> {
-    let palette = ["minecraft:air", "minecraft:gold_block"]
-        .into_iter()
+    java_column(&["minecraft:gold_block"])
+}
+
+fn java_column(stack: &[&str]) -> Vec<u8> {
+    let palette = std::iter::once("minecraft:air")
+        .chain(stack.iter().copied())
         .map(|id| N::Compound(vec![("Name".into(), N::String(id.into()))]))
         .collect();
     let mut data = vec![0i64; 256];
-    data[4 * 16 + 3] = 1i64 << 60;
+    for i in 0..stack.len() {
+        data[(4 + i) * 16 + 3] = ((i + 1) as i64) << 60;
+    }
     let states = N::Compound(vec![
         (
             "palette".into(),
@@ -483,6 +489,86 @@ fn java_chunk() -> Vec<u8> {
     bytes.push(3);
     bytes.extend(payload);
     bytes
+}
+#[test]
+fn invisible_markers_do_not_occlude_browsing_and_remain_in_the_original_extraction() {
+    let browser = Browser::default();
+    browser.open(&java_source(1)).unwrap();
+    let stack = [
+        "minecraft:gold_block",
+        "minecraft:barrier",
+        "minecraft:light",
+        "minecraft:light_block",
+    ];
+    let data = java_column(&stack);
+    let records = json!([[[-1, 0], data.len()]]);
+    let query = window(1, 2, false, records.clone(), &data);
+    for map in [
+        browser.surface(&query, |_| false).unwrap(),
+        browser.window(&query).unwrap(),
+    ] {
+        let tile = &map.tiles[3];
+        assert_eq!(tile.status, "loaded");
+        assert_eq!(tile.top[63], -12);
+        assert_eq!(map.palette[tile.ids[63] as usize], stack[0]);
+    }
+    for (generation, y) in [(3, None), (4, Some(-9))] {
+        let scene=browser.window(&frame(json!({
+            "generation":generation,"token":1,"mesh":true,"meshY":y,"center":[0,0],"records":records
+        }),&data)).unwrap();
+        assert_eq!(scene.tiles[3].open_y.as_ref().unwrap()[63], -11);
+        let mesh = serde_json::to_value(scene.preview.unwrap()).unwrap();
+        assert_eq!(mesh["min"], json!([-1, -12, 3]));
+        assert_eq!(mesh["max"], json!([-1, -12, 3]));
+        assert_eq!(mesh["pages"][0]["quads"].as_array().unwrap().len(), 6);
+        assert_eq!(mesh["palette"][1]["count"], 1);
+        for id in 2..=4 {
+            assert_eq!(mesh["palette"][id]["count"], 0);
+        }
+    }
+    let raw = browser
+        .window(&frame(
+            json!({
+                "generation":5,"token":1,"mesh":false,"center":[0,0],"records":records,
+                "extract":{"generation":4,"bounds":[[-1,-12,3],[-1,-9,3]],"subtract":[]}
+            }),
+            &data,
+        ))
+        .unwrap();
+    let result = serde_json::to_value(raw).unwrap();
+    let selected = &result["extraction"]["Ok"];
+    for (i, id) in stack.iter().enumerate() {
+        let index = selected["cells"][i][1].as_u64().unwrap() as usize;
+        assert_eq!(selected["palette"][index]["id"], *id);
+    }
+}
+
+#[test]
+fn marker_only_chunk_is_loaded_empty_and_similarly_named_blocks_stay_visible() {
+    let browser = Browser::default();
+    browser.open(&java_source(1)).unwrap();
+    let show = |generation, id: &str| {
+        let data = java_column(&[id]);
+        browser
+            .window(&window(
+                1,
+                generation,
+                true,
+                json!([[[-1, 0], data.len()]]),
+                &data,
+            ))
+            .unwrap()
+    };
+    let empty = show(2, "minecraft:barrier");
+    assert_eq!(empty.tiles[3].status, "loaded");
+    assert_eq!(empty.tiles[3].top[63], i32::MIN);
+    assert_eq!(empty.tiles[3].ids[63], 0);
+    assert!(empty.preview.is_none());
+    for (generation, id) in [(3, "minecraft:light_blue_wool"), (4, "custom:barrier")] {
+        let visible = show(generation, id);
+        assert_eq!(visible.tiles[3].top[63], -12);
+        assert!(visible.preview.is_some());
+    }
 }
 #[test]
 fn surface_and_pick_mesh_share_the_same_negative_world_column() {

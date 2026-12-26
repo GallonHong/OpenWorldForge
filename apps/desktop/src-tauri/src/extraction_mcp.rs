@@ -1,4 +1,4 @@
-//! One explicit, revocable extraction grant. The adapter speaks MCP on
+//! One explicit, revocable extraction or planning grant. The adapter speaks MCP on
 //! stdio; this private loopback transport accepts one bounded tool call per
 //! connection. It has no editor, filesystem or generic Tauri command access.
 use serde_json::{Value, json};
@@ -28,6 +28,18 @@ static TOOLS: LazyLock<Value> = LazyLock::new(|| {
     .expect("bundled extraction tools")
 });
 
+static PLAN_TOOLS: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../../tools/mcp/plan-tools.json"))
+        .expect("bundled planning tools")
+});
+
+#[derive(Clone, Copy, PartialEq)]
+enum Domain {
+    Extraction,
+    PlanPreview,
+    PlanDraft,
+}
+
 fn error(code: &str, message: &str) -> Value {
     json!({"error":{"code":code,"message":message}})
 }
@@ -52,6 +64,37 @@ fn coordinate(v: &Value) -> bool {
 fn valid_arg(kind: &str, v: &Value) -> bool {
     match kind {
         "id" => identifier(v),
+        "planVersion" => matches!(v.as_u64(), Some(1..=9_007_199_254_740_991)),
+        "planLotAction" => matches!(v.as_str(), Some("skip" | "retry")),
+        "planLotId" => v.as_str().is_some_and(|s| {
+            (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic())
+        }),
+        "planId" => v.as_u64().is_some_and(|n| u32::try_from(n).is_ok()),
+        "planToggle" => v.is_boolean(),
+        "planPlaceKind" => matches!(
+            v.as_str(),
+            Some("pier" | "fishMarket" | "tavern" | "lookout")
+        ),
+        "planStyle" => matches!(
+            v.as_str(),
+            Some("grid" | "waterfront" | "hillside" | "oldtown")
+        ),
+        "planPaving" => matches!(v.as_str(), Some("stone" | "brick" | "gravel" | "town")),
+        "planSpacing" => matches!(v.as_u64(), Some(12..=64)),
+        "planLot" => matches!(v.as_u64(), Some(5..=48)),
+        "planWidth" => matches!(v.as_u64(), Some(1 | 3 | 5 | 7 | 9 | 11 | 13)),
+        "planLine" => v.as_array().is_some_and(|points| {
+            (2..=32).contains(&points.len())
+                && points.iter().all(|point| {
+                    point.as_array().is_some_and(|a| {
+                        a.len() == 2 && a.iter().all(|n| matches!(n.as_i64(), Some(-64..=63)))
+                    })
+                })
+        }),
+        "planHeight" => matches!(v.as_u64(), Some(1..=80)),
+        "planDensity" => matches!(v.as_u64(), Some(0..=100)),
+        "planLevel" => matches!(v.as_u64(), Some(40..=120)),
+        "planDepth" => matches!(v.as_u64(), Some(1..=32)),
         "offset" | "revision" => v.as_u64().is_some_and(|n| n <= 9_007_199_254_740_991),
         "limit" => matches!(v.as_u64(), Some(1..=100)),
         "pixel" => matches!(v.as_u64(), Some(0..=2047)),
@@ -96,7 +139,10 @@ fn valid_arg(kind: &str, v: &Value) -> bool {
     }
 }
 fn allowed(name: &str, args: &Value) -> bool {
-    let Some(fields) = TOOLS.get(name).and_then(|t| t["args"].as_object()) else {
+    available(&TOOLS, name, args)
+}
+fn available(catalog: &Value, name: &str, args: &Value) -> bool {
+    let Some(fields) = catalog.get(name).and_then(|t| t["args"].as_object()) else {
         return false;
     };
     let Some(input) = args.as_object() else {
@@ -140,6 +186,7 @@ fn allowed(name: &str, args: &Value) -> bool {
 #[derive(Default)]
 pub(crate) struct Bridge(Mutex<Option<Arc<Session>>>);
 struct Session {
+    domain: Domain,
     scope: String,
     batch_id: String,
     secret: String,
@@ -157,7 +204,11 @@ impl Session {
     fn revoke(&self) {
         // In-flight workers wake within TICK. Keep their sender registered
         // until they can notify the originating UI channel of cancellation.
-        self.revoked.store(true, Ordering::Release);
+        if !self.revoked.swap(true, Ordering::AcqRel) && self.domain != Domain::Extraction {
+            let _ = self
+                .channel
+                .send(json!({"scope":self.scope,"name":"__revoked__"}));
+        }
     }
     fn route(&self, socket: &TcpStream, request: Value) -> Value {
         if !self.active() || request["token"].as_str() != Some(&self.secret) {
@@ -165,8 +216,15 @@ impl Session {
         }
         let name = request["name"].as_str().unwrap_or_default();
         let args = &request["args"];
-        if !request.as_object().is_some_and(|v| v.len() == 3) || !allowed(name, args) {
+        let valid = match self.domain {
+            Domain::Extraction => allowed(name, args),
+            Domain::PlanPreview | Domain::PlanDraft => available(&PLAN_TOOLS, name, args),
+        };
+        if !request.as_object().is_some_and(|v| v.len() == 3) || !valid {
             return error("INVALID_REQUEST", "未授权的工具或参数无效");
+        }
+        if self.domain == Domain::PlanPreview && matches!(name, "plan_apply" | "plan_undo") {
+            return error("READ_ONLY", "当前授权仅允许规划预览");
         }
         // A reconnect can point at a different job with the same revision
         // and candidate labels. Do not forward a stale command to the UI.
@@ -307,6 +365,7 @@ impl Bridge {
         batch_id: String,
         secret: String,
         channel: Channel<Value>,
+        domain: Domain,
     ) -> Result<Value, String> {
         if !identifier(&Value::String(batch_id.clone()))
             || scope.len() != 36
@@ -324,6 +383,7 @@ impl Bridge {
         let port = listener.local_addr().map_err(|_| "本机端口不可用")?.port();
         let mut current = self.0.lock().map_err(|_| "本机连接不可用")?;
         let grant = Arc::new(Session {
+            domain,
             scope,
             batch_id,
             secret,
@@ -380,8 +440,15 @@ pub(crate) fn extraction_mcp_open(
     batch_id: String,
     secret: String,
     channel: Channel<Value>,
+    domain: Option<String>,
 ) -> Result<Value, String> {
-    bridge.open(scope, batch_id, secret, channel)
+    let domain = match domain.as_deref() {
+        None => Domain::Extraction,
+        Some("planning-preview") => Domain::PlanPreview,
+        Some("planning-draft") => Domain::PlanDraft,
+        _ => return Err("未知的桌面授权范围".into()),
+    };
+    bridge.open(scope, batch_id, secret, channel, domain)
 }
 #[tauri::command]
 pub(crate) fn extraction_mcp_close(
@@ -406,13 +473,16 @@ mod tests {
     use std::io::{BufRead, BufReader};
     const SCOPE: &str = "c06b288a-89bb-4430-97c5-ccbc3b0f7ffc";
     fn start(bridge: &Bridge, scope: &str) -> (u16, mpsc::Receiver<Value>) {
+        grant(bridge, scope, Domain::Extraction)
+    }
+    fn grant(bridge: &Bridge, scope: &str, domain: Domain) -> (u16, mpsc::Receiver<Value>) {
         let (tx, rx) = mpsc::channel::<Value>();
         let ch = Channel::new(move |body| {
             tx.send(body.deserialize().unwrap()).unwrap();
             Ok(())
         });
         let meta = bridge
-            .open(scope.into(), "batch-a".into(), "f".repeat(64), ch)
+            .open(scope.into(), "batch-a".into(), "f".repeat(64), ch, domain)
             .unwrap();
         (meta["port"].as_u64().unwrap() as u16, rx)
     }
@@ -434,6 +504,77 @@ mod tests {
         BufReader::new(socket).read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
     }
+    #[test]
+    fn planning_grants_isolate_the_draft_and_require_a_versioned_preview() {
+        let mut harbor =
+            json!({"batchId":"b","revision":1,"regionId":1,"style":"waterfront","landmarks":true});
+        assert!(available(&PLAN_TOOLS, "plan_style", &harbor));
+        harbor["landmarks"] = json!("false");
+        assert!(!available(&PLAN_TOOLS, "plan_style", &harbor));
+        let mut sites = json!({"batchId":"b","revision":1,"kind":"fishMarket","limit":100});
+        assert!(available(&PLAN_TOOLS, "plan_places", &sites));
+        assert!(!allowed("plan_places", &sites));
+        sites["kind"] = json!("factory");
+        assert!(!available(&PLAN_TOOLS, "plan_places", &sites));
+        let valid = json!({"batchId":"batch-a","revision":2,"opId":"save","previewId":"p"});
+        assert!(!allowed("plan_apply", &valid));
+        assert!(!available(
+            &PLAN_TOOLS,
+            "plan_apply",
+            &json!({"batchId":"batch-a","revision":2,"opId":"save"})
+        ));
+        assert!(!available(
+            &PLAN_TOOLS,
+            "plan_context",
+            &json!({"path":"/"})
+        ));
+        let mut road = json!({"batchId":"batch-a","revision":2,"streetId":3,"points":[[-64,0],[63,0]],"width":3});
+        assert!(available(&PLAN_TOOLS, "plan_mainline", &road));
+        road["points"][0][0] = json!(-65);
+        assert!(!available(&PLAN_TOOLS, "plan_mainline", &road));
+        road["points"][0][0] = json!(0);
+        road["width"] = json!(4);
+        assert!(!available(&PLAN_TOOLS, "plan_mainline", &road));
+        let bridge = Bridge::default();
+        let (port, rx) = grant(&bridge, SCOPE, Domain::PlanPreview);
+        assert_eq!(
+            read(submit(port, &"f".repeat(64)))["error"]["code"],
+            "INVALID_REQUEST"
+        );
+        let send = |port: u16, args: &Value| {
+            let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            writeln!(
+                s,
+                "{}",
+                json!({"token":"f".repeat(64),"name":"plan_apply","args":args})
+            )
+            .unwrap();
+            s
+        };
+        assert_eq!(read(send(port, &valid))["error"]["code"], "READ_ONLY");
+        assert!(rx.try_recv().is_err());
+        let (port, mutations) = grant(&bridge, SCOPE, Domain::PlanDraft);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap()["name"],
+            "__revoked__"
+        );
+        let mut stale = valid.clone();
+        stale["batchId"] = json!("old-batch");
+        assert_eq!(read(send(port, &stale))["error"]["code"], "STALE_BATCH");
+        let socket = send(port, &valid);
+        let msg = mutations.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(msg["name"], "plan_apply");
+        bridge
+            .reply(SCOPE, msg["id"].as_u64().unwrap(), json!({"ok":true}))
+            .unwrap();
+        assert_eq!(read(socket)["ok"], true);
+        bridge.close(SCOPE).unwrap();
+        assert_eq!(
+            mutations.recv_timeout(Duration::from_secs(2)).unwrap()["name"],
+            "__revoked__"
+        );
+    }
+
     #[test]
     fn closed_schema_rejects_unknown_or_unversioned_actions() {
         assert!(!allowed("voxel_edit", &json!({})));

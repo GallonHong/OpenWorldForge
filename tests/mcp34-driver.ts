@@ -9,13 +9,14 @@ type Data = Record<string, any>;
 type Client = {
   list(): Promise<string[]>;
   call(name: string, args?: Data): Promise<Data>;
+  observeImage(name: string, args: Data): Promise<{ result: Data; image?: Buffer }>;
 };
 
 export async function withMcp34<T>(
   port: number,
   secret: string,
   run: (client: Client) => Promise<T>,
-  mode: 'classic' | 'guided' = 'classic',
+  mode: 'classic' | 'guided' | 'planning' = 'classic',
 ): Promise<T> {
   const child = spawn(process.execPath, [resolve('tools/mcp/extraction34.mjs')], {
     windowsHide: true,
@@ -77,6 +78,16 @@ export async function withMcp34<T>(
       },
       async call(name, args = {}) {
         return (await rpc('tools/call', { name, arguments: args })).structuredContent;
+      },
+      async observeImage(name, args) {
+        const response = await rpc('tools/call', { name, arguments: args });
+        const png = response.content.find(
+          (item: Data) => item.type === 'image' && item.mimeType === 'image/png',
+        );
+        return {
+          result: response.structuredContent,
+          image: png && Buffer.from(png.data, 'base64'),
+        };
       },
     });
   } finally {

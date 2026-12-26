@@ -282,7 +282,7 @@ it('isolates checkpoints for identical geometry, allows user geometry export but
   strict.close();
   expect(new Set(restore.mock.calls.map(([key]) => key)).size).toBe(4);
   for (const [key] of restore.mock.calls) {
-    expect(key).toMatch(/^owf\.p134\.topology-v3\./);
+    expect(key).toMatch(/^owf\.p134\.topology-v4\./);
     expect(key).not.toContain('topology-v2');
   }
   expect(storeExtracted).not.toHaveBeenCalled();

@@ -11,6 +11,11 @@ import { createSchematic, decodeSchematic, encodeSchematic } from '../packages/c
 import { textureArchive } from './material-inputs';
 import { writeWorldFixture, writeDistrictFixture } from './world-browser-fixtures';
 import { verifyGraphFlow } from './planning-graph-flow';
+import { verifyFacadeFlow } from './facade-flow';
+import { verifyCityFlow } from './city-flow';
+import { verifyTownFlow } from './town-flow';
+import { verifyPlanMcpFlow } from './plan-mcp-flow';
+import { verifyNatureFlow } from './nature-flow';
 import { writeExtractionFixture } from './world-extraction-fixture';
 
 // Select a fresh loopback port per launch. WebView2 does not consistently
@@ -2387,7 +2392,12 @@ test('P1-26 and P1-27 recalculate sites, place a warehouse and undo after reopen
     }
     await b('仓库接路').click();
     await b('示例仓库').click();
+    // The example is imported asynchronously. Its IPC round trip temporarily
+    // disables the scope control; wait for the actual asset and entry.
+    await expect(p.getByRole('combobox', { name: '仓库版本' })).not.toHaveValue('');
+    await expect(b('清除入口')).toBeEnabled();
     await b('使用中心区域').click();
+    await expect(b('返回完整范围')).toHaveAttribute('aria-pressed', 'true');
     await b('指定道路').click();
 
     await b('计算方案').click();
@@ -2600,6 +2610,49 @@ test('P1-29 region sketch, native surfaces, LOD and separate Java copy', async (
     if ((await readFile(path)).equals(bytes)) await unlink(path);
     expect(errors).toEqual([]);
   });
+});
+
+test('P1-36/37 OWF part, facade marks and separate material copy', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  await withDesktop(info.outputPath('facade-source'), (page) =>
+    verifyFacadeFlow(
+      page,
+      info.outputPath('facade.png'),
+      process.env.OWF_VERIFY_VANILLA === '1' ? 'vanilla' : 'none',
+    ),
+  );
+});
+
+test('P1-38/39/41/42 plan streets, bind a library shop and recheck its entrance', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(180000);
+  await withDesktop(info.outputPath('city-session'), (page) =>
+    verifyCityFlow(page, info.outputPath('city.png')),
+  );
+});
+
+test('P1-38/42 harbor streets and hill paths lead to real landmarks', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(180000);
+  await withDesktop(info.outputPath('town-session'), (page) =>
+    verifyTownFlow(page, info.outputPath('harbor.png')),
+  );
+});
+
+test('P1-40/45/46 scoped MCP planning, diagnostics, replay and rollback', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(180000);
+  await withDesktop(info.outputPath('plan-tools'), (page) =>
+    verifyPlanMcpFlow(page, info.outputPath('mcp-planning.png')),
+  );
+});
+
+test('P1-43/44/47/48 join the two banks, preserve a plaza and verify an editable copy', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(180000);
+  await withDesktop(info.outputPath('nature-session'), (page) =>
+    verifyNatureFlow(page, info.outputPath('river-town.png')),
+  );
 });
 
 test('P1-33C/D/E material graph brush and native page invalidation', async ({}, info) => {
@@ -3579,11 +3632,14 @@ async function enterTopologyWindow(
   bounds: number[][],
   mode?: 'lossless' | 'training' | 'building',
   locate?: number[],
+  trial?: { platform: string; frame: { bounds: number[][]; rounds: number } },
+  javaGeometry = false,
 ) {
   const btn = (name: string) => page.getByRole('button', { name, exact: true });
   const field = (name: string) => page.getByLabel(name, { exact: true });
   await btn('浏览完整世界').click();
-  await page.locator(mode ? '[data-mcworld]' : '[data-world-folder]').setInputFiles(input);
+  const bedrock = trial ? trial.platform === 'Bedrock' : !!mode && !javaGeometry;
+  await page.locator(bedrock ? '[data-mcworld]' : '[data-world-folder]').setInputFiles(input);
   await expect(field('主世界地图')).toBeVisible({ timeout: 35000 });
   for (const [k, axis] of [
     [0, 'X'],
@@ -3598,13 +3654,23 @@ async function enterTopologyWindow(
     for (const [k, axis] of ['X', 'Y', 'Z'].entries())
       await field(label + axis).fill(String(bounds[i]![k]));
   if (mode) {
-    await expect(field('提取模式')).toHaveValue('lossless');
+    if (bedrock) await expect(field('提取模式')).toHaveValue('lossless');
     await expect(field('几何识别')).not.toBeChecked();
     if (mode === 'lossless') await field('几何识别').check();
     else await field('提取模式').selectOption(mode);
     await expect(field('几何识别')).toBeChecked();
   }
-  await btn('核对选区').click();
+  if (trial) {
+    await btn('自动扩框并核对').click();
+    const ready = page.locator('[data-auto-rounds]');
+    await expect(ready).toBeVisible({ timeout: 45000 });
+    trial.frame.rounds = Number(await ready.getAttribute('data-auto-rounds'));
+    trial.frame.bounds = await Promise.all(
+      ['范围起点', '范围终点'].map((label) =>
+        Promise.all(['X', 'Y', 'Z'].map(async (k) => Number(await field(label + k).inputValue()))),
+      ),
+    );
+  } else await btn('核对选区').click();
   if (mode) await btn('送入智能工作台').click();
   else {
     await btn('送入单栋工作台').click();
@@ -3613,6 +3679,147 @@ async function enterTopologyWindow(
   const studio = page.locator('.smart-studio');
   await expect(studio).toHaveAttribute('data-busy', 'false');
   return studio;
+}
+
+if (process.env.OWF_LEGACY_VIEW && process.env.OWF_P0_JAVA_ROOT) {
+  test('local original legacy Java map and region preview are read only', async ({}, info) => {
+    test.setTimeout(125000);
+    const root = process.env.OWF_P0_JAVA_ROOT!;
+    const [x, z] = JSON.parse(process.env.OWF_LEGACY_VIEW!) as [number, number];
+    const region = resolve(
+      root,
+      'region',
+      'r.' + Math.floor(x / 512) + '.' + Math.floor(z / 512) + '.mca',
+    );
+    const before = await readFile(region);
+    await withDesktop(info.outputPath('old-world'), async (page) => {
+      const b = (name: string) => page.getByRole('button', { name, exact: true });
+      const f = (name: string) => page.getByLabel(name, { exact: true });
+      await b('浏览完整世界').click();
+      await page.locator('[data-world-folder]').setInputFiles(root);
+      await expect(f('主世界地图')).toBeVisible({ timeout: 30000 });
+      await f('世界 X').fill(String(x));
+      await f('世界 Z').fill(String(z));
+      await b('进入三维').click();
+      const scene = f('只读世界三维视口');
+      await expect(scene).toHaveAttribute('data-ready', 'true', { timeout: 30000 });
+      await expect(scene).toHaveAttribute('data-layer', 'surface');
+      await expect(page.locator('[data-world-pick]')).toContainText('minecraft:');
+      await page.screenshot({ path: info.outputPath('original-world.png') });
+      const iso = page
+        .locator('.wb-scene-tools')
+        .getByRole('button', { name: '等轴', exact: true });
+      await iso.click();
+      await expect(iso).toHaveAttribute('aria-pressed', 'true');
+      await expect(scene).toHaveAttribute('data-ready', 'true');
+      await page.screenshot({ path: info.outputPath('original-iso.png') });
+    });
+    await withDesktop(info.outputPath('old-region'), async (page) => {
+      const chooser = page.waitForEvent('filechooser');
+      await page.getByRole('button', { name: '打开世界', exact: true }).click();
+      await (await chooser).setFiles(region);
+      await expect(page.getByText(basename(region), { exact: false }).first()).toBeVisible({
+        timeout: 30000,
+      });
+      await expect(page.getByText(/^[\d,]+ 个方块$/).first()).toBeVisible({ timeout: 30000 });
+      await page.screenshot({ path: info.outputPath('original-region.png') });
+    });
+    expect(before.equals(await readFile(region))).toBe(true);
+  });
+}
+
+// Operator-supplied local windows only. No cloud client, candidate changes or asset writes.
+if (process.env.OWF_TOWN_SURVEY && process.env.OWF_P0_JAVA_ROOT) {
+  const windows = JSON.parse(process.env.OWF_TOWN_SURVEY) as number[][][];
+  for (const [i, bounds] of windows.entries())
+    test('local town MCP survey ' + i, async ({}, info) => {
+      test.setTimeout(125000);
+      await withDesktop(info.outputPath('survey'), async (page) => {
+        page.setDefaultTimeout(15000);
+        try {
+          await enterTopologyWindow(
+            page,
+            process.env.OWF_P0_JAVA_ROOT!,
+            bounds,
+            'lossless',
+            undefined,
+            undefined,
+            true,
+          );
+        } catch (error) {
+          await page.screenshot({ path: info.outputPath('open-error.png') });
+          throw error;
+        }
+        const { port, secret } = await grantTestMcp(page);
+        await withMcp34(
+          port,
+          secret,
+          async (client) => {
+            const tools = await client.list();
+            const guide = await client.call('owf_help', {
+              query: '查看道路、水岸与建筑，俯视取图',
+            });
+            const call = (action: string, input: Record<string, unknown> = {}) =>
+              client.call('owf_run', { action, input });
+            const overview = await call('observe');
+            expect(guide.actions[0].arguments.action).toBe('survey_area');
+            const area = await call('survey_area');
+            expect(area.sections).toHaveLength(2);
+            expect(area.visibleColumns).toBeGreaterThan(0);
+            expect(area.revision).toBe(overview.revision);
+            const shot = await client.observeImage('owf_run', {
+              action: 'capture_slice',
+              input: { view: 'top' },
+            });
+            expect(shot.result.error).toBeUndefined();
+            expect(shot.image).toBeTruthy();
+            await writeFile(info.outputPath('top.png'), shot.image!);
+            const samples = [];
+            expect(shot.result.samples.length).toBeGreaterThan(0);
+            for (const { x, y } of shot.result.samples) {
+              const hit = await call('resolve_pixel', { frameId: shot.result.frameId, x, y });
+              expect(hit.hit?.at).toHaveLength(3);
+              samples.push(hit.hit);
+            }
+            const [crossX, , crossZ] = samples[0].at;
+            const detail = await call('survey_area', { crossX, crossZ });
+            expect(detail.sections.map((section: { fixed: number }) => section.fixed)).toEqual([
+              crossZ,
+              crossX,
+            ]);
+            const denied = await call('survey_area', { crossX: bounds[0]![0]! - 1 });
+            expect(denied.error).toBeTruthy();
+            const side = await client.observeImage('owf_run', {
+              action: 'capture_slice',
+              input: { view: 'front' },
+            });
+            if (side.image) await writeFile(info.outputPath('side.png'), side.image);
+            const summary = {
+              tools,
+              guide,
+              overview,
+              frame: shot.result,
+              samples,
+              side: side.result,
+              area,
+              detail,
+            };
+            await writeFile(info.outputPath('survey.json'), JSON.stringify(summary));
+            console.log(
+              'MCP survey',
+              i,
+              tools,
+              overview.candidates?.length,
+              overview.error,
+              shot.result.size,
+              samples.filter(Boolean).length,
+              side.result.error,
+            );
+          },
+          'guided',
+        );
+      });
+    });
 }
 
 test('P0 topology separates connected roofs and keeps a bridge for review across four regions', async ({}, info) => {
@@ -4101,12 +4308,19 @@ if (process.env.OWF_BLIND_CASES && process.env.OWF_BLIND_RUNNER && process.env.O
         c.platform === 'Java' ? process.env.OWF_P0_JAVA_ROOT : process.env.OWF_P0_BEDROCK_FILE
       )!;
       await withDesktop(info.outputPath('trial'), async (page) => {
+        const frame = {
+          bounds: c.bounds,
+          center: c.locate.map((n) => Math.floor(n / 16)),
+          geometry: c.geometry,
+          rounds: 0,
+        };
         await enterTopologyWindow(
           page,
           input,
           c.bounds,
           c.geometry ? 'lossless' : undefined,
           c.locate,
+          { platform: c.platform, frame },
         );
         const { port, secret } = await grantTestMcp(page);
         await withMcp34(
@@ -4118,9 +4332,42 @@ if (process.env.OWF_BLIND_CASES && process.env.OWF_BLIND_RUNNER && process.env.O
               process.env.OWF_BLIND_RUNNER!,
               c.prompt,
               resolve(process.env.OWF_BLIND_OUTPUT!, c.id + '.json'),
+              frame,
             ),
           'guided',
         );
       });
     });
 }
+
+test('P0 automatically rereads a clipped wall before opening a new recognition session', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(85000);
+  const root = info.outputPath('crop');
+  await writeExtractionFixture(root, false, true);
+  await withDesktop(info.outputPath('p'), async (page) => {
+    const btn = (name: string) => page.getByRole('button', { name, exact: true });
+    const label = (name: string) => page.getByLabel(name, { exact: true });
+    await btn('浏览完整世界').click();
+    await page.locator('[data-world-folder]').setInputFiles(root);
+    await btn('提取建筑').click();
+    for (const [prefix, box] of [
+      ['范围起点', [-5, 66, 507]],
+      ['范围终点', [4, 79, 517]],
+    ] as const)
+      for (const [i, axis] of ['X', 'Y', 'Z'].entries())
+        await label(prefix + axis).fill(String(box[i]));
+    await btn('自动扩框并核对').click();
+    await expect(page.locator('[data-auto-rounds]')).toHaveAttribute('data-auto-rounds', '1');
+    await expect(label('范围终点X')).toHaveValue('7');
+    await btn('恢复原框').click();
+    await expect(label('范围终点X')).toHaveValue('4');
+    await expect(btn('送入单栋工作台')).toHaveCount(0);
+    await btn('自动扩框并核对').click();
+    await btn('送入单栋工作台').click();
+    await btn('智能识别').click();
+    await expect(page.locator('.smart-item[data-kind=building][data-pending=false]')).toHaveCount(
+      1,
+    );
+  });
+});

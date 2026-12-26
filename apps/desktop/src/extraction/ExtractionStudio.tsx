@@ -10,6 +10,7 @@ import {
   ScanSearch,
 } from 'lucide-react';
 import { Dialog, ToolButton } from '@owf/ui';
+import { legacyCopyHint } from './EntityReport';
 import { SmartStudio } from './SmartStudio';
 import type { AssetLibraryStore, XYZ } from '@owf/client';
 import {
@@ -61,6 +62,7 @@ type Props = {
 };
 export function ExtractionStudio({ src, onClose, onStore, onOpen, smart = false, library }: Props) {
   const direct = smart || !!src.geometry;
+  const legacyHint = legacyCopyHint(src);
   const [recognizing, setRecognizing] = useState(direct);
   const [blind, setBlind] = useState(!!src.blindReference);
   const blocks = useMemo(() => sourceBlocks(src), [src]);
@@ -449,6 +451,7 @@ export function ExtractionStudio({ src, onClose, onStore, onOpen, smart = false,
                 ))}
               </div>
               <h3>当前副本</h3>
+              {legacyHint && <p>{legacyHint}</p>}
               {src.source.platform === 'java' && !src.dataVersion && (
                 <p>来源未提供 Java 数据版本，导出将明确标为未知版本 0。</p>
               )}

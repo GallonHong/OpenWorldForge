@@ -8,7 +8,8 @@ import {
   type BrowserView,
   type BrowserTile,
 } from '../../../../packages/client/src/world-browser/desktop';
-import { useWorldExtraction } from './WorldExtraction';
+import { java112Release } from '../../../../packages/client/src/world-browser/java-legacy';
+import { checkAutoScope, useWorldExtraction } from './WorldExtraction';
 import { inspectDistrict } from '../../../../packages/client/src/world-browser/district';
 import { suggestRoof } from '../../../../packages/client/src/world-browser/roof-scope';
 import {
@@ -182,6 +183,7 @@ export function WorldBrowser({
     try {
       const result = await run(controller.signal);
       controller.signal.throwIfAborted();
+      if (active.current !== loaded.session || pending.current !== controller) return;
       return result;
     } catch (e) {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
@@ -236,6 +238,13 @@ export function WorldBrowser({
       ? {
           map: loaded.mode === 'map',
           bedrock: loaded.session.source.descriptor.platform !== 'java',
+          java112: !!java112Release(loaded.session.source.dataVersion),
+          auto: (scope) =>
+            probe('正在检查框选中心的建筑并沿触边方向补读…', (signal) =>
+              checkAutoScope(loaded.session, loaded.view, scope, signal, () =>
+                setProgress('正在核验原始窗口与最终选区…'),
+              ),
+            ),
           district: (selection) =>
             probe('正在准备街区分析…', (signal) =>
               inspectDistrict(loaded.session, loaded.view, selection, signal, (text) => {
@@ -267,6 +276,10 @@ export function WorldBrowser({
           <p>
             选择包含 level.dat 的 Java 或基岩存档目录，也可打开基岩版
             .mcworld。请先关闭游戏，避免读取到正在写入的区块。
+          </p>
+          <p>
+            支持直接浏览 Java 1.12.x 正式版的数字 ID 区块。单个 .mca
+            可从「打开世界」预览。要核对区块与文件名中的区域坐标，请选择完整目录。
           </p>
           <div className="wb-row">
             <input

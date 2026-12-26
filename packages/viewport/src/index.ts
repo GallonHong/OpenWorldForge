@@ -15,7 +15,12 @@ export type { BuildStroke, BuildEvents } from './build-stroke';
 import type { VoxelPreview, Selection, XYZ } from '@owf/client';
 import type { PackSource } from '@owf/client';
 export type { TextureReport } from './textures';
-export { catalogThumbnail, thumbnailFaces } from './catalog-thumbnail';
+export {
+  catalogThumbnail,
+  thumbnailFaces,
+  cubeThumbnailFaces,
+  cubeSides,
+} from './catalog-thumbnail';
 import { buildVoxels, type BlockHit } from './voxels';
 export { blockColor, type BlockHit } from './voxels';
 export { speeds } from './flight';

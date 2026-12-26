@@ -2,6 +2,7 @@ import { expect, test, type Locator } from '@playwright/test';
 import { createSchematic, encodeSchematic } from '../packages/client/src/archivox';
 import { encodeExtra } from '../packages/client/src/archivox/extra';
 import { textureArchive } from './material-inputs';
+import { verifyFacadeFlow } from './facade-flow';
 
 test('preview opens, redraws the scene and resets the camera', async ({ page }, testInfo) => {
   const errors: string[] = [];
@@ -572,6 +573,22 @@ test('local asset library persists across reload, isolates bad files, and handle
   await expect(cards).toContainText('钟表店');
   await expect(cards).toContainText('v2');
   await expect(drawer.getByRole('group', { name: '标签筛选' })).toContainText('商业');
+});
+
+test('OWF part import, facade correction, confirmation and styled copy survive a reload', async ({
+  page,
+}, info) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '体素示例', exact: true }).click();
+  await page.getByRole('button', { name: '资源包', exact: true }).click();
+  await page.getByLabel('选择资源包文件').setInputFiles({
+    name: 'oak.zip',
+    mimeType: 'application/zip',
+    buffer: textureArchive('assets/minecraft/textures/block/oak_planks.png', 1),
+  });
+  await expect(page.getByRole('button', { name: '停用 oak.zip' })).toBeVisible();
+  await page.getByRole('button', { name: '完成', exact: true }).click();
+  await verifyFacadeFlow(page, info.outputPath('facade.png'), 'pack');
 });
 
 test('terrain mode supports brush drag preview, Esc cancel, apply/undo/redo, layers and compact layout', async ({

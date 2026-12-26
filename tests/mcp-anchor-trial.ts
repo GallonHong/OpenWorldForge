@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { writeFile, access } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 
 type Obj = Record<string, any>;
@@ -18,7 +18,16 @@ export async function runAnchorTrial(
   runner: string,
   task: string,
   output: string,
+  frame: { bounds: number[][]; center: number[]; geometry: boolean; rounds: number },
 ) {
+  // Do not start a paid client a second time for an existing receipt.
+  if (
+    await access(output).then(
+      () => true,
+      () => false,
+    )
+  )
+    throw Error('Trial receipt already exists');
   const env: NodeJS.ProcessEnv = { OWF_BLIND_TASK: task };
   for (const key of [
     'SYSTEMROOT',
@@ -76,7 +85,7 @@ export async function runAnchorTrial(
     clearTimeout(timer);
     child.stdin.end();
     if (!final) child.kill();
-    await writeFile(output, JSON.stringify({ steps, final }, null, 2), { flag: 'wx' });
+    await writeFile(output, JSON.stringify({ frame, steps, final }, null, 2), { flag: 'wx' });
   }
   if (!final) throw Error('Trial client terminated');
   console.log(

@@ -112,6 +112,7 @@ import { SelectionBar, useSelectionTools, type SelectedMask } from './SelectionT
 import { TerrainPanel } from './TerrainPanel';
 import { LIBRARY_DRAG_MIME, LibraryDrawer } from './LibraryDrawer';
 import { Resources, useResources } from './Resources';
+import { ArtworkPacks } from './BlockArtwork';
 import { FreeBuildWorkbench, StructureExportForm } from './free-build';
 import { useBuild } from './free-build/useBuild';
 import { outputProjectStructure } from '../../../packages/client/src/free-build/output';
@@ -263,7 +264,10 @@ function App() {
   const ready = !!connection && !error;
   const desktop = connection?.source === 'desktop';
   const closeGuard = useRef({ busy, changed: false });
-  closeGuard.current = { busy, changed: !!edit?.dirty || !!pending || planDirty };
+  closeGuard.current = {
+    busy,
+    changed: !!edit?.dirty || !!pending || (dialog === '世界规划' && planDirty),
+  };
   useEffect(() => {
     if (!desktop) return;
     const listen = guardDesktopClose(() => {
@@ -284,7 +288,12 @@ function App() {
       );
     };
   }, [desktop]);
-  const resources = useResources(world?.data, viewer, desktop);
+  const resources = useResources(
+    world?.data,
+    viewer,
+    desktop,
+    libraryOpen || dialog === '世界规划',
+  );
   const materials = useMaterials(edit, sessionKey, setNotice);
   const build = useBuild(
     viewer,
@@ -890,6 +899,7 @@ function App() {
     try {
       const input = await worldPlanInput(doc);
       saveWorldPlan(doc);
+      setPlanDirty(false);
       const data = await loadPreview(input);
       switchWorld({ input, data });
       setDialog(undefined);
@@ -1028,6 +1038,8 @@ function App() {
   useLayoutEffect(() => {
     function keydown(e: KeyboardEvent) {
       if (!ready || dialog || saved || e.isComposing || e.repeat || e.defaultPrevented) return;
+      // A native modal can temporarily lose focus when its submit button is disabled.
+      if (document.querySelector('dialog:modal')) return;
       // Esc must work while Ctrl/Cmd or Alt is still held by a captured pointer.
       if (
         e.code === 'Escape' &&
@@ -1918,17 +1930,19 @@ function App() {
           )}
         </section>
       </Workspace>
-      <LibraryDrawer
-        open={libraryOpen}
-        store={libraryStore.current!}
-        thumbs={libraryThumbs.current!}
-        canPlace={!!edit && desktop}
-        busy={busy || !!pending}
-        onClose={() => setLibraryOpen(false)}
-        onPlace={(ref) => void handlePlaceFromLibrary(ref)}
-        onMaster={(ref) => void handlePlaceFromLibrary(ref, undefined, true)}
-        onNotice={setNotice}
-      />
+      <ArtworkPacks.Provider value={activePacks}>
+        <LibraryDrawer
+          open={libraryOpen}
+          store={libraryStore.current!}
+          thumbs={libraryThumbs.current!}
+          canPlace={!!edit && desktop}
+          busy={busy || !!pending}
+          onClose={() => setLibraryOpen(false)}
+          onPlace={(ref) => void handlePlaceFromLibrary(ref)}
+          onMaster={(ref) => void handlePlaceFromLibrary(ref, undefined, true)}
+          onNotice={setNotice}
+        />
+      </ArtworkPacks.Provider>
       <footer>
         <ToolButton
           label="素材库"
@@ -2032,11 +2046,17 @@ function App() {
           }}
         />
       ) : dialog === '世界规划' ? (
-        <WorldPlanStudio
-          onClose={() => setDialog(undefined)}
-          onCopy={openPlanCopy}
-          onDirty={setPlanDirty}
-        />
+        <ArtworkPacks.Provider value={activePacks}>
+          <WorldPlanStudio
+            library={libraryStore.current ?? undefined}
+            onClose={() => {
+              setPlanDirty(false);
+              setDialog(undefined);
+            }}
+            onCopy={openPlanCopy}
+            onDirty={setPlanDirty}
+          />
+        </ArtworkPacks.Provider>
       ) : dialog === '浏览完整世界' ? (
         <Dialog title={dialog} onClose={() => setDialog(undefined)}>
           <div className="world-window">

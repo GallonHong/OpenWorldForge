@@ -19,6 +19,7 @@ pub struct PlanCache(Arc<Mutex<State>>);
 struct State {
     ticket: u64,
     pages: Arc<[Page]>,
+    fits: city::FitCache,
 }
 
 #[derive(PartialEq, Eq)]
@@ -128,10 +129,11 @@ impl Dependencies {
             // Rebuild the overlay from the underlying ground. Removing or
             // shrinking the last brush must restore the previous layer.
             c.material = None;
+            c.detail = None;
             let Some(s) = c.surface else { continue };
             let [x, z] = self.at(i);
             for (region, graph) in self.paints.iter().rev() {
-                let decision = graph.evaluate(Input {
+                let (decision, detail) = graph.evaluate_surface(Input {
                     at: [x, s.ground(), z],
                     range: region.sample([x, z]),
                     slope: c.step.map(|step| f64::from(step).atan().to_degrees()),
@@ -141,6 +143,7 @@ impl Dependencies {
                 });
                 if let Decision::Paint(id) = decision {
                     c.material = Some(id);
+                    c.detail = detail;
                     break;
                 }
             }
@@ -150,16 +153,23 @@ impl Dependencies {
 }
 
 impl PlanCache {
-    pub(super) fn solve(&self, doc: Document, stop: &Stop) -> Result<Solution, String> {
+    #[cfg(test)]
+    pub(super) fn fit_hits(&self) -> usize {
+        self.0.lock().unwrap().fits.hits
+    }
+
+    pub(super) fn solve(&self, mut doc: Document, stop: &Stop) -> Result<Solution, String> {
         let seed = doc.seed;
+        let nature = nature::prepare(&mut doc)?;
+        let city = doc.city.take();
         let (areas, diagnostics) = compile(doc, stop)?;
-        let (ticket, previous) = {
+        let (ticket, previous, mut fits) = {
             let mut state = self.0.lock().map_err(|_| UNAVAILABLE)?;
             if stop.stopped() {
                 return Err(CANCELLED.into());
             }
             state.ticket = state.ticket.wrapping_add(1);
-            (state.ticket, state.pages.clone())
+            (state.ticket, state.pages.clone(), state.fits.clone())
         };
         let mut next = Vec::with_capacity(COUNT * COUNT);
         let mut cells = vec![LandscapeColumn::default(); SIDE * SIDE];
@@ -188,14 +198,48 @@ impl PlanCache {
                 cells: data,
             });
         }
+        // Only pristine source pages belong in the cache. A moved street must
+        // reveal its underlying terrain instead of reusing yesterday's asphalt.
+        let city = city
+            .map(|cfg| {
+                city::plan(
+                    cfg,
+                    seed,
+                    &areas,
+                    &mut cells,
+                    |at| nature::protected(&nature, at),
+                    &mut fits,
+                    stop,
+                )
+            })
+            .transpose()?;
+        let nature = nature::apply(nature, &mut cells, stop)?;
         stats.painted = cells.iter().filter(|c| c.material.is_some()).count();
         stats.trees = cells.iter().filter(|c| c.tree).count();
+        if areas
+            .iter()
+            .any(|a| a.graph.as_ref().is_some_and(|g| g.has_details()))
+        {
+            // Cached pages retain local candidates. Resolve neighbouring crowns
+            // only after all pages, including unchanged ones, have been joined.
+            let (plants, decorations) =
+                crate::landscape_mesh::resolve_details(&mut cells, || stop.stopped())?;
+            stats.plants = Some(plants);
+            stats.decorations = Some(decorations);
+        }
         let mut state = self.0.lock().map_err(|_| UNAVAILABLE)?;
         if stop.stopped() || state.ticket != ticket {
             return Err(CANCELLED.into());
         }
         state.pages = next.into();
+        match &city {
+            Some(c) if c.valid => state.fits = fits,
+            None => state.fits = Default::default(),
+            _ => {}
+        }
         Ok(Solution {
+            city,
+            nature,
             cells,
             diagnostics,
             stats,

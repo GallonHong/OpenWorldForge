@@ -4,6 +4,7 @@ use super::*;
 mod audit;
 mod enclosure;
 mod lower;
+mod storeys;
 mod topology;
 pub(super) use audit::verify_split;
 use std::collections::VecDeque;
@@ -391,6 +392,17 @@ pub(super) fn discover_tiled(g: &Grid, windows: &[district::Window], work: &mut 
                 return Err("局部候选超过预算，请缩小范围".into());
             }
         }
+    }
+    // Preserve the stronger existing proofs. An independent, review-only
+    // footprint is useful when streets or slabs joined multiple floors.
+    // An unseen part of a shared slab or stairwell can change connectivity
+    // even if the missing cell does not touch the proposed volume.
+    if !g.slots.contains(&UNKNOWN)
+        && result
+            .iter()
+            .any(|c| c.kind == "building" && (c.incomplete || !c.reasons.is_empty()))
+    {
+        storeys::supplement(g, &mut result, work)?;
     }
     // The geometry grid includes fluid voxels. A flood, channel or fountain
     // must not accidentally complete a missing deck or party wall.

@@ -375,7 +375,7 @@ fn entity_data(
     local: Point,
     observe: bool,
 ) -> Result<Option<Vec<u8>>, Issue> {
-    if let Some(reason) = world.extraction_losses.get(at) {
+    if let Some(reason) = crate::editing::tools::java_loss(world, at) {
         return Err(Issue::Blocked(reason));
     }
     let state_at = |p| &world.states[world.grid.get(p).copied().unwrap_or(0) as usize];

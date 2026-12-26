@@ -482,6 +482,19 @@
   color: var(--ui-bright);
   background: var(--ui-selected);
 }
+.wb-auto-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.wb-auto-check:enabled svg,
+.wb-auto-result strong {
+  color: var(--ui-focus);
+}
+.wb-auto-result {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 .wb-three:has(.wb-extraction) {
   max-height: 75%;
   overflow: auto;

@@ -9,9 +9,13 @@ import {
   previewWorldPlan,
   riverValleyExample,
   type PlanDocument,
+  isTownHouse,
+  type XYZ,
+  type AssetLibraryStore,
   type VoxelPreview,
 } from '@owf/client';
 import { WorldPlanner } from './WorldPlanner';
+import { placeInfo } from './town-map';
 import './plan-scene.css';
 
 const key = 'owf.world-planning.river-valley.v1';
@@ -35,7 +39,12 @@ export function saveWorldPlan(doc: PlanDocument) {
 }
 
 type Viewport = ReturnType<typeof createViewport>;
-type Model = { data: VoxelPreview; doc: PlanDocument; leaks: number };
+type Model = {
+  data: VoxelPreview;
+  doc: PlanDocument;
+  leaks: number;
+  places?: { name: string; at: XYZ }[];
+};
 const noop = () => {};
 function positionScene(viewport: Viewport, view: View) {
   viewport.setView(view);
@@ -63,6 +72,7 @@ function PlanScene({
   const viewport = useRef<Viewport | null>(null);
   const [lod, setLod] = useState(true);
   const [view, setView] = useState<View>('iso');
+  const [placeIndex, setPlaceIndex] = useState('');
   const [stats, setStats] = useState<LodStats>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -98,7 +108,30 @@ function PlanScene({
       instance?.dispose();
     };
   }, [model]);
+  function focusPlace(value: string) {
+    const viewer = viewport.current;
+    if (!viewer) return;
+    if (!value) {
+      orient('iso');
+      return;
+    }
+    const place = model.places?.[Number(value)];
+    if (!place) return;
+    positionScene(viewer, 'iso');
+    const camera = viewer.capture();
+    const origin = viewer.worldFrame().origin;
+    const target: XYZ = [
+      place.at[0] + 0.5 - origin[0],
+      place.at[1] + 1.5 - origin[1],
+      place.at[2] + 0.5 - origin[2],
+    ];
+    const position = camera.position.map((p, i) => p - camera.target[i]! + target[i]!) as XYZ;
+    viewer.restore({ ...camera, target, position, zoom: 4.6 });
+    setView('iso');
+    setPlaceIndex(value);
+  }
   function orient(next: View) {
+    setPlaceIndex('');
     setView(next);
     if (viewport.current) positionScene(viewport.current, next);
   }
@@ -154,6 +187,21 @@ function PlanScene({
               setLod(!lod);
             }}
           />
+          {!!model.places?.length && (
+            <select
+              className="town-camera"
+              aria-label="定位场所"
+              value={placeIndex}
+              onChange={(e) => focusPlace(e.target.value)}
+            >
+              <option value="">城镇全景</option>
+              {model.places.map((place, i) => (
+                <option key={i} value={String(i)}>
+                  {place.name} · {place.at[0]}, {place.at[2]}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
         <canvas ref={canvas} aria-label="规划地形三维视口" />
         <div className="plan-scene-stats">
@@ -189,12 +237,14 @@ function PlanScene({
 }
 
 export function WorldPlanStudio({
+  library,
   onClose,
   onCopy,
   onDirty,
 }: {
   onClose: () => void;
   onCopy: (doc: PlanDocument) => Promise<void>;
+  library?: AssetLibraryStore;
   onDirty: (dirty: boolean) => void;
 }) {
   const [initial] = useState(loadDraft);
@@ -211,13 +261,30 @@ export function WorldPlanStudio({
     <>
       <WorldPlanner
         initial={initial.doc}
+        library={library}
         onDirty={onDirty}
         onClose={onClose}
         onSave={saveWorldPlan}
         onPreview={previewWorldPlan}
         onOpen3D={async (doc, report) => {
           const data = await meshWorldPlan(doc);
-          setModel({ doc, data, leaks: report.columns.filter((c) => c[4]).length });
+          setModel({
+            doc,
+            data,
+            places: [
+              ...(report.city?.places ?? []).map((p) => ({
+                name: placeInfo[p.kind].name,
+                at: p.at,
+              })),
+              ...(doc.city?.assets ?? []).filter(isTownHouse).flatMap((a) => {
+                const house = report.city?.buildings.find(
+                  (b) => b.assetId === a.id && b.version === a.version,
+                );
+                return house ? [{ name: '内置样板 · ' + a.name, at: house.entrance }] : [];
+              }),
+            ],
+            leaks: report.columns.filter((c) => c[4]).length,
+          });
         }}
       />
       {warning && (

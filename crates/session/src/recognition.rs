@@ -95,6 +95,8 @@ impl Guidance {
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub floors: Option<usize>,
     pub id: String,
     pub name: String,
     pub kind: String,
@@ -307,6 +309,7 @@ impl Review {
                 .into_iter()
                 .enumerate()
                 .map(|(n, c)| Item {
+                    floors: c.floors,
                     id: id(n),
                     name: c.name,
                     recommended_pins: matches!(c.kind.as_str(), "building" | "unit").then(|| {
@@ -431,6 +434,7 @@ impl Review {
                         }
                     } else if proposal.cells != draft.cells {
                         draft.cells = proposal.cells;
+                        draft.floors = proposal.floors;
                         draft.reasons = proposal.reasons;
                         draft.name = proposal.name;
                         draft.kind = proposal.kind;
@@ -498,6 +502,7 @@ impl Review {
                 };
                 c.reasons.push("多点分割结果需人工确认".into());
                 let item = Item {
+                    floors: c.floors,
                     id: target.map_or_else(|| id(0), |i| items[i].id.clone()),
                     recommended_pins: Some(prompts::recommend(
                         &c.cells,

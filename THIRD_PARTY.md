@@ -11,7 +11,13 @@
 | 同目录的 `scene.ts` | 摘取上游 packages/core/src/index.ts、parts.ts 和 packages/schematic/src/litematica.ts 的 SceneBlock、ScenePart 和 LitematicaRegion 等类型，隔离整套 Studio 依赖。 |
 | 同目录的 `material-counts.ts` | 适配上游 [materialCounts.ts](https://github.com/ariamather/Archivox/blob/d3df54cf229ef47166b48de3a71d542ad08c44e6/apps/studio/src/materialCounts.ts) 的备料规则与 [MaterialLedger.tsx](https://github.com/ariamather/Archivox/blob/d3df54cf229ef47166b48de3a71d542ad08c44e6/apps/studio/src/editor/MaterialLedger.tsx) 的 CSV 转义。直接按预览调色板计数加权，限制多件属性范围，对未知用量留空，不引入 Studio 查询或性能监控。 |
 
-以上文件加来源及改动标记、改本地导入和排版。未带入上游示例、游戏资源、旧发行包或其他格式映射数据。上游 NOTICE 按原文保留，其中描述的发行内容属于上游项目。
+以上文件加来源及改动标记、改本地导入和排版。未带入上游示例、游戏资源或旧发行包。上游 NOTICE 按原文保留，其中描述的发行内容属于上游项目。
+
+### 旧版 Java 数字方块
+
+[生成脚本](tools/platform-bridge/generate-legacy-java.mjs)读取上述固定提交的 [legacy-java-1.12.json](https://github.com/ariamather/Archivox/blob/d3df54cf229ef47166b48de3a71d542ad08c44e6/packages/schematic/src/data/legacy-java-1.12.json)，核验文件 SHA-256，使用 OWF 现有 Java 1.20.1 目录校验属性域和补齐缺省属性，生成 [states.tsv](crates/formats/src/legacy_java/states.tsv)。只保留 1,691 项数字编号和附加值到现代状态的映射。按 `id × 16 + data` 排序。上游 NOTICE 说明此映射参考了 [PrismarineJS/minecraft-data](https://github.com/PrismarineJS/minecraft-data/tree/11fed0c9126d8a4f9a72ee4809f66d996f503688) 的 MIT 许可数据。
+
+[相邻状态处理](crates/formats/src/legacy_java/neighbours.rs)的楼梯拐角规则改编自同一提交的 [mcedit.ts](https://github.com/ariamather/Archivox/blob/d3df54cf229ef47166b48de3a71d542ad08c44e6/packages/schematic/src/mcedit.ts)。上述适配沿用 Archivox 的 Apache-2.0 许可和版权声明，随应用分发 [LICENSE](apps/desktop/public/licenses/Archivox-LICENSE.txt) 与 [NOTICE](apps/desktop/public/licenses/Archivox-NOTICE.txt)。OWF 的 Anvil 字节解码、区块拼接、旧实体展示和提取限制由本项目实现。仅本机对照使用 Chunker，无运行时依赖。
 
 分发时随附 [Archivox 许可](apps/desktop/public/licenses/Archivox-LICENSE.txt) 与 [NOTICE](apps/desktop/public/licenses/Archivox-NOTICE.txt)，以及本次引入的 [NBTify 2.2.0](apps/desktop/public/licenses/nbtify-LICENSE.txt) 和 [mutf-8 1.2.5](apps/desktop/public/licenses/mutf-8-LICENSE.txt) 的 MIT 许可。桌面与 Web 构建从 public/licenses 复制这些文本。后续移植须逐文件补来源、改动及声明。
 

@@ -3,6 +3,10 @@
 import { randomUUID } from 'node:crypto';
 
 const hints = {
+  survey_area: [
+    '调研地图 调研街区 街道 路网 道路 水岸 地表 高差 岸线 坡度 断面 survey_area survey terrain riverbank',
+    '先查当前选区的最高可见方块。crossX 和 crossZ 是可选的世界坐标。用 capture_slice 的 samples 在图内反查，再换交点读断面。',
+  ],
   observe: [
     '观察 查看编号 点位编号 锚点编号 编号图 观察点 observe',
     '先观察，记住点编号和修订。targetId 是原候选编号。看整个选区时省略 targetId，随后 point 也省略。',
@@ -142,6 +146,14 @@ function intentOf(query) {
   return { q: positive.join(' ').trim(), onlyRead, denied, inspectMask };
 }
 function rank({ q, onlyRead, denied, inspectMask }, tools) {
+  if (
+    /调研地图|调研街区|河岸|水岸|街道|道路|路网|地表高差|地形断面|断面|\bsurvey(?:_area)?\b/i.test(
+      q,
+    ) &&
+    !/(?:打点|分栋|入库|拆分|扫描|合并|撤销|\bpoint\b)/.test(q) &&
+    tools.some((t) => t.name === 'survey_area')
+  )
+    return ['survey_area', 'capture_slice'];
   // Match whole action names. In particular "preview" isn't a review and
   // "checkpoint" must never become a point-writing request.
   const numbered =
@@ -307,6 +319,15 @@ export async function guidedCall(name, args, tools, call) {
         input.candidateIds = matches.map((m) => m.id);
     }
     const options = {};
+    if (action === 'survey_area') {
+      for (const axis of ['X', 'Z']) {
+        const match = new RegExp(axis + '\\s*[=：:]\\s*(-?\\d+)', 'i').exec(query);
+        if (match && Number.isSafeInteger(Number(match[1])))
+          input['cross' + axis] = Number(match[1]);
+      }
+      options.crossX = '可选，交点世界 X，默认居中';
+      options.crossZ = '可选，交点世界 Z，默认居中';
+    }
     const views = ['top', 'front', 'back', 'left', 'right', 'bottom'];
     const numbered = ['observe', 'point', 'review'].includes(action);
     if (numbered) {
@@ -373,7 +394,10 @@ export async function guidedCall(name, args, tools, call) {
       if (pool.length === 1) input.candidateId = pool[0].id;
       else needs.push('candidateId');
     }
-    if (action === 'capture_slice' || action === 'observe') {
+    if (
+      (action === 'capture_slice' || action === 'observe') &&
+      !/断面|街道|调研|路网|水岸|河岸|道路|survey_area/i.test(query)
+    ) {
       if (action === 'capture_slice' && specified.length === 1) input.candidateId = specified[0].id;
       const plane = /\b([xyz])\s*[=：:]\s*(-?\d+)\b/i.exec(query);
       if (plane && Number.isSafeInteger(Number(plane[2]))) {
@@ -441,6 +465,7 @@ export async function guidedCall(name, args, tools, call) {
     ...(!query
       ? {
           examples: [
+            '调研街区与道路',
             '观察编号图',
             '按编号分割',
             '复核蒙版',
@@ -465,10 +490,13 @@ export async function guidedCall(name, args, tools, call) {
             : {}),
         }
       : {}),
-    tip: numberedNext
-      ? '每次只圈一个目标。先补齐 needs，若对象不在当前页请翻页。修改后重查修订，重试沿用相同参数和 opId。'
-      : !ids.length
-        ? '当前页没有可入库对象，请检查待核原因或尝试识别。'
-        : '仅在用户要求该动作时执行。补齐 needs 中的字段，重复请求沿用原 opId。',
+    tip:
+      actions[0]?.arguments?.action === 'survey_area'
+        ? '只读调研当前选区。用世界坐标调整断面，换观察范围需要重新授权。'
+        : numberedNext
+          ? '每次只圈一个目标。先补齐 needs，若对象不在当前页请翻页。修改后重查修订，重试沿用相同参数和 opId。'
+          : !ids.length
+            ? '当前页没有可入库对象，请检查待核原因或尝试识别。'
+            : '仅在用户要求该动作时执行。补齐 needs 中的字段，重复请求沿用原 opId。',
   };
 }

@@ -5,6 +5,7 @@ import { createViewport, type BlockHit, type View } from '@owf/viewport';
 import type { XYZ } from '@owf/client';
 import type { BrowserView } from '../../../../packages/client/src/world-browser/desktop';
 import type { SurfaceAtlas } from '../../../../packages/client/src/world-browser/surface-atlas';
+import { worldBlockLabel } from './overview';
 import { horizonSheets, horizonTiles } from './scene-horizon';
 import type { MapEntry } from './WorldBrowserWorkbench';
 import type { ExtractionControls } from './WorldExtraction';
@@ -344,7 +345,7 @@ export function WorldScene(props: Props) {
           )}
           <span data-world-pick="" aria-live="polite">
             {hit && material
-              ? `X ${hit.at[0]} · Y ${hit.at[1]} · Z ${hit.at[2]}　${material.id}`
+              ? `X ${hit.at[0]} · Y ${hit.at[1]} · Z ${hit.at[2]}　${worldBlockLabel(material.id)}`
               : '未命中方块 · 点击可见面查看坐标'}
           </span>
         </div>

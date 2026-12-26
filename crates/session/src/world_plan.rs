@@ -2,13 +2,17 @@
 use crate::editing::generation::Stop;
 use owf_world::{
     landscape::{self, LandscapeColumn, LandscapeKind, LandscapeLayer, LandscapeSample},
-    materials::MaterialGraph,
+    materials::{Detail, MaterialGraph},
     regions::{Boundary, Region},
     terrain::river_valley,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, sync::Arc};
 
+mod city;
+mod graph;
+mod nature;
+use graph::Graph;
 #[cfg(test)]
 mod graph_tests;
 mod pages;
@@ -24,9 +28,11 @@ pub struct Document {
     version: u8,
     seed: u32,
     regions: Vec<Area>,
+    city: Option<city::City>,
+    nature: Option<nature::Nature>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
     Mountain,
@@ -37,7 +43,7 @@ enum Kind {
     Material,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Shape {
     Exact,
@@ -65,26 +71,8 @@ struct Area {
     graph: Option<Graph>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Graph {
-    version: u8,
-    enabled: bool,
-    seed: u32,
-    min_slope: u8,
-    bypass: bool,
-    edges: Vec<[String; 2]>,
-    pool: Vec<Entry>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Entry {
-    id: String,
-    weight: u32,
-}
-
 struct Compiled {
+    id: u32,
     region: Arc<Region>,
     terrain: Option<LandscapeLayer>,
     graph: Option<Arc<MaterialGraph>>,
@@ -97,12 +85,22 @@ struct Stats {
     reused_pages: usize,
     painted: usize,
     trees: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plants: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decorations: Option<usize>,
 }
 
 #[derive(Serialize)]
 pub struct Map {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    city: Option<city::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nature: Option<nature::Report>,
     columns: Vec<Column>,
     materials: Vec<Option<&'static str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<Vec<Option<&'static str>>>,
     roads: Vec<bool>,
     diagnostics: Vec<String>,
     stats: Stats,
@@ -177,22 +175,14 @@ impl Area {
                 self.name
             )
         })?;
-        let graph = if let Some(g) = self.graph {
-            let pool: Vec<_> = g.pool.into_iter().map(|e| (e.id, e.weight)).collect();
-            let graph = MaterialGraph::compile(
-                g.version,
-                (u64::from(world) << 32) | u64::from(g.seed),
-                g.min_slope,
-                g.bypass,
-                &g.edges,
-                &pool,
-            )
-            .map_err(|e| format!("「{}」{e}", self.name))?;
-            g.enabled.then(|| Arc::new(graph))
-        } else {
-            None
-        };
+        let graph = self
+            .graph
+            .map(|g| g.compile(world))
+            .transpose()
+            .map_err(|e| format!("「{}」{e}", self.name))?
+            .flatten();
         Ok(Compiled {
+            id: self.id,
             region: Arc::new(region),
             terrain: kind.map(|kind| LandscapeLayer { kind, seed }),
             graph,
@@ -240,6 +230,8 @@ pub fn blueprint(doc: Document, stop: &Stop) -> Result<Blueprint, String> {
 }
 
 struct Solution {
+    city: Option<city::Report>,
+    nature: Option<nature::Report>,
     cells: Vec<LandscapeColumn>,
     diagnostics: Vec<String>,
     stats: Stats,
@@ -248,11 +240,24 @@ struct Solution {
 impl PlanCache {
     pub fn map(&self, doc: Document, stop: &Stop) -> Result<Map, String> {
         let Solution {
+            city,
+            nature,
             cells,
             diagnostics,
             stats,
         } = self.solve(doc, stop)?;
         let materials = cells.iter().map(|c| c.material).collect();
+        let details = (stats.plants.unwrap_or(0) + stats.decorations.unwrap_or(0) > 0).then(|| {
+            cells
+                .iter()
+                .map(|c| {
+                    c.detail.map(|kind| match kind {
+                        Detail::Plant => "plant",
+                        Detail::Decoration => "decoration",
+                    })
+                })
+                .collect()
+        });
         let roads = cells.iter().map(|c| c.road).collect();
         let columns = cells
             .into_iter()
@@ -271,8 +276,11 @@ impl PlanCache {
             return Err(CANCELLED.into());
         }
         Ok(Map {
+            city,
+            nature,
             columns,
             materials,
+            details,
             roads,
             diagnostics,
             stats,
@@ -280,8 +288,20 @@ impl PlanCache {
     }
 
     pub fn mesh(&self, doc: Document, stop: &Stop) -> Result<crate::voxels::Preview, String> {
-        let cols = self.solve(doc, stop)?.cells;
-        let preview = crate::landscape_mesh::preview(&cols, || stop.stopped())?;
+        let solution = self.solve(doc, stop)?;
+        if solution.nature.is_none() && solution.city.is_none() {
+            return crate::landscape_mesh::preview(&solution.cells, || stop.stopped())
+                .map_err(str::to_string);
+        }
+        let volume = solution.volume(stop)?;
+        let preview = crate::voxels::render_cached(
+            volume,
+            i32::MIN,
+            i32::MAX,
+            &[],
+            &Default::default(),
+            false,
+        )?;
         if stop.stopped() {
             return Err(CANCELLED.into());
         }
@@ -289,8 +309,18 @@ impl PlanCache {
     }
 
     pub fn blueprint(&self, doc: Document, stop: &Stop) -> Result<Blueprint, String> {
-        let columns = self.solve(doc, stop)?.cells;
-        transfer(&columns, stop)
+        let solution = self.solve(doc, stop)?;
+        transfer(&solution, stop)
+    }
+}
+
+impl Solution {
+    fn volume(&self, stop: &Stop) -> Result<owf_formats::Volume, String> {
+        let mut volume = nature::volume(&self.cells, self.nature.as_ref(), stop)?;
+        if let Some(city) = &self.city {
+            city.construct(&mut volume, stop)?;
+        }
+        Ok(volume)
     }
 }
 
@@ -304,11 +334,11 @@ pub struct Blueprint {
     runs: Vec<[u16; 5]>,
 }
 
-fn transfer(columns: &[LandscapeColumn], stop: &Stop) -> Result<Blueprint, String> {
-    if columns.iter().any(|col| col.leak) {
+fn transfer(solution: &Solution, stop: &Stop) -> Result<Blueprint, String> {
+    if solution.cells.iter().any(|col| col.leak) {
         return Err("湖岸有外泄风险或水位冲突，请调整水位或范围再创建副本".into());
     }
-    let source = crate::landscape_mesh::volume(columns, || stop.stopped())?;
+    let source = solution.volume(stop)?;
     let height = (source.max[1] - source.min[1] + 1) as usize;
     if height * SIDE * SIDE > 1_000_000 {
         return Err(format!(

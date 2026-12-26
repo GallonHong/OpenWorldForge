@@ -36,7 +36,7 @@ fn distances(g: &Grid, pins: &[usize], stop: &[bool], work: &mut Work) -> Result
 
 /// Without negative pins or a certified prior, stop at exposed horizontal
 /// paving connected to the edge. Never use unobserved neighbours as air.
-fn paving(g: &Grid, work: &mut Work) -> Result<Vec<bool>, String> {
+pub(super) fn paving(g: &Grid, work: &mut Work) -> Result<Vec<bool>, String> {
     let mut stop = vec![false; g.slots.len()];
     let mut queue = VecDeque::new();
     let mut available = vec![false; g.slots.len()];

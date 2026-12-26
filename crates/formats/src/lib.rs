@@ -1,4 +1,5 @@
 //! Bounded world previews and an in-memory Bedrock structure codec.
+mod legacy_java;
 mod nbt;
 pub mod structure;
 pub mod world_index;
@@ -308,8 +309,18 @@ fn java_entities(world: &mut Volume, bytes: &[u8], chunk: [i32; 2]) -> Result<()
     Ok(())
 }
 
-fn chunk(world: &mut Volume, bytes: &[u8], seen: &mut BTreeSet<[i32; 2]>) -> Result<()> {
+fn chunk(world: &mut Volume, bytes: &[u8], seen: &mut BTreeSet<[i32; 2]>) -> Result<Vec<[i32; 3]>> {
     let root = nbt::root(bytes, false)?;
+    let fields = root.map()?;
+    if let Some(level) = fields.get("Level") {
+        if ["sections", "xPos", "zPos", "block_entities"]
+            .iter()
+            .any(|k| fields.contains_key(k))
+        {
+            return Err("Java 区块同时含有新旧格式字段");
+        }
+        return legacy_java::read(world, &root, level, seen);
+    }
     let x = root.field("xPos")?.number()?;
     let z = root.field("zPos")?.number()?;
     if !seen.insert([x, z]) {
@@ -387,7 +398,7 @@ fn chunk(world: &mut Volume, bytes: &[u8], seen: &mut BTreeSet<[i32; 2]>) -> Res
             }
         }
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 /// A raw mcstructure, or up to nine length-prefixed Anvil records, without sector padding.
@@ -400,6 +411,7 @@ pub fn decode(mut input: &[u8]) -> Result<Volume> {
     }
     let mut world = Volume::new("java");
     let mut seen = BTreeSet::new();
+    let mut neighbours = Vec::new();
     let mut total = 0;
     while !input.is_empty() {
         if world.chunks >= 9 || input.len() < 5 {
@@ -425,8 +437,9 @@ pub fn decode(mut input: &[u8]) -> Result<Volume> {
         if total > 32 * 1024 * 1024 {
             return Err("区域解压后超过 32 MiB");
         }
-        chunk(&mut world, data, &mut seen)?;
+        neighbours.extend(chunk(&mut world, data, &mut seen)?);
         input = next;
     }
+    legacy_java::resolve(&mut world, neighbours)?;
     Ok(world)
 }

@@ -1,0 +1,87 @@
+.wp-editor .tn-panel {
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  max-height: 100%;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  margin: 0;
+  padding: 0 0 8px;
+  border: 0;
+  background: var(--ui-panel);
+  color: var(--ui-text);
+}
+.tn-report {
+  padding: 8px 10px;
+  line-height: 1.55;
+  background: var(--ui-bar);
+  border-bottom: 1px solid var(--ui-rule);
+}
+.tn-report b {
+  color: var(--ui-bright);
+}
+.tn-panel p {
+  margin: 3px 10px 9px;
+  line-height: 1.55;
+  color: var(--ui-muted);
+}
+.tn-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 4px 6px;
+  gap: 2px;
+}
+.tn-row > span {
+  flex: 1;
+  padding-left: 3px;
+}
+.tn-panel button:not(.ui-tool):not([aria-expanded]) {
+  color: var(--ui-text);
+  background: var(--ui-raised);
+  border: 1px solid var(--ui-rule);
+  padding: 4px;
+}
+.tn-panel button:not(.ui-tool):not([aria-expanded]):enabled:hover {
+  background: var(--ui-hover);
+}
+.tn-panel .ui-property > span {
+  overflow-wrap: anywhere;
+}
+.tn-panel .ui-property small {
+  color: var(--ui-muted);
+}
+.tn-profile {
+  display: block;
+  background: var(--ui-field);
+  max-height: 74px;
+  width: calc(100% - 20px);
+  margin: 2px 10px 6px;
+}
+.tn-points {
+  padding: 0 7px;
+}
+.tn-points > div {
+  display: grid;
+  grid-template-columns: 15px repeat(3, minmax(0, 1fr)) 25px 25px;
+  gap: 3px;
+  margin-bottom: 4px;
+  align-items: center;
+  text-align: center;
+  color: var(--ui-muted);
+}
+.tn-points input {
+  padding: 3px 2px;
+  min-width: 0;
+  height: 24px;
+  text-align: center;
+  font-family: var(--ui-mono);
+  border: 1px solid var(--ui-rule);
+  background: var(--ui-field);
+}
+.tn-points input::-webkit-inner-spin-button {
+  appearance: none;
+}
+.tn-points input:invalid {
+  border-color: var(--ui-error);
+}

@@ -52,7 +52,8 @@ export async function inspectJavaRegion(
   if (file.size < 8192) diagnostic = '区域表头不足 8 KiB';
   const fingerprint = await digest(
     new TextEncoder().encode(
-      JSON.stringify(['java-overworld-v1', levelDigest, region, file.size, hashes]),
+      // v2 includes numeric 1.12 sections, even when level.dat has been upgraded.
+      JSON.stringify(['java-overworld-v2', levelDigest, region, file.size, hashes]),
     ),
   );
   signal.throwIfAborted();
