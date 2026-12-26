@@ -3,10 +3,16 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { join } from 'node:path';
 const [dir, id] = process.argv.slice(2);
-if (!dir || !/^shop-\d+-\d+-\d+$/.test(id ?? '')) throw Error('需要审批目录和完整预览编号');
+if (!dir || !/^(?:shop|riverbend)-\d+-\d+-\d+$/.test(id ?? ''))
+  throw Error('需要审批目录和完整预览编号');
 const bytes = await readFile(join(dir, id + '.json'));
 const data = JSON.parse(bytes);
-if (data.preview?.previewId !== id || data.project !== 'shop') throw Error('审批编号不匹配');
+if (
+  data.preview?.previewId !== id ||
+  !['shop', 'riverbend'].includes(data.project) ||
+  !id.startsWith(data.project + '-')
+)
+  throw Error('审批编号不匹配');
 console.log(JSON.stringify(data, null, 2));
 const terminal = createInterface({ input: process.stdin, output: process.stdout });
 try {

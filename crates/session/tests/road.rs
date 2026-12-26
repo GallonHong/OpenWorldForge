@@ -143,3 +143,49 @@ fn project_does_not_accept_a_forged_empty_deck() {
     file.extend(serde_json::to_vec(&h).unwrap());
     assert!(Editor::open(file, i32::MIN, i32::MAX).is_err());
 }
+
+#[test]
+fn district_respects_road_snapshot_revisions_pages_and_budget() {
+    let (mut e, mut t) = demo();
+    let mut raw = spec();
+    raw["center"] = json!([0, 80, 0]);
+    let stage = |order: &str, trigger: &str, dependencies: u64, budget: usize| -> Action {
+        serde_json::from_value(json!({"action":"district","op":{
+   "order":order,"trigger":trigger,"preset":"modern","project":0,"dependencies":dependencies,"budget":budget,"road":raw
+ }})).unwrap()
+    };
+    let before = e.export(t).unwrap();
+    for a in [
+        stage("whole", "manual_ui", 2, 400),
+        stage("whole", "procedural_node", 1, 382),
+        stage("forward", "mcp_request", 1, 400),
+    ] {
+        assert!(e.run(t, a).is_err());
+        assert_eq!(e.export(t).unwrap(), before);
+    }
+    let mut snapshots = Vec::new();
+    for (order, trigger) in [
+        ("forward", "manual_ui"),
+        ("reverse", "procedural_node"),
+        ("whole", "manual_ui"),
+    ] {
+        let s = run(&mut e, t, stage(order, trigger, 1, 383));
+        assert_eq!(s.pending, 383);
+        let report = serde_json::to_value(&s).unwrap()["district"].clone();
+        assert_eq!(report["duplicates"], 11);
+        snapshots.push(report["writes"].clone());
+        t = run(&mut e, s.token, Action::Cancel).token;
+        assert_eq!(e.export(t).unwrap(), before);
+    }
+    assert!(snapshots.windows(2).all(|w| w[0] == w[1]));
+    let p = run(&mut e, t, stage("whole", "manual_ui", 1, 383));
+    let t = run(&mut e, p.token, Action::Commit).token;
+    assert!(e.run(t, stage("whole", "manual_ui", 1, 383)).is_err());
+    let (mut e, v) = Editor::open(e.export(t).unwrap(), i32::MIN, i32::MAX).unwrap();
+    let s = v.edit.unwrap();
+    assert!(s.road.is_some() && s.district.is_some());
+    let u = run(&mut e, s.token, Action::Undo);
+    assert!(u.road.is_none() && u.district.is_none());
+    let r = run(&mut e, u.token, Action::Redo);
+    assert!(r.road.is_some() && r.district.is_some());
+}

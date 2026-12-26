@@ -1,4 +1,5 @@
 import type { AssetMeta, PlacementStats } from './assets';
+import { validDistrict, type DistrictReport, type DistrictRequest } from './district';
 import { validRoad, type RoadSpec, type RoadReport } from './road-profile';
 import type { BlueprintInfo } from './blueprints';
 import { isValidTerrainDocument, type TerrainAction, type TerrainDocument } from './terrain';
@@ -40,6 +41,7 @@ export type InstanceOp =
   | { kind: 'move'; id: number; previous: number; target: XYZ; keep_manual: boolean }
   | { kind: 'detach'; id: number };
 export type EditStatus = {
+  district?: DistrictReport;
   road?: RoadReport;
   instances?: LinkedInfo[];
   instance_preview?: {
@@ -100,6 +102,7 @@ export type SelectionTool =
       allow_partial?: boolean;
     };
 export type EditAction =
+  | { action: 'district'; op: DistrictRequest }
   | { action: 'road'; op: RoadSpec }
   | { action: 'cableRepair'; line: [XYZ, XYZ] }
   | { action: 'copy'; source: Selection }
@@ -232,6 +235,7 @@ export function parsePreview(raw: unknown): VoxelPreview {
   if (
     status !== undefined &&
     (!status ||
+      (status.district !== undefined && !validDistrict(status.district)) ||
       (status.road !== undefined && !validRoad(status.road)) ||
       (status.instances !== undefined &&
         (!Array.isArray(status.instances) ||

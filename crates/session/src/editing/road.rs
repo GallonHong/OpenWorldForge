@@ -100,6 +100,7 @@ pub(super) fn report(history: &History, pending: Option<&Step>) -> Option<Report
         .chain(history.steps[..history.cursor].iter().rev())
         .find_map(|s| match s {
             Step::Road(e) => Some(e.report.clone()),
+            Step::District(e) => e.road.clone(),
             _ => None,
         })
 }
@@ -337,7 +338,7 @@ impl Editor {
             .iter()
             .zip(&self.effects)
         {
-            if !e.is_terrain && !matches!(s, Step::Road(_)) {
+            if !e.is_terrain && !matches!(s, Step::Road(_) | Step::District(_)) {
                 for p in &e.cells {
                     if matches!(s, Step::Linked(_)) && tagged.contains(p) {
                         manual.remove(p);

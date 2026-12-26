@@ -629,3 +629,10 @@ pub(super) fn road_parts(history: &History) -> BTreeSet<Point> {
     }
     set
 }
+
+pub(super) fn owners(history: &History) -> BTreeMap<Point, u32> {
+    active(history)
+        .into_iter()
+        .flat_map(|(id, (_, p))| p.writes.iter().map(move |&[x, y, z, _]| ([x, y, z], id)))
+        .collect()
+}
