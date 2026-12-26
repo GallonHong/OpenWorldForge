@@ -19,6 +19,18 @@
 
 **上游验证能说明什么**。TerrainForged 探针中同种子、打乱与并行样本结果一致，109 条溪流样本无逆升。512 对边界点的平均跨边步差 0.230 格，块内 0.199 格。不能宣称全部边界严格无缝。原高程中种子 1 与 4294967296 折叠后出现相同结果，负整点 floor 也需对照。兼容行为与正确世界页索引分开，覆盖整数两侧、负页、海岸和河谷。Tectonic 做过 27 项注入已知输入的标量断言，未运行完整模组。实验采样器在 x=100、shift=8、scale=0.25 时批量和单点分别得到 27 与 33。预览和批量要共用一种已验证坐标语义。
 
+### 圈选区域的算法候选
+
+[世界规划模式](../prd/009-world-planning.md#世界规划模式)先从 [OWF 地形图层](../../crates/world/src/terrain/layers.rs)与[已有测试](../../crates/world/tests/terrain_layers.rs)接续。下列固定版本做过隔离样本，只用于选型。引入前仍需复核依赖与许可，验证能否尊重手绘边界、孔洞、世界坐标、受保护格和取消操作。
+
+| 用途与源码 | 样本观察 | 接入前要验证什么 |
+| --- | --- | --- |
+| 大地貌与水系 · [TerrainForged](https://github.com/foldedapples/TerrainForged/blob/f623776a812486c5cd55eb29d610a433bc52f052/common/src/main/java/net/freak4u/terrainforged/engine/worldgen/TerrainEngine.java) | 独立运行 common 引擎。种子 12345，从 X=−7136、Z=8224 采样 512² 列，预览与最终高度分别向下取整后有 247,354 列不同 | 作为可选离线地形来源。湖盆、选址和导出读取最终地表及水系，再合成手工修改。不能直接用拖动草图决定水位 |
+| 轮廓运算 · [iOverlay 9.5.0](https://github.com/iShape-Rust/iOverlay/blob/84c5fb14931eebbdcf52175daa81b206fadbdfce/iOverlay/src/lib.rs) | 29 × 17 的矩形扣去 5 × 5 内院得到一外环、一内环 | 验证格心归属、接触边与跨负坐标分页。水平轮廓另需指定三维表面 |
+| 局部雕刻与蒙版 · [symbios-ground 0.4.3](https://github.com/TheJanusStream/symbios-ground/blob/59980670a8f34bf802de905ebbd808147893f20c/src/shapes/land.rs) | 128² 地表移山 16 格，更新范围 2,745 格，结果与全量重算相同。[材质映射](https://github.com/TheJanusStream/symbios-ground/blob/59980670a8f34bf802de905ebbd808147893f20c/src/splat.rs)四条规则均未命中时仍输出第三层满权重 | 独立保留规则命中信息，无命中保持原材质。其坡度量为 `1 − normal.y`，不能把角度直接传入 |
+| 细节与树位 · [FastNoiseLite 1.1.1](https://github.com/Auburn/FastNoiseLite/blob/4603b31a3e2a77e98cd0083463b62b745126a0da/Rust/src/lib.rs)、[fast_poisson 1.0.2](https://github.com/Kromey/fast_poisson/blob/5c8273cb790c600219fc32121f70458220ac9dfe/src/lib.rs) | 单精度下 16,777,216 与下一格的坐标重合。种子 1898，128² 平面最小间距 6，得到 298 个浮点候选 | 远坐标、取整后的间距、跨页树冠及林间净空分别验证。在规划区域内只生成候选，原始森林的素材与避让由 OWF 决定 |
+| 城镇预留区 · [symbios-tensor 0.7.0](https://github.com/TheJanusStream/symbios-tensor/blob/67faa1bb7c4110d8809b5615ebaea934a94b07d2/src/lib.rs) | 在 OWF 河谷和 TerrainForged 山地均生成了道路与矩形地块。[分片接口](https://github.com/TheJanusStream/symbios-tensor/blob/67faa1bb7c4110d8809b5615ebaea934a94b07d2/src/streaming.rs)不保证道路跨片相接 | 先固定规划区出口。复核建筑实际占地、入口、道路和保护区，禁止仅按地块中心落楼 |
+
 ## 二、专业地编、节点与方块材质
 
 - 按[界面规范](../UI_GUIDELINES.md)复用已有停靠布局、工具栏、视口、资源面板和属性组件。参考 UE5 操作习惯，右键飞行时 WASD、Q/E 和滚轮由相机接管，F 聚焦。手势开始时确定接收者，输入框、中文输入法、菜单、弹窗和失焦要隔离。Esc 取消候选，撤销只针对已提交操作。Alt 环绕、吸附、变换手柄、雕刻快捷键是待评审交互，不可写成当前全支持。

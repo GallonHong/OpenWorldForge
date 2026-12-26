@@ -46,6 +46,8 @@
 
 ## Java 蓝图
 
+**旧版 `.schematic` 请先转换为 Sponge `.schem`。** 只改扩展名不会改变文件内容。使用支持旧格式读取的 WorldEdit 7 时，先保留原件，将例如 `tavern.schematic` 的副本放入 WorldEdit 配置目录下的 `schematics` 文件夹。依次执行 `//schem load tavern.schematic` 和 `//schem save tavern_sponge`，请选用未占用的新名字。确认生成 `tavern_sponge.schem` 后，再从「打开世界」或素材库导入。检查门窗朝向、偏移、容器和告示牌。旧数据可能有损失，原件请保留。参见 [WorldEdit 加载与保存说明](https://worldedit.enginehub.org/en/latest/usage/clipboard/#loading-and-saving)。[内置转换](prd/001-asset-library.md)仍为提案。
+
 “打开世界”支持 Java 结构模板 `.nbt`、Litematica `.litematic` 和 Gzip 压缩的 Sponge v1、v2、v3 `.schem`，请勿将旧 MCEdit `.schematic` 直接改名。打开后按蓝图的偏移定位世界坐标。方块和已知空气可编辑，结构空位不可写，带方块实体的格子不可改动或作为裸方块复制。原始数据、群系和实体由原文件携带，视口不模拟实体行为。
 
 - Ctrl + S 另存 `.owfedit`，保留原始压缩字节与编辑历史。“导出蓝图”在系统文档目录 `OpenWorldForge/Exports` 新建同格式副本。无净修改保留原字节，Sponge 有变化时导出 v3，所以旧版工具可能需要升级。导出不清除未保存状态。

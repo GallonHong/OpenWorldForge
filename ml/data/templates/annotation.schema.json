@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openworldforge.local/schemas/ml-part-annotation.schema.json",
+  "title": "OpenWorldForge ML Structure Annotation",
+  "description": "单个清洗后的 Minecraft .mcstructure 样本（部件/小建筑/微设施）的结构化视觉与语义标注规范。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "category",
+    "part_role",
+    "style_tags",
+    "roof_type",
+    "front_facing_visible",
+    "palette",
+    "caption_en_short",
+    "caption_en_detailed",
+    "caption_zh",
+    "quality_score",
+    "issues"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "样本唯一编号，需与 manifest.csv、stats/<id>.json 和 renders/<id>.png 一致。"
+    },
+    "category": {
+      "type": "string",
+      "enum": ["part", "small_building", "prop", "terrain_feature"],
+      "description": "顶层样本类别。"
+    },
+    "part_role": {
+      "type": "string",
+      "enum": [
+        "wall",
+        "corner",
+        "window",
+        "balcony",
+        "doorway",
+        "stair",
+        "roof",
+        "chimney",
+        "tower",
+        "lamp",
+        "stall",
+        "cart",
+        "well",
+        "gazebo",
+        "bridge",
+        "farm",
+        "house",
+        "other"
+      ],
+      "description": "结构或微设施的细分功能角色，对应 5 个硬路由 Role-LoRA 专家分组：wall_expert(wall, corner)、window_expert(window, balcony)、doorway_expert(doorway, stair)、roof_expert(roof, chimney, tower)、prop_expert(lamp, stall, cart, well, gazebo, bridge, farm)。"
+    },
+    "style_tags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true,
+      "description": "建筑风格标签列表，如 medieval、victorian、east_asian、survival_cozy、rustic、modern。"
+    },
+    "roof_type": {
+      "type": "string",
+      "enum": ["gable", "hip", "flat", "gambrel", "pagoda", "none", "mixed"],
+      "description": "屋顶形态分类；无屋顶部件选 none。"
+    },
+    "front_facing_visible": {
+      "type": "string",
+      "enum": ["yes", "no", "uncertain"],
+      "description": "四视图中的正视图是否清晰展示样本正立面。"
+    },
+    "palette": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["primary", "secondary", "accent"],
+      "properties": {
+        "primary": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "主材质核心方块 ID 列表。"
+        },
+        "secondary": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "辅材或框架方块 ID 列表。"
+        },
+        "accent": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "点缀、光源或绿植方块 ID 列表。"
+        }
+      }
+    },
+    "caption_en_short": {
+      "type": "string",
+      "minLength": 5,
+      "description": "10-15 词精炼英文标签，适用于检索与轻量文本条件训练。"
+    },
+    "caption_en_detailed": {
+      "type": "string",
+      "minLength": 15,
+      "description": "2-3 句精准英文建筑描述，涵盖体块比例、层级、屋顶、材质与立面装饰。"
+    },
+    "caption_zh": {
+      "type": "string",
+      "minLength": 5,
+      "description": "1-2 句简洁中文描述，便于人工检索与复核。"
+    },
+    "quality_score": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5,
+      "description": "1-5 整数质量分；低于 3 分应隔离至 rejected/。"
+    },
+    "issues": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "质检问题列表，如火柴盒、边缘截断、多余泥土底座、方向不明；无问题则为空数组。"
+    }
+  }
+}

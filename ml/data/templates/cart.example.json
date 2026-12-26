@@ -1,0 +1,43 @@
+{
+  "schema": "owf-part-v1",
+  "id": "fixture_cart_001",
+  "source_format": "owf",
+  "bucket": "parts",
+  "front_axis": "+Z",
+  "size": [3, 2, 4],
+  "palette": [
+    {
+      "id": "minecraft:air",
+      "properties": {}
+    },
+    {
+      "id": "minecraft:spruce_planks",
+      "properties": {}
+    },
+    {
+      "id": "minecraft:dark_oak_planks",
+      "properties": {}
+    }
+  ],
+  "blocks": [
+    [0, 0, 1, 2],
+    [2, 0, 1, 2],
+    [1, 0, 1, 1],
+    [1, 1, 0, 1],
+    [1, 1, 1, 1],
+    [1, 1, 2, 1],
+    [1, 1, 3, 1]
+  ],
+  "part_role": "cart",
+  "expert": "prop_expert",
+  "style_tags": ["survival_cozy", "medieval"],
+  "roof_type": "none",
+  "front_facing_visible": "yes",
+  "quality_score": 2,
+  "issues": [],
+  "text": {
+    "en_short": "Minimal wooden handcart with a narrow frame and two block wheels",
+    "en_detailed": "Two dark blocks flank the axle. A narrow spruce frame extends toward the front.",
+    "zh": "两侧深色方块表示车轮，窄木架向正面延伸。"
+  }
+}
