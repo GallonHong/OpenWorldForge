@@ -75,17 +75,24 @@ export async function verifyFacadeFlow(
   }
   await page.screenshot({ path: image });
   await review.getByRole('button', { name: '原貌', exact: true }).click();
-  const original = () => mask.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+  // The white hover outline is drawn into the same canvas as the blocks.
+  // Moving between the toolbar and palette can cross different cells on a
+  // hosted desktop. Compare all three frames at the same local position.
+  const alignPointer = () => mask.hover({ position: { x: 8, y: 8 } });
+  const pixelsOfMask = () => mask.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
   await expect(mask).toHaveAttribute('data-mode', 'original');
-  const pixels = await original();
+  await alignPointer();
+  const pixels = await pixelsOfMask();
   const before = await mask.screenshot();
   await review.getByRole('button', { name: '红砖', exact: true }).click();
   await expect(mask).toHaveAttribute('data-mode', 'preview');
-  await expect.poll(original).not.toBe(pixels);
+  await alignPointer();
+  await expect.poll(pixelsOfMask).not.toBe(pixels);
   await expect.poll(async () => (await mask.screenshot()).equals(before)).toBe(false);
   await review.getByRole('button', { name: '原貌', exact: true }).click();
   await expect(mask).toHaveAttribute('data-mode', 'original');
-  await expect.poll(original).toBe(pixels);
+  await alignPointer();
+  await expect.poll(pixelsOfMask).toBe(pixels);
   // WebView2 can present the previous composited frame just after a canvas draw.
   await expect.poll(async () => (await mask.screenshot()).equals(before)).toBe(true);
   await copy.click();
