@@ -490,3 +490,43 @@ fn duplicate_table_numbers_and_ambiguous_sequences_are_rejected() {
             .is_empty()
     );
 }
+
+#[test]
+fn w05_bedrock_four_chunks_protect_only_affected_entity_and_second_layer_cells() {
+    let mut entity_key = key(0, 32, 4, 0);
+    entity_key.truncate(8);
+    entity_key.push(49);
+    let raw = write_le_root(&NbtRoot {
+        name: String::new(),
+        entries: vec![
+            ("id".into(), N::String("Sign".into())),
+            ("x".into(), N::Int(1)),
+            ("y".into(), N::Int(65)),
+            ("z".into(), N::Int(513)),
+        ],
+    })
+    .unwrap();
+    let mut layered = solid(4, "stone");
+    layered[1] = 2;
+    // A single non-air layer entry at local [15,1,0].
+    let second = marker(15 * 256 + 1);
+    layered.extend_from_slice(&second[2..]);
+    let db = BedrockIndex::open(
+        files(&[
+            (key(-1, 31, 4, 0), Some(solid(4, "stone"))),
+            (key(0, 31, 4, 0), Some(solid(4, "air"))),
+            (key(-1, 32, 4, 0), Some(layered)),
+            (key(0, 32, 4, 0), Some(solid(4, "stone"))),
+            (entity_key, Some(raw)),
+        ]),
+        || false,
+    )
+    .unwrap();
+    let w = db.window([0, 32], || false).unwrap();
+    assert_eq!(w.volume.known_pages.len(), 4);
+    assert_eq!(w.volume.secondary, 1);
+    assert!(w.volume.entity_cells.contains(&[1, 65, 513]));
+    assert!(!w.volume.entity_cells.contains(&[0, 65, 513]));
+    assert!(w.volume.extraction_losses.get([-1, 65, 512]).is_some());
+    assert!(w.volume.extraction_losses.get([-2, 65, 512]).is_none());
+}
