@@ -1,6 +1,7 @@
 //! Bounded world previews and an in-memory Bedrock structure codec.
 mod nbt;
 pub mod structure;
+pub mod world_index;
 use flate2::read::{GzDecoder, ZlibDecoder};
 use nbt::Tag;
 use owf_world::{

@@ -1,25 +1,307 @@
 .wb-panel {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  min-width: 0;
+  color: var(--ui-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  --ui-row: 26px;
 }
-
-.wb-legend {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-  font-size: 11px;
+.wb-overview {
+  background: var(--ui-panel);
+  overflow: auto;
 }
-
-.wb-badge {
-  padding: 3px 6px;
-  border-radius: 4px;
+.wb-three {
+  inset: 8px 8px auto 8px;
+  background: var(--ui-bar);
   border: 1px solid var(--ui-rule);
-  background: var(--ui-raised);
+  border-radius: 5px;
+  overflow: hidden;
 }
-
-.wb-row {
+.wb-row,
+.wb-locked,
+.wb-navigation,
+.wb-coords,
+.wb-select,
+.wb-readout,
+.wb-legend,
+.wb-legend span,
+.wb-coords label {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.wb-header {
+  padding: 5px 8px;
+  background: var(--ui-bar);
+  border-bottom: 1px solid var(--ui-edge);
+}
+.wb-header .ui-tool:has(span),
+.wb-coords .ui-tool:has(span) {
+  padding: 0 7px;
   gap: 4px;
+}
+.wb-locked {
+  color: var(--ui-focus);
+  white-space: nowrap;
+  padding-inline: 4px;
+}
+.wb-locked svg,
+.wb-select svg {
+  width: 14px;
+  height: 14px;
+}
+.wb-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ui-muted);
+}
+.wb-panel select,
+.wb-coords input {
+  font-size: 12px;
+  height: var(--ui-row);
+  border: 1px solid var(--ui-rule);
+  padding: 0 5px;
+  min-width: 0;
+  background: var(--ui-field);
+  color: var(--ui-text);
+}
+.wb-panel .wb-dimensions {
+  width: 78px;
+}
+.wb-panel option {
+  color: var(--ui-text);
+  background: var(--ui-panel);
+}
+.wb-panel option:disabled {
+  color: var(--ui-muted);
+}
+.wb-navigation {
+  padding: 6px 8px;
+  gap: 6px;
+  flex-wrap: wrap;
+  background: var(--ui-panel);
+}
+.wb-coords {
+  flex: 1 1 330px;
+  min-width: 0;
+}
+.wb-coords label {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--ui-x);
+}
+.wb-coords label + label {
+  color: var(--ui-z);
+}
+.wb-coords input {
+  width: 100%;
+  font-weight: 400;
+}
+.wb-coords input[aria-invalid='true'] {
+  border-color: var(--ui-error);
+}
+.wb-coords button {
+  white-space: nowrap;
+  background: var(--ui-raised);
+  height: var(--ui-row);
+}
+.wb-coords button[type='submit'] {
+  background: var(--ui-selected);
+  padding: 0 9px;
+}
+.wb-actions {
+  gap: 4px;
+}
+.wb-select {
+  position: relative;
+}
+.wb-select svg {
+  position: absolute;
+  left: 6px;
+  color: var(--ui-muted);
+  pointer-events: none;
+}
+.wb-select select {
+  padding-left: 23px;
+  width: 94px;
+}
+.wb-select:last-child select {
+  width: 114px;
+}
+.wb-map {
+  position: relative;
+  min-height: 104px;
+  flex: 1;
+  background: #171c24;
+  overflow: hidden;
+}
+.wb-map canvas {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+}
+.wb-map canvas:active {
+  cursor: grabbing;
+}
+.wb-map canvas:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: -2px;
+}
+.wb-zoom {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  background: var(--ui-bar);
+  border: 1px solid var(--ui-rule);
+  border-radius: 4px;
+}
+.wb-zoom .ui-tool {
+  width: 28px;
+  height: 28px;
+}
+.wb-scale,
+.wb-help,
+.wb-empty {
+  position: absolute;
+  bottom: 8px;
+  pointer-events: none;
+  color: var(--ui-bright);
+  background: #161a20dd;
+  border-radius: 3px;
+  padding: 3px 7px;
+}
+.wb-help {
+  right: 8px;
+}
+.wb-scale {
+  left: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.wb-scale span {
+  width: 64px;
+  height: 5px;
+  border: 1px solid currentColor;
+  border-top: 0;
+}
+.wb-empty {
+  top: 8px;
+  bottom: auto;
+  left: 8px;
+  color: var(--ui-muted);
+}
+.wb-readout,
+.wb-legend {
+  gap: 6px 14px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+}
+.wb-readout {
+  border-top: 1px solid var(--ui-edge);
+  color: var(--ui-muted);
+}
+.wb-readout strong {
+  color: var(--ui-bright);
+}
+.wb-legend {
+  background: var(--ui-bar);
+  color: var(--ui-muted);
+}
+.wb-legend i {
+  width: 11px;
+  height: 11px;
+  border: 1px solid #ffffff25;
+  border-radius: 2px;
+}
+.wb-error,
+.wb-progress {
+  padding: 4px 8px;
+  max-height: 46px;
+  overflow: auto;
+  flex-shrink: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.wb-error {
+  color: var(--ui-error);
+  background: #382729;
+}
+.wb-navigation .wb-error {
+  order: 2;
+  flex-basis: 100%;
+}
+.wb-progress {
+  color: var(--ui-focus);
+  background: var(--ui-field);
+}
+@container (max-width:680px) {
+  .wb-header {
+    padding: 4px;
+    gap: 2px;
+  }
+  .wb-navigation {
+    gap: 4px;
+    padding: 4px 6px;
+  }
+  .wb-actions {
+    width: 100%;
+    gap: 4px;
+  }
+  .wb-select {
+    flex: 1;
+    min-width: 0;
+  }
+  .wb-actions .wb-select select {
+    width: 100%;
+  }
+  .wb-legend,
+  .wb-readout {
+    gap: 3px 10px;
+    font-size: 11px;
+  }
+  .wb-header .ui-tool:has(span) {
+    padding: 0 5px;
+  }
+  .wb-three .wb-header .ui-tool:has(span) {
+    padding: 0 4px;
+  }
+}
+@container (max-width:450px) {
+  .wb-three .wb-header .ui-tool:has(span) svg {
+    display: none;
+  }
+  .wb-three .wb-name {
+    font-size: 11px;
+  }
+  .wb-panel .wb-dimensions {
+    width: 69px;
+  }
+  .wb-header .wb-locked svg {
+    display: none;
+  }
+  .wb-help {
+    font-size: 11px;
+  }
+  .wb-legend {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+.wb-diagnostic {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  max-width: calc(100% - 64px);
+  pointer-events: none;
+  background: #382729ed;
+  border-radius: 4px;
 }

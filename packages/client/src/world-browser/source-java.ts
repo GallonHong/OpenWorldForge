@@ -1,0 +1,138 @@
+import { chunkKey, locateWorldCoord } from './coords';
+import { sliceFile, sourceLimits, SourceChanged, type Input } from './source-input';
+
+export interface WorldChunkRead {
+  chunk: [number, number];
+  status: 'loaded' | 'ungenerated' | 'corrupted';
+  record?: Uint8Array;
+  diagnostic?: string;
+}
+
+interface Header {
+  loc: DataView;
+  overlap: Set<number>;
+}
+function parseHeader(bytes: Uint8Array): Header {
+  const loc = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  const overlap = new Set<number>();
+  // A malformed slot cannot turn another chunk's sectors into a second valid record.
+  const ranges = [];
+  for (let i = 0; i < 1024; i++) {
+    const item = loc.getUint32(i * 4);
+    if (item && item & 255) ranges.push({ i, start: item >>> 8, end: (item >>> 8) + (item & 255) });
+  }
+  ranges.sort((a, b) => a.start - b.start);
+  let prev;
+  for (const row of ranges) {
+    if (prev && prev.end > row.start) {
+      overlap.add(prev.i);
+      overlap.add(row.i);
+    }
+    if (!prev || row.end > prev.end) prev = row;
+  }
+  return { loc, overlap };
+}
+
+export function javaReader(regions: Map<string, Input>) {
+  const headers = new Map<string, Header>();
+  const records = new Map<string, Uint8Array>();
+  let bytes = 0,
+    peakBytes = 0,
+    evictions = 0;
+  function cacheStats() {
+    return { headers: headers.size, records: records.size, bytes, peakBytes, evictions };
+  }
+  function touch<T>(cache: Map<string, T>, key: string) {
+    const value = cache.get(key);
+    if (value) {
+      cache.delete(key);
+      cache.set(key, value);
+    }
+    return value;
+  }
+  function store(key: string, record: Uint8Array) {
+    if (records.has(key)) return;
+    while (
+      records.size >= sourceLimits.records ||
+      bytes + record.length > sourceLimits.recordBytes
+    ) {
+      const first = records.keys().next().value!;
+      bytes -= records.get(first)!.length;
+      records.delete(first);
+      evictions++;
+    }
+    records.set(key, record);
+    bytes += record.length;
+    peakBytes = Math.max(peakBytes, bytes);
+  }
+  async function readWindow(x: number, z: number, signal: AbortSignal): Promise<WorldChunkRead[]> {
+    signal.throwIfAborted();
+    if (![x, z].every((n) => Number.isInteger(n) && n >= -2147483648 && n <= 2147483647))
+      throw new Error('地图坐标须为 32 位整数');
+    // The standalone coordinator CLI also imports this barrel, without the desktop fixture loader.
+    const { regionInput } = await import('../voxels');
+    const center = locateWorldCoord(x, z);
+    const out: WorldChunkRead[] = [];
+    const inspected = new Set<string>();
+    for (let cz = center.chunkZ - 1; cz <= center.chunkZ + 1; cz++)
+      for (let cx = center.chunkX - 1; cx <= center.chunkX + 1; cx++) {
+        signal.throwIfAborted();
+        const chunk: [number, number] = [cx, cz];
+        const { regionFile, regionX, regionZ } = locateWorldCoord(cx * 16, cz * 16);
+        const entry = regions.get(regionFile);
+        if (!entry?.file) {
+          out.push({ chunk, status: 'ungenerated' });
+          continue;
+        }
+        const { file } = entry;
+        if (entry.size !== file.size || entry.stamp !== file.lastModified)
+          throw new SourceChanged(file.name);
+        try {
+          if (file.size < 8192) throw new Error('区域表头不足 8 KiB');
+          let header = touch(headers, regionFile);
+          if (!header) {
+            header = parseHeader(await sliceFile(file, 0, 8192, signal));
+            signal.throwIfAborted();
+            headers.set(regionFile, header);
+            if (headers.size > sourceLimits.headers) {
+              headers.delete(headers.keys().next().value!);
+              evictions++;
+            }
+          } else if (!inspected.has(regionFile)) {
+            // Browser File handles throw NotReadableError if the backing file has changed.
+            await sliceFile(file, 0, 1, signal);
+          }
+          inspected.add(regionFile);
+          const base: [number, number] = [regionX * 32, regionZ * 32];
+          const slot = cx - base[0] + 32 * (cz - base[1]);
+          if (!header.loc.getUint32(slot * 4)) {
+            out.push({ chunk, status: 'ungenerated' });
+            continue;
+          }
+          if (header.overlap.has(slot)) throw new Error('区块扇区重叠');
+          const key = chunkKey(cx, cz);
+          let record = touch(records, key);
+          if (!record) {
+            // Restrict the existing bounded reader to one slot: neighbors may belong to other files.
+            record = (await regionInput({ file, loc: header.loc, slots: [slot], base }, slot))
+              .bytes;
+            signal.throwIfAborted();
+            store(key, record);
+          }
+          out.push({ chunk, status: 'loaded', record: record.slice() });
+        } catch (error) {
+          signal.throwIfAborted();
+          if (error instanceof SourceChanged || error instanceof DOMException)
+            throw new SourceChanged(file.name);
+          out.push({
+            chunk,
+            status: 'corrupted',
+            diagnostic: `${regionFile} [${cx}, ${cz}]：${error instanceof Error ? error.message : '读取失败'}`,
+          });
+        }
+      }
+    signal.throwIfAborted();
+    return out;
+  }
+  return { readWindow, cacheStats };
+}
