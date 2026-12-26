@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod construction;
+mod extraction;
 mod generation;
 mod planning;
 mod resources;
@@ -519,6 +520,9 @@ fn main() {
             block_probe,
             block_sample,
             selection_probe,
+            extraction::extract_building,
+            extraction::separate_buildings,
+            extraction::bedrock_building_copy,
             bridge_probe,
             save_copy,
             export_structure,

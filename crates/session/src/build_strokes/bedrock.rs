@@ -104,9 +104,12 @@ fn verify(
         let cell = output
             .get_cell(at)
             .map_err(|_| BuildError::at(at, "基岩结构坐标回读失败"))?;
-        if cell.primary != CellValue::Palette(index as usize)
-            || cell.secondary != Some(CellValue::Unspecified)
-        {
+        let expected = if index == -1 {
+            CellValue::Unspecified
+        } else {
+            CellValue::Palette(index as usize)
+        };
+        if cell.primary != expected || cell.secondary != Some(CellValue::Unspecified) {
             return Err(BuildError::at(at, "基岩结构主层或附加层回读不一致"));
         }
     }
@@ -119,6 +122,15 @@ fn verify(
 pub fn export_bedrock(
     bounds: Box3i,
     mut read: impl FnMut(Point) -> Result<BlockState, &'static str>,
+    cancelled: impl FnMut() -> bool,
+) -> Result<Vec<u8>, BuildError> {
+    export_sparse_bedrock(bounds, |at| read(at).map(Some), cancelled)
+}
+
+/// Only explicit holes in a validated extraction map to unspecified cells (-1).
+pub(crate) fn export_sparse_bedrock(
+    bounds: Box3i,
+    mut read: impl FnMut(Point) -> Result<Option<BlockState>, &'static str>,
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<Vec<u8>, BuildError> {
     if cancelled() {
@@ -142,7 +154,10 @@ pub fn export_bedrock(
         if cancelled() {
             return Err(BuildError::cancelled());
         }
-        let state = read(at).map_err(|reason| BuildError::at(at, reason))?;
+        let Some(state) = read(at).map_err(|reason| BuildError::at(at, reason))? else {
+            indices.push(-1);
+            continue;
+        };
         let index = if let Some(&id) = ids.get(&state) {
             id
         } else {

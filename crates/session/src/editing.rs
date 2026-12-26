@@ -7,6 +7,7 @@ pub mod construction;
 pub mod crossing;
 pub mod district;
 pub(crate) mod entity;
+pub mod extraction;
 pub mod generation;
 pub mod linked;
 pub mod materials;
