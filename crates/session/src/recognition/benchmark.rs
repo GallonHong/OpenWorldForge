@@ -166,7 +166,11 @@ impl Overlap {
             tp,
             fp,
             missed,
-            iou: (union != 0).then(|| tp as f64 / union as f64),
+            iou: if union == 0 {
+                None
+            } else {
+                Some(tp as f64 / union as f64)
+            },
         }
     }
 }
