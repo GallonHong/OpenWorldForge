@@ -1,4 +1,6 @@
 import * as T from 'three';
+import { viewportContext } from './world-context';
+import { worldFrameSubmission } from './world-frame';
 import type { LodStats } from './lod';
 import { smartMask, selectionTool, visibleCells, type SmartSelection } from './smart-selection';
 import { TerrainTrail } from './terrain-trail';
@@ -72,6 +74,7 @@ export type TerrainStrokeEvent = {
 };
 
 type Options = BuildEvents & {
+  onRendererFallback?: (message: string) => void;
   /** Annotating a detached structure also needs access to the underside. */
   freeOrbit?: boolean;
   onLodChange?: (stats: LodStats) => void;
@@ -96,7 +99,9 @@ type Options = BuildEvents & {
 
 export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   if (canvas.tabIndex === undefined || canvas.tabIndex < 0) canvas.tabIndex = 0;
-  const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  const { context, antialias, fallback: rendererFallback } = viewportContext(canvas);
+  const renderer = new T.WebGLRenderer({ canvas, context, antialias, alpha: true });
+  if (rendererFallback) options.onRendererFallback?.(rendererFallback);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = T.PCFSoftShadowMap;
@@ -743,7 +748,8 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     }
     flight.hint(at ? label + ' · ' + at.join(' ') : '瞄准方块 · ' + release + ' 释放鼠标');
   }
-  let queuedScene = false;
+  let streamed = false;
+  const submission = worldFrameSubmission(() => renderer.render(scene, camera));
   const render = () => {
     if (liveWindow && camera === ortho && ortho.zoom < 0.5) {
       const minDepth = ((ortho.top - ortho.bottom) / ortho.zoom) * 1.1;
@@ -771,22 +777,9 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       lodStats = stats;
       options.onLodChange?.({ ...stats });
     }
-    // Installing one editor window may also rebase, restore the camera and
-    // refresh controls in the same turn. Submit only its final state to WebGL.
-    // Camera state, CPU hits, selection passes and isolated captures stay live.
-    if (liveWindow) {
-      if (!queuedScene) {
-        queuedScene = true;
-        queueMicrotask(() => {
-          if (!queuedScene) return;
-          queuedScene = false;
-          renderer.render(scene, camera);
-        });
-      }
-    } else {
-      queuedScene = false;
-      renderer.render(scene, camera);
-    }
+    // Editor previews deliberately have no navigation handoff (liveWindow)
+    // but still share a single colour pass with overlays and texture updates.
+    submission.submit(streamed);
     publishCamera();
     options.onRotate(
       axes.map((axis) => axis.clone().transformDirection(camera.matrixWorldInverse)),
@@ -1047,6 +1040,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   const sizes = new ResizeObserver(resize);
   sizes.observe(canvas);
   return {
+    rendererFallback,
     details: model.details,
     setLod(enabled: boolean) {
       if (lodEnabled === enabled) return;
@@ -1182,6 +1176,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
           )
         : undefined;
       const destination = horizonWindow(world);
+      streamed = !!world?.edit?.worldProject;
       const carry =
         preserve === 'rebase' ? handoffHorizon(liveWindow, destination, collectHorizon) : [];
       generation++;
@@ -1479,7 +1474,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
     dispose() {
-      queuedScene = false;
+      submission.dispose();
       fallbackMenu.close();
       inputLifetime.abort();
       smart.cancel();

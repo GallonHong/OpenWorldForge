@@ -72,6 +72,10 @@ function setup(input = world) {
   const route = (o?: boolean | EventListenerOptions) =>
     (typeof o === 'boolean' ? o : o?.capture) ? capture : bubble;
   const canvas = {
+    getContext: () => ({
+      isContextLost: () => false,
+      getContextAttributes: () => ({ alpha: true }),
+    }),
     clientWidth: 800,
     clientHeight: 600,
     style: {},

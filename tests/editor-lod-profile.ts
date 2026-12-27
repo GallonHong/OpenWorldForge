@@ -10,15 +10,39 @@ export async function profileEditorLod(
   kind: string,
   run: () => Promise<void>,
 ) {
-  if (process.env.OWF_LOD_PROFILE !== '1') return run();
+  const edits = process.env.OWF_LOD_PROFILE === 'edits';
+  if (!edits && process.env.OWF_LOD_PROFILE !== '1') return run();
   const session = await page.context().newCDPSession(page);
-  const monitor = await page.evaluateHandle(() => {
+  const monitor = await page.evaluateHandle((detailed) => {
     const canvas = document.querySelector<HTMLCanvasElement>('.viewport > canvas')!;
     const gl = canvas.getContext('webgl2')!;
     const events: { at: number; label: string }[] = [];
     const frames: number[] = [];
     const textured = new Set<string>();
-    const metrics: { label: string; name: string; ms: number }[] = [];
+    const metrics: {
+      label: string;
+      name: string;
+      ms: number;
+      frame: number;
+      upload?: number;
+      repeated?: number;
+    }[] = [];
+    let main = true,
+      remaining = 2 * 1024 * 1024;
+    const seen = new Map<number, Uint8Array[]>();
+    function compare(data: ArrayBufferView) {
+      const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      const rows = seen.get(bytes.length) ?? [];
+      for (const row of rows) {
+        if (row.every((byte, i) => byte === bytes[i])) return bytes.length;
+      }
+      if (bytes.length <= remaining && rows.length < 25) {
+        remaining -= bytes.length;
+        rows.push(bytes.slice());
+        seen.set(bytes.length, rows);
+      }
+      return 0;
+    }
     const restore: (() => void)[] = [];
     let label = 'open';
     let quiet: number | undefined;
@@ -36,7 +60,10 @@ export async function profileEditorLod(
       'getProgramInfoLog',
       'getShaderInfoLog',
       'texSubImage3D',
+      'bindFramebuffer',
+      'bufferData',
     ] as const) {
+      if (!detailed && (name === 'bindFramebuffer' || name === 'bufferData')) continue;
       const old = gl[name],
         own = Object.getOwnPropertyDescriptor(gl, name);
       Object.defineProperty(gl, name, {
@@ -44,7 +71,19 @@ export async function profileEditorLod(
         value(...args: unknown[]) {
           const start = performance.now();
           const result = Reflect.apply(old, gl, args);
-          metrics.push({ name, label, ms: performance.now() - start });
+          if (name === 'bindFramebuffer') {
+            if (args[0] !== gl.READ_FRAMEBUFFER) main = !args[1];
+            return result;
+          }
+          const buffer = name === 'bufferData' && ArrayBuffer.isView(args[1]) ? args[1] : undefined;
+          metrics.push({
+            name: name === 'clear' && !main ? 'offscreen' : name,
+            label,
+            ms: performance.now() - start,
+            frame: frames.length,
+            upload: buffer?.byteLength,
+            repeated: buffer && compare(buffer),
+          });
           return result;
         },
       });
@@ -63,7 +102,8 @@ export async function profileEditorLod(
         const title = button?.getAttribute('aria-label') || button?.textContent?.trim();
         if (title === '地图') stage('map');
         else if (title === '进入三维') stage('jump');
-        else if (title === '预览' || title === '应用修改' || title === '撤销') stage('edit');
+        else if (title === '预览' || title === '应用修改' || title === '撤销')
+          stage(detailed ? title : 'edit');
         else if (target === canvas) stage('pick');
       },
       opts,
@@ -126,7 +166,7 @@ export async function profileEditorLod(
         return { events, frames, metrics, textured: [...textured], end: performance.now() };
       },
     };
-  });
+  }, edits);
   try {
     await session.send('Profiler.enable');
     await session.send('Profiler.setSamplingInterval', { interval: 1000 });
@@ -169,12 +209,22 @@ export async function profileEditorLod(
           .flatMap((v, i) => (at(frames[i]!) === label ? [v - frames[i]!] : []))
           .sort((a, b) => a - b);
         const gl = metrics.filter((m) => m.label === label);
+        const main = gl.filter((m) => m.name === 'clear');
         const wall = events.reduce(
           (sum, e, i) => sum + (e.label === label ? (events[i + 1]?.at ?? end) - e.at : 0),
           0,
         );
         return {
           label,
+          ...(edits
+            ? {
+                mainPasses: main.length,
+                separateFrames: new Set(main.map((m) => m.frame)).size,
+                offscreenPasses: gl.filter((m) => m.name === 'offscreen').length,
+                uploadedBytes: gl.reduce((s, m) => s + (m.upload ?? 0), 0),
+                repeatedBytes: gl.reduce((s, m) => s + (m.repeated ?? 0), 0),
+              }
+            : {}),
           wall,
           frames: intervals.length,
           p95: intervals[Math.ceil(intervals.length * 0.95) - 1] ?? null,

@@ -87,6 +87,30 @@ export async function verifyLodRoof(page: Page) {
   await button('撤销').click();
   await expect(page.locator('.readonly')).toContainText('r2');
   await pick('oak_planks');
+  if (process.env.OWF_LOD_PROFILE === 'edits') {
+    // Three further edits on the same roof. Frame gaps keep the changing
+    // buttons and their following render stages separate in the trace.
+    const settle = () =>
+      page.evaluate(async () => {
+        for (let i = 0; i < 4; i++)
+          await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      });
+    for (let i = 1; i < 4; i++) {
+      await field('编辑方式').selectOption('fill');
+      await field('编辑材质').selectOption({ label: '金块' });
+      await button('预览').click();
+      await expect(button('应用修改')).toBeEnabled();
+      await settle();
+      await button('应用修改').click();
+      await expect(page.locator('.readonly')).toContainText('r' + (i * 2 + 1));
+      await settle();
+      await pick('gold_block');
+      await button('撤销').click();
+      await expect(page.locator('.readonly')).toContainText('r' + (i * 2 + 2));
+      await settle();
+      await pick('oak_planks');
+    }
+  }
   await mapButton.click();
   await expect(map).toBeVisible();
   await expect.poll(pixel).toEqual(before);

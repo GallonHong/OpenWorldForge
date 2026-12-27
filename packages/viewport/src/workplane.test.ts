@@ -132,6 +132,10 @@ it('picks a single cell, drags across blank cells and cancels an invalid endpoin
     return (typeof options === 'boolean' ? options : options?.capture) ? capture : bubble;
   }
   const canvas = Object.assign(new EventTarget(), {
+    getContext: () => ({
+      isContextLost: () => false,
+      getContextAttributes: () => ({ alpha: true }),
+    }),
     addEventListener(
       type: string,
       listener: EventListener,
