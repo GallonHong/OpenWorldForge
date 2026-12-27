@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createSchematic, encodeSchematic } from '../archivox';
 import { encodeExtra } from '../archivox/extra';
+import { buildCabinSample, CABIN_SIZE, encodeCabinMcstructure } from '../free-build/cabin-export';
 import {
   AssetLibraryStore,
   MemoryLibraryBackend,
@@ -16,6 +17,25 @@ async function makeSchem(block: string) {
 }
 
 describe('local extraction batches', () => {
+  it('reads the generated Bedrock dimensions from its two real layers before recording a receipt', async () => {
+    const store = new AssetLibraryStore(new MemoryLibraryBackend());
+    const bytes = await encodeCabinMcstructure(CABIN_SIZE, buildCabinSample());
+    const name = 'cabin.mcstructure';
+    const ref = await store.storeExtracted('bedrock', 'cabin', { bytes, name });
+    const detail = await store.getVersion(ref);
+    expect(detail.entry.size).toEqual(CABIN_SIZE);
+    expect(detail.version.size).toEqual(CABIN_SIZE);
+    expect((await store.toAssetPayload(ref)).bytes).toEqual(bytes);
+    // A syntactically valid root with a false size must not receive a receipt.
+    const invalid = Buffer.from(bytes);
+    const dimensions = invalid.indexOf(Buffer.from('size'));
+    expect(dimensions).toBeGreaterThan(0);
+    invalid.writeInt32LE(2, dimensions + 4 + 1 + 4);
+    await expect(
+      store.storeExtracted('bedrock', 'wrong', { bytes: invalid, name }),
+    ).rejects.toThrow('存储层');
+    expect(await store.extractionReceipts('bedrock')).toHaveLength(1);
+  });
   it('records concurrent attempts once, shares across batches and restores without reviving requests', async () => {
     const backend = new MemoryLibraryBackend();
     const store = new AssetLibraryStore(backend);

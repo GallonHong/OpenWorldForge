@@ -1,4 +1,5 @@
 import { assetInput, type AssetPayload } from '../assets';
+import { read as readNbt, type CompoundTag } from 'nbtify';
 import {
   attach,
   extractionKey,
@@ -120,6 +121,37 @@ function extractBlueprintSize(bytes: Uint8Array): XYZ | undefined {
     return undefined;
   }
   return undefined;
+}
+
+// The extraction encoder returns a native Bedrock structure. Derive the
+// dimensions from the exact stored copy, including holes.
+// Only run on a generated extraction, never arbitrary library file imports.
+async function extractedBedrockSize(bytes: Uint8Array): Promise<XYZ> {
+  const { data } = await readNbt(bytes, {
+    endian: 'little',
+    compression: null,
+    bedrockLevel: false,
+    rootName: true,
+  });
+  const root = data as CompoundTag;
+  const layers = (root.structure as CompoundTag | undefined)?.block_indices;
+  const size = Array.isArray(root.size) ? root.size.map(Number) : [];
+  const [x, y, z] = size as XYZ;
+  if (
+    Number(root.format_version) !== 1 ||
+    size.length !== 3 ||
+    !size.every((n) => Number.isInteger(n) && n > 0) ||
+    x > 64 ||
+    y > 384 ||
+    z > 64 ||
+    x * y * z > 1_000_000 ||
+    !Array.isArray(layers) ||
+    layers.length !== 2 ||
+    layers.some((layer) => !Array.isArray(layer) || layer.length !== x * y * z)
+  ) {
+    throw new Error('提取的基岩结构尺寸与实际存储层不符，未加入素材库');
+  }
+  return [x, y, z];
 }
 
 function cloneBytes(bytes: Uint8Array): Uint8Array {
@@ -756,6 +788,12 @@ export class AssetLibraryStore {
     extractionKey(opId);
     const prepared = await this.prepare(input);
     signal?.throwIfAborted();
+    if (prepared.version.format === 'mcstructure') {
+      const size = await extractedBedrockSize(prepared.raw);
+      signal?.throwIfAborted();
+      prepared.version.size = size;
+      prepared.entry.size = [...size];
+    }
     prepared.entry.extractionOp = opId;
     return this.backend.storeExtracted(batchId, opId, prepared, signal);
   }
