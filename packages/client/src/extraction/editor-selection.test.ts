@@ -12,6 +12,7 @@ import {
   previewSelection,
   widen,
   readFrame,
+  readContext,
   fromObservation,
   selectBounds,
   trackTarget,
@@ -210,4 +211,24 @@ it('replays an explicit confirmation from metadata and writes a real sparse sche
       signal,
     ),
   ).rejects.toThrow('变化');
+});
+
+it('retries only missing context pages and never shrinks the actual picked extents', async () => {
+  const first: XYZ = [-17, 65, 5],
+    last: XYZ = [-13, 65, 5];
+  const scope = selectBounds([first, last], 'building');
+  const reader = vi.fn(async (bounds: ExtractionBox) => {
+    if (bounds[0][1] < 64 || bounds[1][1] > 79) throw Error('选区存在未载入或损坏的页');
+    return read(bounds);
+  });
+  const src = await readContext(reader, scope, [first, last], signal);
+  expect(src.min[1]).toBe(64);
+  expect(boxSolids(src, [first, last])).toHaveLength(5);
+  expect(reader).toHaveBeenCalledTimes(2);
+  await expect(readContext(reader, scope, [first, [-13, 63, 5]], signal)).rejects.toThrow('损坏');
+  const refused = vi.fn(async () => {
+    throw Error('来源快照已变化');
+  });
+  await expect(readContext(refused, scope, [first], signal)).rejects.toThrow('快照');
+  expect(refused).toHaveBeenCalledOnce();
 });

@@ -51,3 +51,14 @@ export function groupAt(edit: Pick<EditStatus, 'groups'> | undefined, at: XYZ) {
     g.cells.some((p) => p[0] === at[0] && p[1] === at[1] && p[2] === at[2]),
   );
 }
+
+// Whole-object commands need exact membership, never a matching bounding
+// box. A street lamp inside the box does not become part of the shop.
+export function selectionOwner(groups: readonly EditGroup[] | undefined, cells: readonly XYZ[]) {
+  if (!groups?.length || !cells.length) return undefined;
+  const positions = new Set(cells.map((p) => p.join(',')));
+  if (positions.size !== cells.length) return undefined;
+  return groups.find(
+    (g) => g.cells.length === cells.length && g.cells.every((p) => positions.has(p.join(','))),
+  );
+}

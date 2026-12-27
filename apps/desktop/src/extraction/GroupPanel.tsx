@@ -1,7 +1,7 @@
 import { Detachable } from '../workspace/Detachable';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { EditStatus, XYZ } from '@owf/client';
-import type { GroupAction } from '../../../../packages/client/src/groups';
+import { selectionOwner, type GroupAction } from '../../../../packages/client/src/groups';
 import type { EditorSelection } from './useEditorSelection';
 import './editor-selection.css';
 
@@ -14,20 +14,27 @@ type Props = {
 };
 
 export function GroupPanel({ edit, selection: s, run, disabled }: Props) {
-  const [id, setId] = useState(0);
+  const [explicit, choose] = useState<{ id: number; frame: typeof s.frame }>();
   const [delta, setDelta] = useState<XYZ>([0, 0, 0]);
   const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
-  const group = edit.groups?.find((g) => g.id === (edit.activeGroup ?? id));
+  const matched = useMemo(
+    () => selectionOwner(edit.groups, s.selectedCells),
+    [edit.groups, s.selectedCells],
+  );
+  const chosen = explicit && explicit.frame === s.frame ? explicit.id : undefined;
+  const group = edit.groups?.find((g) => g.id === (edit.activeGroup ?? chosen ?? matched?.id));
   const n = group?.cells.length ?? s.count;
   const busy = disabled || s.busy;
   function transform(copy: boolean) {
     const motion = { delta, rotation, copy, kind: 'transform' as const };
+    if (!copy && !group) s.trackFirstGroup();
     run({
       action: 'group',
       op: group ? { ...motion, id: group.id } : { ...motion, cells: s.selectedCells },
     });
   }
-  const ready = !!n && (!!group || !s.stale) && !busy && delta.every(Number.isSafeInteger);
+  const ready =
+    !!n && (!!group || (s.canGroup && !matched)) && !busy && delta.every(Number.isSafeInteger);
   if (!s.count && !edit.groups?.length) return null;
   const detachableContent = (
     <section className="editor-selection group-actions" aria-label="独立分组">
@@ -36,7 +43,7 @@ export function GroupPanel({ edit, selection: s, run, disabled }: Props) {
         <select
           value={group?.id ?? 0}
           disabled={!!edit.activeGroup || busy}
-          onChange={(e) => setId(Number(e.currentTarget.value))}
+          onChange={(e) => choose({ id: Number(e.currentTarget.value), frame: s.frame })}
         >
           <option value={0}>当前选区 · {s.count} 格</option>
           {edit.groups?.map((g) => (
@@ -49,7 +56,7 @@ export function GroupPanel({ edit, selection: s, run, disabled }: Props) {
       {!group && (
         <button
           type="button"
-          disabled={busy || !s.count || s.stale}
+          disabled={busy || !s.canGroup || !!matched}
           onClick={() => run({ action: 'group', op: { kind: 'start', cells: s.selectedCells } })}
         >
           选区成组并编辑
@@ -84,7 +91,11 @@ export function GroupPanel({ edit, selection: s, run, disabled }: Props) {
           ? '组内新增方块会自动归入本组。退出后可单独建造。'
           : group
             ? '选中整组后，可在选区操作中确认入库。'
-            : '首次整体移动或旋转后成组。复制会创建独立的新组。'}
+            : matched
+              ? '当前选区已属于独立组，请在操作对象中选中该组。'
+              : !s.canGroup
+                ? '先完成选区核对，再整体移动或成组。'
+                : '首次整体移动或旋转后成组。复制会创建独立的新组。'}
       </small>
       <div>
         {delta.map((v, i) => (

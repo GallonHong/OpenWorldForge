@@ -290,6 +290,52 @@ export async function readFrame(
   return src;
 }
 
+// A picked solid at Y=70 can have no section below Y=64. A failed
+// request for the optional 13-cell context must not discard that solid.
+// Only trim *extra* pages. Never trim a previous frame or any user corner,
+// retry an identity mismatch or turn an unknown section into known air.
+export async function readContext(
+  reader: Reader,
+  bounds: ExtractionBox,
+  points: XYZ[],
+  signal: AbortSignal,
+  old?: Snapshot,
+) {
+  const required: ExtractionBox = old ? frameBounds(old) : [[...points[0]!], [...points[0]!]];
+  const lo: XYZ = [...required[0]],
+    hi: XYZ = [...required[1]];
+  for (const at of points)
+    for (const i of axes) {
+      lo[i] = Math.min(lo[i], at[i]);
+      hi[i] = Math.max(hi[i], at[i]);
+    }
+  const attempts = new Set<string>();
+  let failure: unknown;
+  for (const trim of [[], [1], [0, 2], [0, 1, 2]] as number[][]) {
+    const a: XYZ = [...bounds[0]],
+      b: XYZ = [...bounds[1]];
+    for (const axis of trim) {
+      a[axis] = Math.max(a[axis]!, 16 * Math.floor(lo[axis]! / 16));
+      b[axis] = Math.min(b[axis]!, 16 * Math.floor(hi[axis]! / 16) + 15);
+    }
+    const stamp = key(a) + '>' + key(b);
+    if (
+      attempts.has(stamp) ||
+      (trim.length && old && stamp === key(required[0]) + '>' + key(required[1]))
+    )
+      continue;
+    attempts.add(stamp);
+    try {
+      return await readFrame(reader, [a, b], signal, old);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!/未载入或损坏的页|街区补读失败（区块|选区区块未载入/.test(String(error))) throw error;
+      failure ??= error;
+    }
+  }
+  throw failure ?? Error('当前已到可读页边界');
+}
+
 export function selectedWorld(frame: Frame) {
   return frame.item.cells.map((i) => pos(i, frame.src.size, frame.src.min));
 }
@@ -356,7 +402,7 @@ export async function widen(
           (rounds + 1) +
           '/4',
       );
-      const src = await readFrame(reader, selection.bounds, signal, frame.src);
+      const src = await readContext(reader, selection.bounds, [], signal, frame.src);
       const next = await solve(src, frame.draft, signal);
       signal.throwIfAborted();
       trackTarget(frame, next);

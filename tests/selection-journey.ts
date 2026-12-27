@@ -128,6 +128,28 @@ export async function verifySelectionJourney(page: Page, root: string) {
   await expect(status).toContainText('209 格');
   await page.screenshot({ path: root + '/point.png' });
   await b('确认选区').click();
+  const groups = page.getByRole('region', { name: '独立分组', exact: true });
+  const move = async (n: number) => {
+    await groups.getByLabel('沿 Y 移动').fill(String(n));
+    await groups.getByRole('button', { name: '预览移动或旋转' }).click();
+    await b('应用修改').click();
+    await expect(status).toContainText('已按独立组更新选区');
+    await expect(groups.getByLabel('操作对象')).toHaveValue('1');
+    await expect(status).toContainText('209 格');
+  };
+  await move(-1);
+  await move(1);
+  await b('撤销').click();
+  await expect(status).toContainText('已恢复原选区和手动修正');
+  await b('撤销').click();
+  await expect(summary).toContainText('正点 1');
+  await expect(summary).toContainText('扣除 1');
+  await expect(groups.getByLabel('操作对象')).toHaveValue('0');
+  await b('重做').click();
+  await expect(groups.getByLabel('操作对象')).toHaveValue('1');
+  await b('撤销').click();
+  await expect(summary).toContainText('正点 1');
+  await expect(summary).toContainText('扣除 1');
   await b('加入素材库').click();
   await expect(status).toContainText('已加入素材库');
   await b('在素材库中查看').click();
@@ -163,7 +185,9 @@ export async function verifySelectionJourney(page: Page, root: string) {
   await within('可见面框选').click();
   await within('替换选区').click();
   await drag(0.09, 0.12, 0.91, 0.84);
-  await expect(page.getByText(/文件里没有剩余部分/)).toBeVisible();
+  await expect(
+    page.locator('.editor-selection-actions').getByText(/文件里没有剩余部分/),
+  ).toBeVisible();
   await expect(b('扩框补读')).toHaveCount(0);
   await expect(b('加入素材库')).toBeDisabled();
   await b('作为局部素材').click();

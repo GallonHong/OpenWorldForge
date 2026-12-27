@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { AssetLibraryStore, XYZ } from '@owf/client';
+import type { AssetLibraryStore, EditStatus, XYZ } from '@owf/client';
+import { selectionOwner } from '../../../../packages/client/src/groups';
 import type { SmartSelection } from '@owf/viewport';
 import { pos } from '../../../../packages/client/src/extraction';
 import {
@@ -17,6 +18,7 @@ import {
   key,
   previewSelection,
   readFrame,
+  readContext,
   selectBounds,
   selectedWorld,
   trackTarget,
@@ -39,6 +41,7 @@ type HistoryEvent = { label: string; undo: () => Promise<boolean>; redo: () => P
 export type EditorSelectionInput = {
   sourceKey: string;
   revision: number;
+  edit?: Pick<EditStatus, 'groups' | 'cursor' | 'pending' | 'activeGroup'>;
   enabled: boolean;
   observe: Reader;
   limits?: Limits;
@@ -76,6 +79,11 @@ export function useEditorSelection(options: EditorSelectionInput) {
   const present = useRef<Live | undefined>(undefined);
   const history = useRef<{ past: Step[]; future: Step[] }>({ past: [], future: [] });
   const operation = useRef<AbortController | undefined>(undefined);
+  const previous = useRef(options.edit);
+  // A world edit still consumes just the native cursor step. These are
+  // selection bookmarks for that step, not extra undo commands or voxels.
+  const linked = useRef(new Map<number, Step>());
+  const queued = useRef<{ cursor: number; batch: string } | undefined>(undefined);
   const busy = !!progress;
   function cancel() {
     operation.current?.abort();
@@ -123,6 +131,9 @@ export function useEditorSelection(options: EditorSelectionInput) {
   }
   useEffect(() => {
     present.current = undefined;
+    linked.current.clear();
+    previous.current = options.edit;
+    queued.current = undefined;
     showWall(false);
     corner(undefined);
     failAt(undefined);
@@ -157,6 +168,100 @@ export function useEditorSelection(options: EditorSelectionInput) {
     [options.revision],
   );
 
+  function trackFirstGroup() {
+    const cursor = opts.current.edit?.cursor,
+      mark = present.current?.mark;
+    if (cursor !== undefined && mark) queued.current = { cursor, batch: mark.batch };
+  }
+  useEffect(() => {
+    const edit = options.edit,
+      prev = previous.current;
+    previous.current = edit;
+    if (!edit || edit.pending || edit.cursor === undefined || prev?.cursor === undefined) return;
+    const step = edit.cursor,
+      prior = prev.cursor;
+    if (step === prior) {
+      if (prev.pending) queued.current = undefined;
+      return;
+    }
+    const base = present.current,
+      requested = queued.current;
+    queued.current = undefined;
+    const back = step < prior;
+    const record = linked.current.get(back ? prior : step);
+    if (back && record && base?.mark.batch === record.after?.batch) {
+      const mark = record.before;
+      void run('恢复移动前的选区', async (signal) => {
+        const frame = mark ? await replay(mark, opts.current.observe, signal) : undefined;
+        signal.throwIfAborted();
+        update(
+          frame && mark ? { frame, mark, revision: opts.current.revision } : undefined,
+          '已恢复原选区和手动修正',
+        );
+      });
+      return;
+    }
+    if (!base) return;
+    const previousCells = selectedWorld(base.frame);
+    const oldOwner = selectionOwner(prev.groups, previousCells);
+    const firstMove =
+      !back &&
+      requested?.cursor === prior &&
+      requested.batch === base.mark.batch &&
+      step === prior + 1;
+    const ownerId = oldOwner?.id ?? (firstMove ? step : undefined);
+    const next = edit.groups?.find((g) => g.id === ownerId);
+    const sameShape = next && selectionOwner([next], previousCells);
+    const redo = record?.before?.batch === base.mark.batch && !back ? record : undefined;
+    if (!back) for (const n of linked.current.keys()) if (n >= step) linked.current.delete(n);
+    if (!next && !oldOwner) {
+      if (!back && selectionOwner(edit.groups, previousCells)) {
+        linked.current.set(step, { before: base.mark, after: base.mark });
+        update({ ...base, revision: opts.current.revision }, '已按所选方块建立独立组', false);
+        return;
+      }
+      if (!redo) return;
+    }
+    void run('核对组内方块', async (signal) => {
+      let after: Live | undefined;
+      if (redo?.after) {
+        try {
+          const frame = await replay(redo.after, opts.current.observe, signal);
+          if (selectionOwner(edit.groups, selectedWorld(frame)))
+            after = { frame, mark: redo.after, revision: opts.current.revision };
+        } catch {
+          signal.throwIfAborted();
+        }
+      }
+      if (!after && sameShape) {
+        try {
+          const frame = await replay(base.mark, opts.current.observe, signal);
+          after = { frame, mark: base.mark, revision: opts.current.revision };
+        } catch {
+          signal.throwIfAborted();
+        }
+      }
+      if (!after && next) {
+        const area = selectBounds(next.cells, 'visible', undefined, opts.current.limits);
+        const src = await readContext(opts.current.observe, area, next.cells, signal);
+        const frame = await previewSelection(src, { ...emptyDraft(), include: next.cells }, signal);
+        after = {
+          frame,
+          mark: await bookmark(frame, crypto.randomUUID()),
+          revision: opts.current.revision,
+        };
+      }
+      signal.throwIfAborted();
+      // A fresh branch may reuse the old cursor number. Do not let a
+      // discarded redo select a different group or clear the current mask.
+      if (!after && !next && !oldOwner) return;
+      if (!back) {
+        linked.current.set(step, { before: base.mark, after: after?.mark });
+        if (linked.current.size > 128) linked.current.delete(linked.current.keys().next().value!);
+      }
+      update(after, after ? '已按独立组更新选区' : '组内已没有方块，已清空选区');
+    });
+  }, [options.edit?.cursor, options.edit?.pending, options.sourceKey]);
   function navigate(forward: boolean, expected?: Step) {
     const { past, future } = history.current;
     const from = forward ? future : past,
@@ -238,7 +343,7 @@ export function useEditorSelection(options: EditorSelectionInput) {
       const src =
         prev && area === prev.frame.bounds && p.revision === prev.revision
           ? prev.frame.src
-          : await readFrame(p.observe, area, signal, prev?.frame.src);
+          : await readContext(p.observe, area, points, signal, prev?.frame.src);
       const hits = bounds ? boxSolids(src, bounds) : points;
       const draft = editDraft(prev?.frame.draft ?? emptyDraft(), tool, hits, remove);
       if (!draft.target && !draft.positive.length && !draft.include.length) {
@@ -375,6 +480,7 @@ export function useEditorSelection(options: EditorSelectionInput) {
   );
   const colors = useMemo(() => {
     const map = new Map<string, number>();
+    if (options.edit?.pending) return map;
     if (frame) {
       const { src, draft } = frame;
       const holes = new Set(src.holes.map((i) => key(pos(i, src.size, src.min))));
@@ -404,7 +510,7 @@ export function useEditorSelection(options: EditorSelectionInput) {
     if (firstCorner) map.set(key(firstCorner), 0xca9bff);
     if (failedPoint) map.set(key(failedPoint), 0xff4242);
     return map;
-  }, [frame, selectedCells, report, firstCorner, failedPoint, wallOnly]);
+  }, [frame, selectedCells, report, firstCorner, failedPoint, wallOnly, options.edit?.pending]);
   const receipt = live?.mark.receipt,
     incomplete = !!frame?.item.incomplete;
   const stale = !!live && live.revision !== options.revision;
@@ -495,6 +601,15 @@ export function useEditorSelection(options: EditorSelectionInput) {
   );
   return {
     mode,
+    trackFirstGroup,
+    canGroup:
+      !!frame &&
+      !busy &&
+      !firstCorner &&
+      !stale &&
+      !incomplete &&
+      !restriction &&
+      ((!frame.draft.target && !frame.draft.positive.length) || !needsConfirm),
     wallOnly,
     showWall,
     setMode,

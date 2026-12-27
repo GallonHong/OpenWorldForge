@@ -39,7 +39,9 @@ const observe=async([min,max],signal)=>{
 const library={storeExtracted:async(batch,op,{bytes})=>{window.saved.push({batch,op,bytes:bytes.length});return {assetId:'fixture',version:1}}};
 function App(){
  const [detail,open]=useState(false);
- const s=useEditorSelection({enabled:true,sourceKey:'synthetic-editor',revision:0,observe,library,onHistory:e=>window.events.push(e)});
+ const [edit,setEdit]=useState({revision:0,cursor:0,groups:[],pending:0});
+ window.stepWorld=(cursor,cells=[],pending=0)=>setEdit(prev=>({revision:prev.revision+Number(cursor!==prev.cursor),cursor,pending,groups:cells.length?[{id:1,cells}]:[]}));
+ const s=useEditorSelection({enabled:true,sourceKey:'synthetic-editor',revision:edit.revision,edit,observe,library,onHistory:e=>window.events.push(e)});
  window.s=s;
  return <><div id="main"><EditorSelectionPanel selection={s} onDetails={()=>open(true)}/></div>
  {detail&&<div id="detail" style={{height:540}}><button onClick={()=>open(false)}>关闭详情</button><SelectionDetail selection={s}/></div>}</>;
@@ -151,6 +153,63 @@ try {
   await page.reload();
   await page.waitForFunction(() => window.s?.receipt?.assetId === 'fixture');
   assert.equal(await page.evaluate(() => window.s.count), 2);
+  // Translate this sparse selection twice. These events represent the same
+  // native cursor as real edits, never extra selection undo commands.
+  const move = async (cursor, cells = [], pending = 0) => {
+    await page.evaluate(({ cursor, cells, pending }) => window.stepWorld(cursor, cells, pending), {
+      cursor,
+      cells,
+      pending,
+    });
+    await idle();
+  };
+  const first = [
+      [-17, 65, 5],
+      [-13, 65, 5],
+    ],
+    second = [
+      [-16, 65, 5],
+      [-14, 65, 5],
+    ],
+    third = [
+      [-15, 65, 5],
+      [-13, 65, 5],
+    ];
+  const verifyCells = async (expected) =>
+    assert.deepEqual(await page.evaluate(() => window.s.selectedCells), expected);
+  await page.evaluate(() => window.s.trackFirstGroup());
+  await move(0, [], 2);
+  assert.equal(await page.evaluate(() => window.s.colors.size), 0);
+  await move(0);
+  await verifyCells(first);
+  await page.evaluate(() => window.s.trackFirstGroup());
+  await move(0, [], 2);
+  await move(1, second);
+  await verifyCells(second);
+  await move(2, third);
+  await verifyCells(third);
+  await move(1, second);
+  await verifyCells(second);
+  await move(0);
+  await verifyCells(first);
+  assert.equal(await page.evaluate(() => window.s.frame.draft.exclude.length), 1);
+  assert.equal(await page.evaluate(() => window.s.frame.draft.positive.length), 1);
+  await move(1, second);
+  await verifyCells(second);
+  await move(2, third);
+  await verifyCells(third);
+  await move(3, [...third, [-14, 65, 5]]);
+  await verifyCells([...third, [-14, 65, 5]].sort((a, b) => a[0] - b[0]));
+  await move(2, third);
+  await verifyCells(third);
+  await move(1, second);
+  await move(0);
+  await verifyCells(first);
+  await move(1, first);
+  await verifyCells(first);
+  await move(0);
+  await verifyCells(first);
+  assert.equal(await page.evaluate(() => window.events.length), 0);
   assert.deepEqual(errors, []);
   console.log(
     'selection UI, detail, marker history, cancel, schematic receipt and recovery passed',
