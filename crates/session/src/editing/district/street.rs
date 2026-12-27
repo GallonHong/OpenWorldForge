@@ -52,9 +52,9 @@ pub struct Request {
 pub struct Shop {
     pub(crate) group: usize,
     kind: Kind,
-    door: Point,
+    pub(in crate::editing) door: Point,
     toward: Xz,
-    locked: bool,
+    pub(in crate::editing) locked: bool,
     #[serde(default)]
     edited: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
