@@ -615,9 +615,23 @@ pub(super) fn arrange(
         report.issues.retain(|issue| issue.code != "no_lots");
     }
     for object in &review.objects {
-        report
-            .road_cells
-            .extend(object.approach.iter().copied().map(xz));
+        for &at in &object.approach {
+            let p = xz(at);
+            // The landscape column stays at the foundation. The pedestrian
+            // surface is the top of the independent stair or elevated deck.
+            if !report.road_cells.insert(p) || report.deck.contains_key(&p) {
+                return Err(format!("{} 的过道与既有路面重叠，位置 {at:?}", object.id));
+            }
+            report.deck.insert(
+                p,
+                bridge::Deck {
+                    y: at[1],
+                    walk: true,
+                    water: None,
+                    timber: false,
+                },
+            );
+        }
     }
     Ok(())
 }

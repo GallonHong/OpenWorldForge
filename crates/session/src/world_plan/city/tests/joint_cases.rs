@@ -1,5 +1,5 @@
 use super::*;
-fn sample() -> Value {
+pub(super) fn sample() -> Value {
     serde_json::from_str(include_str!(
         "../../../../../../contracts/world-joint.example.json"
     ))

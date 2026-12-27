@@ -13,7 +13,14 @@ fn trial(
     terrain: impl Fn(Point) -> Surface,
     protected: impl Fn(Point) -> bool,
 ) -> Trial {
-    let mut source = example();
+    trial_on(example(), style, terrain, protected)
+}
+fn trial_on(
+    mut source: Value,
+    style: &str,
+    terrain: impl Fn(Point) -> Surface,
+    protected: impl Fn(Point) -> bool,
+) -> Trial {
     source["regions"][0]["outer"] = json!([[-56, -42], [56, -42], [56, 42], [-56, 42]]);
     source["regions"][0]["holes"] = json!([]);
     source["city"]["width"] = json!(5);
@@ -172,6 +179,105 @@ fn bend(x: i32) -> i32 {
 }
 fn bank(x: i32, offset: i32) -> i32 {
     bend(x) - 16 + offset
+}
+
+#[test]
+fn joint_routes_survive_translated_banks_mirrored_slopes_and_inland_land() {
+    let mut snapshots = vec![];
+    for case in ["shore", "translated", "slope", "mirrored", "flat"] {
+        let grade = matches!(case, "slope" | "mirrored");
+        let style = if grade { "hillside" } else { "waterfront" };
+        let sample = trial_on(
+            joint_cases::sample(),
+            style,
+            |[x, z]| match case {
+                "slope" => dry(64 + (z - bend(x)).div_euclid(4)),
+                "mirrored" => dry(64 + (z + bend(x)).div_euclid(4)),
+                "flat" => dry(50),
+                _ if z < bank(x, if case == "translated" { 8 } else { 0 }) => water(49),
+                _ => dry(50),
+            },
+            |_| false,
+        );
+        let v = serde_json::to_value(&sample.report).unwrap();
+        assert!(
+            sample.report.valid,
+            "{case}: {}",
+            v["joint"]["alternatives"]
+        );
+        let volume = sample.check_main();
+        let proof = sample.report.joint.as_ref().unwrap();
+        joint::verify_final(proof, &volume, &Stop::default()).unwrap();
+        let wharf = sample
+            .report
+            .streets
+            .iter()
+            .find(|s| s.tier == Some("pier"));
+        let review = &v["joint"];
+        let choice = review["alternatives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == review["selected"])
+            .unwrap();
+        let metrics = &choice["metrics"];
+        println!(
+            "P1-56 {case} {} {} {metrics}",
+            choice["strategy"], review["digest"]
+        );
+        assert_eq!(metrics["protectedChanges"], 0);
+        assert_eq!(metrics["unrelatedChanges"], 0);
+        let waterside = review["relations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "waterside")
+            .unwrap();
+        if matches!(case, "shore" | "translated") {
+            assert!(wharf.is_some(), "no pier on {case}");
+            assert_eq!(waterside["status"], "met");
+        } else {
+            assert!(wharf.is_none(), "{case} has no water");
+            assert_eq!(waterside["status"], "unknown");
+        }
+        let main = stations(sample.main());
+        snapshots.push((
+            main,
+            review["digest"].clone(),
+            review["objects"][0]["origin"].clone(),
+        ));
+    }
+    for i in [0, 2] {
+        assert_ne!(
+            snapshots[i].0,
+            snapshots[i + 1].0,
+            "authored changes must alter the road"
+        );
+        assert_ne!(snapshots[i].1, snapshots[i + 1].1);
+    }
+    assert_ne!(
+        snapshots[0].2, snapshots[1].2,
+        "the market must respond to a shifted bank"
+    );
+}
+
+#[test]
+fn joint_search_cannot_widen_a_protected_gap_or_overpaint_its_border() {
+    let gap = |[x, z]: Point| x.abs() <= 3 && !(-1..3).contains(&z);
+    let sample = trial_on(joint_cases::sample(), "hillside", |_| dry(50), gap);
+    if !sample.report.valid {
+        assert!(sample.report.writes.is_empty() && sample.report.road_cells.is_empty());
+        assert!(!sample.report.issues.is_empty());
+    } else {
+        assert!(
+            !sample
+                .report
+                .streets
+                .iter()
+                .filter(|s| s.tier == Some("main"))
+                .any(|s| s.points.iter().any(|p| p[0] < -3) && s.points.iter().any(|p| p[0] > 3))
+        );
+    }
 }
 
 #[test]
