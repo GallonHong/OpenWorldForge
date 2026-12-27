@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test';
+import { writeFileSync } from 'node:fs';
 import { withMcp34 } from './mcp34-driver';
 
 // Run only with the isolated desktop fixture. The one-time credential never
@@ -135,7 +136,11 @@ export async function verifyJointCityFlow(page: Page, output: string) {
           expect(t.missingTypes).toBeGreaterThanOrEqual(t.missing.length);
           expect(t.missingTypes === 0).toBe(t.fallbackPixels === 0);
         } else expect(t.percent).toBeNull();
-        console.log('P1-56 frame', view, JSON.stringify(t), frame.frameCost.pngBytes);
+        expect(frame.frameCost.elapsedMs).toBeGreaterThanOrEqual(0);
+        expect(frame.frameCost.contextChars).toBeGreaterThan(0);
+        console.log('P1-56 frame', view, JSON.stringify(t), JSON.stringify(frame.frameCost));
+        if (process.env.OWF_PLAN_FRAME_PROOF === '1' && png)
+          writeFileSync(output.replace(/\.png$/i, '-mcp-' + view + '.png'), png);
       };
       evidence('top', first, image);
       const text = await client.observeImage('plan_observe', { ...base, textOnly: true });
@@ -159,6 +164,31 @@ export async function verifyJointCityFlow(page: Page, output: string) {
       ]) {
         const snapshot = await client.observeImage('plan_observe', { ...base, ...args });
         evidence(args.view, snapshot.result, snapshot.image);
+      }
+      const samples = Number(process.env.OWF_PLAN_FRAME_REPEATS ?? '0');
+      if (Number.isInteger(samples) && samples >= 2 && samples <= 30) {
+        const times: number[] = [];
+        for (let i = 0; i < samples; i++) {
+          const shot = await client.observeImage('plan_observe', {
+            ...base,
+            view: 'iso',
+            centerX: x,
+            centerZ: z,
+            sliceY: y,
+            span: 38,
+          });
+          expect(shot.image?.subarray(1, 4).toString()).toBe('PNG');
+          times.push(shot.result.frameCost.elapsedMs);
+        }
+        times.sort((a, b) => a - b);
+        console.log(
+          'P1-56 iso timings',
+          JSON.stringify({
+            samples,
+            p50: times[Math.ceil(samples / 2) - 1],
+            p95: times[Math.ceil(samples * 0.95) - 1],
+          }),
+        );
       }
       const marker = first.markers.find((m: { objectId: string }) => m.objectId === tavern);
       expect(marker.actions).toContain('plan_adjust');

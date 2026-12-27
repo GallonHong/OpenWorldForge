@@ -25,10 +25,10 @@ import {
   verifySelectionRestart,
 } from './selection-journey';
 import { verifyEditorInteractions, verifyPanelReturn } from './editor-interaction-flow';
-import { verifyDraftAndSync } from './editor-recovery-flow';
+import { verifyDraftAndSync, verifyInterruptedDraft } from './editor-recovery-flow';
 import { verifyRepairAndMotion } from './editor-repair-motion';
 import { verifyCityExtent } from './editor-extent-flow';
-import { verifyEditorLandscapeFlow } from './editor-landscape-flow';
+import { verifyEditorLandscapeFlow, verifyEditorBridgeFlow } from './editor-landscape-flow';
 import { verifyJointCityFlow } from './joint-city-flow';
 import { verifyWorldLaunch } from './world-launch-flow';
 import { verifyBedrockAssetFlow } from './bedrock-asset-flow';
@@ -120,6 +120,20 @@ test('editor productization · terrain, forest and existing streets', async ({},
     verifyEditorLandscapeFlow(page, info.outputPath('landscape')),
   );
 });
+test('editor productization · street thresholds and movable cross-river bridge', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(160000);
+  await withDesktop(info.outputPath('profile'), (page) =>
+    verifyEditorBridgeFlow(page, info.outputPath('waterway')),
+  );
+});
+
+test('editor productization · interrupted draft and changed source with identical file metadata', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(180000);
+  await verifyInterruptedDraft(withDesktop, info.outputPath('interrupted-draft'));
+});
+
 test('editor productization · four LOD scenes and repeated jumps', async ({}, info) => {
   test.skip(process.platform !== 'win32', 'Windows desktop only');
   test.setTimeout(300000);
@@ -186,7 +200,9 @@ async function withDesktop(
           (hosted
             ? ' --enable-unsafe-swiftshader'
             : ' --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling' +
-              ' --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader'),
+              (process.env.OWF_TEST_GPU === 'system'
+                ? ''
+                : ' --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader')),
       },
       windowsHide: true,
     },
@@ -239,6 +255,14 @@ async function withDesktop(
       await expect(page.locator('[data-source=desktop]')).toHaveText('Rust 引擎已连接');
       await expect(page.getByText('浏览器模拟数据')).toHaveCount(0);
       await expect(page.locator('canvas')).toBeVisible();
+      if (!hosted && process.env.OWF_TEST_GPU === 'system') {
+        const renderer = await page.locator('canvas').evaluate((el) => {
+          const gl = (el as HTMLCanvasElement).getContext('webgl2');
+          const info = gl?.getExtension('WEBGL_debug_renderer_info');
+          return gl && info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'unreported';
+        });
+        console.log('WebView2 GL renderer', renderer);
+      }
       await check(page, requestClose);
       // Keep the renderer attached until the native close handler has answered.
       // Close only this test window normally so WebView2 can flush its profile.
