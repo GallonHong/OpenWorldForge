@@ -36,6 +36,17 @@ it('samples face-specific repeated UVs, rotation, tint and alpha rather than an 
   expect(tint).toBeGreaterThan(0);
   expect(tint).toBeLessThan(0xff0000);
 });
+it('keeps close detail, averages distant colour in linear space and retains exact alpha hits', () => {
+  const t = tile();
+  const roof = sampleTile(t, 3, 0.25, 64, 0.25, 1);
+  expect((roof >> 16) & 255).toBeGreaterThanOrEqual(184);
+  expect(roof & 255).toBeGreaterThanOrEqual(184);
+  expect((roof >> 8) & 255).toBe(0);
+  expect(sampleTile(t, 3, 0.5, 64, 0.5, 1)).toBe(-1);
+  expect(sampleTile(t, 3, 0.25, 64, 0.25, 1 / 64)).toBe(0xff0000);
+  expect(sampleTile(t, 3, 0.75, 64, 0.25, 1 / 64)).toBe(0x0000ff);
+  expect(sampleTile(t, 3, -0.75, 64, 0.25, 100)).toBe(roof);
+});
 it('shares resolver priority across four views, makes transparent pixels pick-through and reports a missing pack', async () => {
   const path = 'assets/minecraft/textures/block/stone.png';
   const good: PackSource = {
@@ -100,8 +111,13 @@ it('shares resolver priority across four views, makes transparent pixels pick-th
   frames.setPacks([broken]);
   await frames.prepare(runs, signal);
   expect(frames.locate(binding, { frameId: last, x: 192, y: 192 }).error?.code).toBe('STALE_FRAME');
-  expect(frames.capture(binding, map, iso, 'manual', true, runs).frame.textures.percent).toBe(0);
+  const partial = frames.capture(binding, map, iso, 'manual', true, runs).frame;
+  expect(partial.textures.percent).toBe(0);
+  expect(partial.legend).toContain('回退示意色');
   frames.setPacks([]);
+  expect(frames.capture(binding, map, iso, 'manual', true, runs).frame.legend).toContain(
+    '载入原版',
+  );
   expect(frames.capture(binding, map, iso, 'manual', true, runs).frame.textures.mode).toBe(
     'schematic',
   );

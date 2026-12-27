@@ -353,7 +353,16 @@ export class PlanFrames {
         percent: null,
       },
       legend:
-        (sampler && view === 'top' ? '实际地表，资源缺失处使用示意色。' : legends[view]) +
+        (sampler && view === 'top' ? '副本的实际地表。' : legends[view]) +
+        (semantic
+          ? '按图例显示。'
+          : sampler
+            ? sampler.missing
+              ? '本地资源包缺失的面已回退示意色，见 textures.missing。'
+              : '使用当前本地资源包。'
+            : this.materials
+              ? '当前无实体取景数据，请取回有效方案后重试。'
+              : '当前无资源包，使用示意色。可从主窗口的「资源包」载入原版后重新取景。') +
         ' 数字为标记，+ 表示重叠。pixel 为实际投影点，badge 为图签，occluded 表示前面另有方块。黄为直接修改、青为联动、粉为保护、紫为复核。标记是位置投影，实心面请查 plan_locate。',
       markerCount: all.length,
       truncated: all.length > markers.length,

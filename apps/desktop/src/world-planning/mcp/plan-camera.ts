@@ -164,7 +164,7 @@ function texturedTop(src: Runs, c: Camera, sampler: PlanSampler): Surface {
       for (let j = column.length - 1; j >= 0; j--) {
         const [, , bottom, n, id] = column[j]!,
           y = bottom + n - 1;
-        const color = sampler.color(id, 3, x, y, z, colors[id]!);
+        const color = sampler.color(id, 3, x, y, z, colors[id]!, c.span / pixels);
         if (color < 0) continue;
         hits[k] = i * src.height + y;
         if (img) {
@@ -231,6 +231,7 @@ function section(src: Runs, c: Camera, sampler?: PlanSampler): Surface {
         c.level,
         z,
         source.palette[cell.material]!.color,
+        c.span / pixels,
       );
       if (color < 0) {
         frame.ids[k] = 0;
@@ -362,6 +363,15 @@ function oblique(src: Runs, c: Camera, sampler?: PlanSampler): Surface {
               yStart + dy * entry,
               z0 + dz * entry,
               colors[id]!,
+              // The projected area of a voxel face shrinks with distance
+              // and grazing angle. Do not supersample or alter ray hits.
+              walk
+                ? entry /
+                    focal /
+                    Math.sqrt(
+                      Math.max(0.05, Math.abs(faceIndex < 2 ? dx : faceIndex < 4 ? dy : dz)),
+                    )
+                : (c.span / pixels) * Math.pow(3, 0.25),
             ) ?? colors[id]!;
           if (color >= 0) {
             hits[k] = i;

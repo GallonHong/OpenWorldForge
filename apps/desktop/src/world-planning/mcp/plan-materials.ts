@@ -31,7 +31,60 @@ const ramps = (
     [key, [r, g, b].map((t) => Uint8Array.from({ length: 256 }, (_, n) => tone(n, t)))] as const,
 );
 const tones = new Map(ramps);
-export function sampleTile(tile: Tile, face: number, x: number, y: number, z: number) {
+// Colour can use a wider footprint than the tagging ray, but the decision
+// to hit or pass through a texel must always use its original alpha.
+const linear = Float32Array.from({ length: 256 }, (_, i) => {
+  const v = i / 255;
+  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+});
+const srgb = (v: number) =>
+  Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055));
+const levels = new WeakMap<Uint8Array, Uint8Array[]>();
+function mipmap(source: Uint8Array, level: number) {
+  let chain = levels.get(source);
+  if (!chain) {
+    chain = [source];
+    levels.set(source, chain);
+  }
+  while (chain.length <= level) {
+    const size = side >> chain.length,
+      old = chain.at(-1)!,
+      out = new Uint8Array(size * size * 4);
+    for (let j = 0; j < size; j++)
+      for (let i = 0; i < size; i++) {
+        const start = 8 * (i + j * size * 2),
+          dest = 4 * (i + j * size);
+        let red = 0,
+          green = 0,
+          blue = 0,
+          weight = 0;
+        for (let k = 0; k < 4; k++) {
+          const at = start + 4 * (k & 1) + 8 * size * (k >> 1),
+            alpha = old[at + 3]!;
+          weight += alpha;
+          red += linear[old[at]!]! * alpha;
+          green += linear[old[at + 1]!]! * alpha;
+          blue += linear[old[at + 2]!]! * alpha;
+        }
+        if (weight > 0) {
+          out[dest] = srgb(red / weight);
+          out[dest + 1] = srgb(green / weight);
+          out[dest + 2] = srgb(blue / weight);
+          out[dest + 3] = Math.max(1, Math.round(weight / 4));
+        }
+      }
+    chain.push(out);
+  }
+  return chain[level]!;
+}
+export function sampleTile(
+  tile: Tile,
+  face: number,
+  x: number,
+  y: number,
+  z: number,
+  footprint = 0,
+) {
   const axis = face >> 1;
   const [s, t] = faceUV(
     face,
@@ -39,14 +92,18 @@ export function sampleTile(tile: Tile, face: number, x: number, y: number, z: nu
     axis === 0 ? z : axis === 1 ? x : y,
     tile.turns,
   );
-  const i =
-    4 * (Math.floor((t - Math.floor(t)) * side) * side + Math.floor((s - Math.floor(s)) * side));
+  const row = Math.floor((t - Math.floor(t)) * side);
+  const col = Math.floor((s - Math.floor(s)) * side);
+  const i = 4 * (row * side + col);
   const a = tile.rgba[i + 3]!;
   // The negative sentinel is a hole. It must not win the visible hit test.
   if (a < 0.35 * 255) return -1;
-  const r = tile.rgba[i]!,
-    g = tile.rgba[i + 1]!,
-    b = tile.rgba[i + 2]!;
+  const level = footprint > 1 / side ? Math.min(6, Math.round(Math.log2(footprint * side))) : 0;
+  const pixels = level ? mipmap(tile.rgba, level) : tile.rgba;
+  const at = level ? 4 * ((row >> level) * (side >> level) + (col >> level)) : i;
+  const r = pixels[at]!,
+    g = pixels[at + 1]!,
+    b = pixels[at + 2]!;
   const tint = tile.tint && tones.get(tile.tint);
   return tint
     ? (tint[0]![r]! << 16) | (tint[1]![g]! << 8) | tint[2]![b]!
@@ -111,14 +168,22 @@ export class PlanSampler {
     private readonly states: ((Tile | undefined)[] | undefined)[],
     private readonly palette: readonly string[],
   ) {}
-  color(id: number, face: number, x: number, y: number, z: number, fallback: number) {
+  color(
+    id: number,
+    face: number,
+    x: number,
+    y: number,
+    z: number,
+    fallback: number,
+    footprint = 0,
+  ) {
     const tile = this.states[id]?.[face];
     if (!tile) {
       this.missing++;
       this.missingById.set(id, (this.missingById.get(id) ?? 0) + 1);
       return fallback;
     }
-    const color = sampleTile(tile, face, x, y, z);
+    const color = sampleTile(tile, face, x, y, z, footprint);
     if (color < 0) this.clipped++;
     else this.matched++;
     return color;
