@@ -1,0 +1,135 @@
+import { useState } from 'react';
+import type { EditStatus, XYZ } from '@owf/client';
+import type { GroupAction } from '../../../../packages/client/src/groups';
+import type { EditorSelection } from './useEditorSelection';
+import './editor-selection.css';
+
+export { groupAt } from '../../../../packages/client/src/groups';
+type Props = {
+  edit: EditStatus;
+  selection: EditorSelection;
+  run: (action: GroupAction) => unknown;
+  disabled?: boolean;
+};
+
+export function GroupPanel({ edit, selection: s, run, disabled }: Props) {
+  const [id, setId] = useState(0);
+  const [delta, setDelta] = useState<XYZ>([0, 0, 0]);
+  const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
+  const group = edit.groups?.find((g) => g.id === (edit.activeGroup ?? id));
+  const n = group?.cells.length ?? s.count;
+  const busy = disabled || s.busy;
+  function transform(copy: boolean) {
+    const motion = { delta, rotation, copy, kind: 'transform' as const };
+    run({
+      action: 'group',
+      op: group ? { ...motion, id: group.id } : { ...motion, cells: s.selectedCells },
+    });
+  }
+  const ready = !!n && (!!group || !s.stale) && !busy && delta.every(Number.isSafeInteger);
+  if (!s.count && !edit.groups?.length) return null;
+  return (
+    <section className="editor-selection group-actions" aria-label="独立分组">
+      <label>
+        操作对象
+        <select
+          value={group?.id ?? 0}
+          disabled={!!edit.activeGroup || busy}
+          onChange={(e) => setId(Number(e.currentTarget.value))}
+        >
+          <option value={0}>当前选区 · {s.count} 格</option>
+          {edit.groups?.map((g) => (
+            <option key={g.id} value={g.id}>
+              独立组 {g.id} · {g.cells.length} 格
+            </option>
+          ))}
+        </select>
+      </label>
+      {!group && (
+        <button
+          type="button"
+          disabled={busy || !s.count || s.stale}
+          onClick={() => run({ action: 'group', op: { kind: 'start', cells: s.selectedCells } })}
+        >
+          选区成组并编辑
+        </button>
+      )}
+      {group && (
+        <div>
+          {edit.activeGroup ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => run({ action: 'group', op: { kind: 'leave' } })}
+            >
+              退出组编辑
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => run({ action: 'group', op: { kind: 'enter', id: group.id } })}
+            >
+              进入组编辑
+            </button>
+          )}
+          <button type="button" disabled={busy} onClick={() => s.selectGroup(group.cells)}>
+            选中整组
+          </button>
+        </div>
+      )}
+      <small>
+        {edit.activeGroup
+          ? '组内新增方块会自动归入本组。退出后可单独建造。'
+          : group
+            ? '选中整组后，可在选区操作中确认入库。'
+            : '首次整体移动或旋转后成组。复制会创建独立的新组。'}
+      </small>
+      <div>
+        {delta.map((v, i) => (
+          <label key={i}>
+            {'XYZ'[i]}
+            <input
+              type="number"
+              step={1}
+              value={Number.isFinite(v) ? v : ''}
+              aria-label={'沿 ' + 'XYZ'[i] + ' 移动'}
+              onChange={(e) => {
+                const next: XYZ = [...delta];
+                next[i] = e.currentTarget.valueAsNumber;
+                setDelta(next);
+              }}
+            />
+          </label>
+        ))}
+        <select
+          aria-label="旋转角度"
+          value={rotation}
+          onChange={(e) => setRotation(Number(e.currentTarget.value) as typeof rotation)}
+        >
+          {[0, 90, 180, 270].map((a) => (
+            <option key={a} value={a}>
+              {a}°
+            </option>
+          ))}
+        </select>
+      </div>
+      <div>
+        <button
+          type="button"
+          disabled={!ready || (!rotation && !delta.some(Boolean))}
+          onClick={() => transform(false)}
+        >
+          预览移动或旋转
+        </button>
+        <button
+          type="button"
+          disabled={!ready || !delta.some(Boolean)}
+          onClick={() => transform(true)}
+        >
+          预览复制
+        </button>
+      </div>
+    </section>
+  );
+}

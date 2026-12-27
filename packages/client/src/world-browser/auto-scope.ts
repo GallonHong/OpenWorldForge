@@ -89,7 +89,12 @@ function identify(raw: ObservedWindow, bodies: Body[], center: XYZ, prior?: Trac
   return tracks.sort((a, b) => b.score - a.score)[0];
 }
 
-function grow(scope: ExtractionSelection, faces: number[], stride: number) {
+export function grow(
+  scope: ExtractionSelection,
+  faces: number[],
+  stride: number,
+  limits?: { min: XYZ; max: XYZ },
+) {
   const bounds: ExtractionBox = [[...scope.bounds[0]], [...scope.bounds[1]]];
   // Satisfy as many touched faces as possible. First give each one a
   // single cell; near budget, prioritize the largest actual contacts.
@@ -103,6 +108,7 @@ function grow(scope: ExtractionSelection, faces: number[], stride: number) {
       const axis = axes[Math.floor(i / 2)]!,
         side = i % 2 ? 1 : 0,
         delta = side ? 1 : -1;
+      if (limits && bounds[side][axis] === (side ? limits.max : limits.min)[axis]) continue;
       bounds[side][axis] += delta;
       try {
         selectionSize({ ...scope, bounds });

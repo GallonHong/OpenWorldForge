@@ -26,6 +26,8 @@ pub async fn inspect_observation(
     studio: tauri::State<'_, Studio>,
     input: Input,
     generation: u64,
+    selection: Option<Action>,
+    confirm_selection: Option<bool>,
 ) -> Result<View, String> {
     if !input.history.is_empty() {
         return Err("只读预检不接受编辑动作".into());
@@ -43,6 +45,14 @@ pub async fn inspect_observation(
         let stale = || state.observation.load(Ordering::Acquire) != stamp;
         if stale() {
             return Err("预检已取消".into());
+        }
+        if let Some(mask) = selection {
+            return Review::preview_selection(
+                input,
+                mask,
+                confirm_selection.unwrap_or(false),
+                stale,
+            );
         }
         Review::open(input, stale).map(|r| r.view())
     })

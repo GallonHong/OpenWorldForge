@@ -1,0 +1,56 @@
+.project-drafts {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  color: var(--ui-text);
+  font-size: var(--ui-small);
+}
+.project-drafts > div:not(.project-draft-list),
+.project-drafts article,
+.project-drafts article > div:last-child {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.project-draft-list {
+  display: grid;
+  overflow: auto;
+  max-height: min(36vh, 290px);
+}
+.project-drafts article {
+  border-top: 1px solid var(--ui-edge);
+  padding: 6px 0;
+}
+.project-drafts article > div:first-child {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.project-drafts article strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-drafts small {
+  color: var(--ui-muted);
+  font-size: var(--ui-small);
+}
+.project-drafts button {
+  color: var(--ui-text);
+  background: var(--ui-field);
+  border: 1px solid var(--ui-edge);
+  border-radius: var(--ui-radius);
+  min-height: var(--ui-row);
+  font: inherit;
+  padding: 3px 8px;
+}
+.project-drafts button:enabled:hover {
+  cursor: pointer;
+  border-color: var(--ui-focus);
+}
+.project-drafts [role='alert'] {
+  overflow-wrap: anywhere;
+}

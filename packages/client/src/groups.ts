@@ -1,0 +1,51 @@
+import type { EditStatus, XYZ } from './voxels';
+
+export type EditGroup = { id: number; cells: XYZ[] };
+export type GroupAction = {
+  action: 'group';
+  op:
+    | { kind: 'enter'; id: number }
+    | { kind: 'start'; cells: XYZ[] }
+    | { kind: 'leave' }
+    | ({ kind: 'transform'; delta: XYZ; copy: boolean; rotation: 0 | 90 | 180 | 270 } & (
+        { id: number; cells?: never } | { cells: XYZ[]; id?: never }
+      ));
+};
+
+export function validGroups(groups: unknown, active?: number) {
+  if (groups === undefined) return active === undefined;
+  if (!Array.isArray(groups) || groups.length > 256) return false;
+  const seen = new Set<string>(),
+    ids = new Set<number>();
+  for (const g of groups) {
+    if (
+      !g ||
+      !Number.isInteger(g.id) ||
+      g.id <= 0 ||
+      g.id > 256 ||
+      ids.has(g.id) ||
+      !Array.isArray(g.cells) ||
+      !g.cells.length ||
+      g.cells.length > 65536
+    )
+      return false;
+    ids.add(g.id);
+    for (const p of g.cells) {
+      if (
+        !Array.isArray(p) ||
+        p.length !== 3 ||
+        !p.every((n) => Number.isInteger(n) && n >= -2147483648 && n <= 2147483647)
+      )
+        return false;
+      const k = p.join(',');
+      if (seen.has(k)) return false;
+      seen.add(k);
+    }
+  }
+  return active === undefined || ids.has(active);
+}
+export function groupAt(edit: Pick<EditStatus, 'groups'> | undefined, at: XYZ) {
+  return edit?.groups?.find((g) =>
+    g.cells.some((p) => p[0] === at[0] && p[1] === at[1] && p[2] === at[2]),
+  );
+}

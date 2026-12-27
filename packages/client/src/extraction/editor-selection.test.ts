@@ -1,0 +1,213 @@
+import { it, expect, vi } from 'vitest';
+import type { AssetLibraryStore, XYZ } from '@owf/client';
+import { decodeSchematic } from '../archivox';
+import { pos, slot, volume, type Snapshot } from './index';
+import { type ExtractionBox } from '../world-browser/extraction';
+import { SmartJob, type SmartCandidate } from '../../../../apps/desktop/src/extraction/SmartJob';
+import {
+  boxSolids,
+  emptyDraft,
+  editDraft,
+  maskAction,
+  previewSelection,
+  widen,
+  readFrame,
+  fromObservation,
+  selectBounds,
+  trackTarget,
+  selectedWorld,
+  type Frame,
+  type SelectionDraft,
+} from '../../../../apps/desktop/src/extraction/selection-frame';
+import { bookmark, replay } from '../../../../apps/desktop/src/extraction/selection-journal';
+const ipc = vi.hoisted(() => vi.fn());
+vi.mock('@tauri-apps/api/core', () => ({ invoke: ipc, isTauri: () => true }));
+const pane: XYZ = [-17, 65, 5],
+  removed: XYZ = [-16, 65, 5],
+  pin: XYZ = [-15, 65, 5];
+const signal = new AbortController().signal;
+function read([min, max]: ExtractionBox): Snapshot {
+  const size = min.map((v, i) => max[i]! - v + 1) as XYZ;
+  const cells = Array.from({ length: volume(size) }, (_, i): [number, number] => {
+    const [x, y, z] = pos(i, size, min);
+    return [i, Number(y === 65 && z === 5 && x >= -17 && x <= -13)];
+  });
+  return {
+    source: {
+      platform: 'java',
+      dimension: 'overworld',
+      version: '1.20.1',
+      sourceId: 'fixture',
+      displayName: '合成窗户',
+      readOnly: true,
+    },
+    fingerprint: 'fixed',
+    dataVersion: 3465,
+    min,
+    size,
+    cells,
+    holes: [],
+    palette: [{ id: 'minecraft:air' }, { id: 'minecraft:glass' }],
+  };
+}
+const bounds: ExtractionBox = [
+  [-18, 64, 4],
+  [-15, 67, 6],
+];
+function mock(src: Snapshot, draft: SelectionDraft, complete = false): Frame {
+  const item: SmartCandidate = {
+    kind: 'set',
+    id: 'p0_0',
+    manual: true,
+    name: '窗户',
+    incomplete: !complete,
+    reasons: ['待核'],
+    evidence: [],
+    parent: null,
+    cells: src.cells
+      .filter(([, id]) => id)
+      .map(([i]) => i)
+      .filter((i) => !maskAction(src, draft).mask.exclude.includes(i)),
+  };
+  return {
+    item,
+    src,
+    draft,
+    bounds: [src.min, src.min.map((v, k) => v + src.size[k]! - 1) as XYZ],
+  };
+}
+function playerDraft() {
+  const manual = editDraft(emptyDraft(), 'visible', [pane, removed]);
+  const corrected = editDraft(manual, 'single', [removed], true);
+  return editDraft(corrected, 'positive', [pin]);
+}
+it('keeps manual edits on a wider negative-coordinate window and rejects alias slots', async () => {
+  const draft = playerDraft();
+  const frame = mock(read(bounds), draft);
+  const result = await widen(
+    frame,
+    async (b) => read(b),
+    undefined,
+    signal,
+    () => {},
+    async (s, d) => mock(s, d, true),
+  );
+  expect(result.rounds).toBe(1);
+  expect(selectedWorld(result.frame)).toContainEqual(pane);
+  expect(selectedWorld(result.frame)).not.toContainEqual(removed);
+  const { src } = result.frame;
+  const action = maskAction(src, draft);
+  expect(action.slots).toEqual([slot(pin, src.size, src.min)]);
+  expect(action.mask.include).toEqual([slot(pane, src.size, src.min)]);
+  expect(action.mask.exclude).toEqual([slot(removed, src.size, src.min)]);
+  expect(action.mask.exclude).not.toEqual(maskAction(frame.src, draft).mask.exclude);
+  expect(() => maskAction(src, { ...draft, positive: [[src.min[0] - 1, 65, 5]] })).toThrow('超出');
+  expect(() =>
+    selectBounds(
+      [
+        [0, 0, 0],
+        [128, 4, 0],
+      ],
+      'visible',
+    ),
+  ).toThrow('最多');
+  const change = editDraft(draft, 'shared', [pane]);
+  expect(change.shared).toEqual([pane]);
+  expect(editDraft(change, 'erase', [pane])).toEqual(draft);
+});
+it('checks overlap, target continuity, budget, cancellation and blocked box cells', async () => {
+  const src = read(bounds),
+    draft = playerDraft(),
+    base = mock(src, draft);
+  expect(boxSolids(src, bounds)).toEqual([pane, removed, pin]);
+  const idx = slot(removed, src.size, src.min);
+  const blocked = fromObservation(
+    { ...src, blocked: [[idx, '受阻测试']], cells: src.cells.filter(([i]) => i !== idx) },
+    src.source,
+    'opaque',
+  );
+  expect(blocked.holes).toEqual([idx]);
+  expect(() => boxSolids(blocked, bounds)).toThrow('受阻测试');
+  expect(() => trackTarget(base, { ...base, item: { ...base.item, cells: [idx] } })).toThrow(
+    '主体差异',
+  );
+  const changed = await widen(
+    base,
+    async (b) => {
+      const v = read(b);
+      v.palette[1] = { id: 'minecraft:stone' };
+      return v;
+    },
+    undefined,
+    signal,
+    () => {},
+  );
+  expect(changed.frame).toBe(base);
+  expect(changed.warning).toContain('不一致');
+  expect(
+    (
+      await widen(
+        base,
+        async (b) => read(b),
+        { min: bounds[0], max: bounds[1] },
+        signal,
+        () => {},
+      )
+    ).warning,
+  ).toContain('预算');
+  const stop = new AbortController();
+  await expect(
+    readFrame(
+      async (b) => {
+        stop.abort();
+        return read(b);
+      },
+      bounds,
+      stop.signal,
+    ),
+  ).rejects.toThrow();
+});
+it('replays an explicit confirmation from metadata and writes a real sparse schematic through SmartJob', async () => {
+  const draft = playerDraft(),
+    src = read([
+      [-20, 63, 3],
+      [-11, 68, 7],
+    ]);
+  const item = { ...mock(src, draft, true).item, reasons: [] };
+  ipc.mockImplementation(async (command, payload) => {
+    expect(command).toBe('inspect_observation');
+    expect(payload.selection.op).toBe('mask');
+    expect(payload.confirmSelection).toBe(true);
+    expect(payload.input.history).toBeUndefined();
+    return { candidates: [item] };
+  });
+  const frame = await previewSelection(src, draft, signal, true);
+  const mark = await bookmark(frame, 'test');
+  expect(JSON.stringify(mark)).not.toMatch(/minecraft|fingerprint|nativeProof/);
+  const restored = await replay(mark, async (b) => read(b), signal);
+  const storeExtracted = vi.fn(async () => ({ assetId: 'test', version: 1 }));
+  const library = { storeExtracted } as unknown as AssetLibraryStore;
+  const job = new SmartJob(restored.src, library);
+  await job.storeReviewed(restored.item, mark.batch, 'part.' + mark.digest, signal);
+  const data = (
+    storeExtracted.mock.calls[0] as unknown as [string, string, { bytes: Uint8Array }]
+  )[2];
+  const schematic = await decodeSchematic(data.bytes);
+  expect(JSON.stringify(schematic)).toContain('minecraft:structure_void');
+  expect(JSON.stringify(schematic)).toContain('minecraft:glass');
+  await expect(
+    job.storeReviewed({ ...item, incomplete: true }, 'test', 'bad', signal),
+  ).rejects.toThrow('复核');
+  expect(storeExtracted).toHaveBeenCalledTimes(1);
+  await expect(
+    replay(
+      mark,
+      async (b) => {
+        const fresh = read(b);
+        fresh.palette[1] = { id: 'minecraft:stone' };
+        return fresh;
+      },
+      signal,
+    ),
+  ).rejects.toThrow('变化');
+});

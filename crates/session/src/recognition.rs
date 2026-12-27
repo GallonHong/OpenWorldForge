@@ -3,6 +3,8 @@
 pub mod anchors;
 pub mod benchmark;
 mod prompts;
+mod selection;
+pub use selection::{Mask, Target};
 mod trace;
 use owf_world::recognition::{
     Candidate, Scene, guided_cut_cancellable, guided_incomplete_cancellable, recognize_cancellable,
@@ -30,6 +32,8 @@ pub struct Input {
 pub struct Action {
     pub op: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub mask: Option<Mask>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor_request: Option<anchors::Request>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pin_budget: Option<usize>,
@@ -43,6 +47,11 @@ pub struct Action {
 }
 impl Action {
     fn validate_shape(&self) -> Result<()> {
+        if (self.op == "mask") != self.mask.is_some()
+            || self.mask.is_some() && (self.automatic || !self.ids.is_empty())
+        {
+            return Err("手选蒙版只能由玩家在当前选区操作".into());
+        }
         if let Some(query) = &self.anchor_request {
             if self.op != "guide" || !self.automatic {
                 return Err("编号锚点只接受自动引导请求".into());
@@ -55,7 +64,9 @@ impl Action {
         {
             return Err("仅自动点建议可指定 1 到 64 个总点数".into());
         }
-        if self.op != "guide" && (!self.negative.is_empty() || !self.shared.is_empty()) {
+        if !matches!(self.op.as_str(), "guide" | "mask")
+            && (!self.negative.is_empty() || !self.shared.is_empty())
+        {
             return Err("排除点和共享点仅用于多点分割".into());
         }
         if matches!(self.op.as_str(), "undo" | "redo")
@@ -171,7 +182,7 @@ impl Review {
                 ..Default::default()
             });
         }
-        if !matches!(log[0].op.as_str(), "scan" | "focus" | "guide") {
+        if !matches!(log[0].op.as_str(), "scan" | "focus" | "guide" | "mask") {
             return Err("恢复记录缺少起始快照".into());
         }
         for a in log {
@@ -381,6 +392,14 @@ impl Review {
             }
         };
         match a.op.as_str() {
+            "mask" => {
+                // Standalone selection sessions must not overwrite a batch or its
+                // other candidates. Replaying a frame needs only its source inputs.
+                if step != 0 || !items.is_empty() {
+                    return Err("请在独立选区内建立手动蒙版".into());
+                }
+                items.push(self.compose(a, id(0), &mut cancel)?);
+            }
             "scan" => {
                 if !slots.is_empty()
                     || !chosen.is_empty()

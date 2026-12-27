@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 
 #[path = "p134_review/anchors.rs"]
 mod anchors;
+#[path = "p134_review/editor_selection.rs"]
+mod editor_selection;
 #[path = "p134_review/guide.rs"]
 mod guide;
 #[path = "p134_review/redo.rs"]

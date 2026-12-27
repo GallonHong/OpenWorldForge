@@ -472,6 +472,36 @@ export class SmartJob {
       return path;
     });
   }
+  // Both the detached editor and the batch studio use the same cropped
+  // structure, native entity checks, encoding and idempotent library write.
+  async storeReviewed(item: SmartCandidate, batchId: string, opId: string, cancel: AbortSignal) {
+    cancel.throwIfAborted();
+    const blocked = saveRestriction(this.src, item.cells, true);
+    if (blocked) throw Error(blocked);
+    const { bytes, ext } = await this.encode(item);
+    cancel.throwIfAborted();
+    const type = {
+      building: '建筑',
+      unit: '店铺',
+      space: '共用空间',
+      object: '内饰',
+      set: item.name === '局部素材' || item.name === '手动选区' ? '局部素材' : '家具组合',
+    }[item.kind];
+    return this.library.storeExtracted(
+      batchId,
+      opId,
+      {
+        name: item.name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) + ext,
+        bytes,
+        tags: [
+          '建筑提取',
+          type,
+          ...(this.src.mode ? [extractionModes[this.src.mode] + '模式'] : []),
+        ],
+      },
+      cancel,
+    );
+  }
   async store(ids: string[], signal?: AbortSignal) {
     return this.scoped(async (cancel) => {
       if (this.state.stopped) throw Error('批次已暂停，请先继续');
@@ -493,29 +523,7 @@ export class SmartJob {
         }
         try {
           const opId = await this.opKey(item);
-          const { bytes, ext } = await this.encode(item);
-          cancel.throwIfAborted();
-          const type = {
-            building: '建筑',
-            unit: '店铺',
-            space: '共用空间',
-            object: '内饰',
-            set: '家具组合',
-          }[item.kind];
-          const result = await this.library.storeExtracted(
-            batchId,
-            opId,
-            {
-              name: item.name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) + ext,
-              bytes,
-              tags: [
-                '建筑提取',
-                type,
-                ...(this.src.mode ? [extractionModes[this.src.mode] + '模式'] : []),
-              ],
-            },
-            cancel,
-          );
+          const result = await this.storeReviewed(item, batchId, opId, cancel);
           if (scope !== this.scope) throw Error('批次已切换');
           stored.push(item.id);
           this.patch({ saved: [...new Set([...this.state.saved, item.id])] });

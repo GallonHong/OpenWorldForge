@@ -1,0 +1,92 @@
+.editor-selection {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--ui-text);
+  font-size: var(--ui-small);
+}
+.editor-selection-tools > div,
+.editor-selection-actions,
+.editor-selection-camera,
+.editor-selection-summary,
+.editor-selection-camera label {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.editor-selection-tools > div + div {
+  margin-top: 6px;
+}
+.editor-selection button,
+.editor-selection-actions button {
+  font: inherit;
+  min-height: var(--ui-row);
+  padding: 3px 8px;
+  border-radius: var(--ui-radius);
+  border: 1px solid var(--ui-edge);
+  color: var(--ui-text);
+  background: var(--ui-field);
+  cursor: pointer;
+}
+.editor-selection button:disabled,
+.editor-selection-actions button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.editor-selection button[aria-pressed='true'],
+.editor-selection-actions .editor-selection-store:enabled {
+  border-color: var(--ui-focus);
+  background: color-mix(in srgb, var(--ui-focus) 22%, var(--ui-panel));
+}
+.editor-selection button:hover:enabled,
+.editor-selection-actions button:hover:enabled {
+  border-color: var(--ui-focus);
+}
+.editor-selection small,
+.editor-selection-actions small,
+.editor-selection-actions span {
+  font-size: var(--ui-small);
+  overflow-wrap: anywhere;
+  color: var(--ui-muted);
+  line-height: 1.5;
+}
+.editor-selection-actions span {
+  color: var(--ui-text);
+}
+.editor-selection-tools small {
+  display: block;
+  margin-top: 5px;
+}
+.editor-selection-detail {
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px;
+}
+.editor-selection-detail canvas {
+  flex: 1 1 320px;
+  min-height: 155px;
+  min-width: 0;
+  width: 100%;
+  outline-offset: -2px;
+}
+.editor-selection-detail canvas:focus-visible {
+  outline: 1px solid var(--ui-focus);
+}
+.group-actions > div,
+.group-actions label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.group-actions input {
+  width: 6ch;
+}
+.group-actions select {
+  min-width: 0;
+  max-width: 100%;
+}
