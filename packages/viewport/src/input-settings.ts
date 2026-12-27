@@ -28,6 +28,8 @@ export type InputSettings = {
   primary: 'tool' | 'erase' | 'place';
   secondary: 'menu' | 'erase' | 'place';
   sensitivity: number;
+  menuModifier?: 'Ctrl' | 'Alt';
+  eraseModifier?: 'Shift' | 'Ctrl';
 };
 export const flightActions: InputAction[] = [
   'forward',
@@ -88,8 +90,13 @@ export function cameraPreset(s: InputSettings, camera: InputSettings['camera']):
   return { ...s, camera, keys };
 }
 export function buildPreset(s: InputSettings, build: InputSettings['build']): InputSettings {
+  const defaults = defaultInputSettings();
+  const keys = { ...s.keys };
+  for (const a of ['sample', 'rotate', ...slotActions] as const) keys[a] = defaults.keys[a];
+  const { menuModifier: _, eraseModifier: __, ...rest } = s;
   return {
-    ...s,
+    ...rest,
+    keys,
     build,
     primary: build === 'editor' ? 'tool' : 'erase',
     secondary: build === 'editor' ? 'menu' : 'place',
@@ -97,7 +104,7 @@ export function buildPreset(s: InputSettings, build: InputSettings['build']): In
 }
 export const keyCode = (code: string) => (/^Shift(Left|Right)$/.test(code) ? 'Shift' : code);
 export const keyLabel = (code: string) =>
-  code === 'Space' ? '空格' : code.replace(/^(Key|Digit)/, '');
+  code === 'Space' ? '空格' : code.replace(/(^|\+)(Key|Digit)/, '$1');
 const reserved = new Set(['KeyB', 'KeyT', 'KeyV', 'KeyQ', 'KeyP', 'KeyZ', 'KeyF', 'KeyG', 'KeyL']);
 export function inputConflict(s: InputSettings) {
   if (
@@ -107,6 +114,8 @@ export function inputConflict(s: InputSettings) {
     !s.keys ||
     !['tool', 'place', 'erase'].includes(s.primary) ||
     !['menu', 'place', 'erase'].includes(s.secondary) ||
+    (s.menuModifier !== undefined && !['Ctrl', 'Alt'].includes(s.menuModifier)) ||
+    (s.eraseModifier !== undefined && !['Shift', 'Ctrl'].includes(s.eraseModifier)) ||
     !Number.isFinite(s.sensitivity) ||
     s.sensitivity < 0.2 ||
     s.sensitivity > 3
@@ -122,7 +131,11 @@ export function inputConflict(s: InputSettings) {
     }
     if (
       typeof code !== 'string' ||
-      !/^(Key[A-Z]|Digit\d|Arrow(Up|Down|Left|Right)|Space|Shift|F[1-9]|Tab)$/.test(code) ||
+      !/^(Key[A-Z]|Digit\d|Arrow(Up|Down|Left|Right)|Space|Shift|F[1-9]|Tab|Ctrl\+Key[A-Z])$/.test(
+        code,
+      ) ||
+      (code.startsWith('Ctrl+') &&
+        (flightActions.includes(a) || /^Ctrl\+Key[ACFHLNOPRSTUVWXYZ]$/.test(code))) ||
       (code === 'Tab' && a !== 'release') ||
       (code === 'Shift' && !flightActions.includes(a)) ||
       (code === 'Space' && !flightActions.includes(a)) ||
@@ -136,7 +149,16 @@ export function inputConflict(s: InputSettings) {
       return keyLabel(code) + ' 已用于编辑器快捷键，请换一个。';
     const same = seen.get(code);
     if (same)
-      return actions[same] + ' 与' + actions[a] + ' 都使用 ' + keyLabel(code) + '，请换一个。';
+      return (
+        actions[same] +
+        ' 与' +
+        actions[a] +
+        ' 都使用 ' +
+        keyLabel(code) +
+        '，在' +
+        (flightActions.includes(a) && flightActions.includes(same) ? '飞行时' : '旁观或建造时') +
+        '会同时触发，请换一个。'
+      );
     seen.set(code, a);
   }
 }
@@ -188,8 +210,8 @@ export function buildHint(s = getInputSettings()) {
     labels[s.primary] +
     ' · 右键' +
     labels[s.secondary] +
-    (s.primary === 'tool' ? ' · Shift 擦除' : '') +
-    (s.secondary !== 'menu' ? ' · Ctrl+右键菜单' : '') +
+    (s.primary === 'tool' ? ' · ' + (s.eraseModifier ?? 'Shift') + ' 擦除' : '') +
+    (s.secondary !== 'menu' ? ' · ' + (s.menuModifier ?? 'Ctrl') + '+右键菜单' : '') +
     ' · 中键取样 · ' +
     keyLabel(s.keys.rotate) +
     ' 旋转'

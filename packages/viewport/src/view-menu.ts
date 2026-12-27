@@ -61,6 +61,11 @@ export function viewMenu(canvas: HTMLCanvasElement) {
         canvas.focus();
         return;
       }
+      if (e.key === 'Home' || e.key === 'End') {
+        e.preventDefault();
+        items.at(e.key === 'Home' ? 0 : -1)?.focus();
+        return;
+      }
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
       e.preventDefault();
       const i = items.findIndex((b) => b === owner.activeElement);
@@ -70,7 +75,12 @@ export function viewMenu(canvas: HTMLCanvasElement) {
     owner.addEventListener(
       'pointerdown',
       (event) => {
-        if (!menu.contains(event.target as Node)) close();
+        if (menu.contains(event.target as Node)) return;
+        if ((event.target as Element).closest?.('canvas')) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+        close();
       },
       { capture: true, signal },
     );

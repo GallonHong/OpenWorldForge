@@ -1,82 +1,159 @@
-import { GripVertical } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { GripVertical, RotateCcw } from 'lucide-react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import './editor.css';
+import './context-bar.css';
 
+type Position = [number, number];
 export function ContextBar({ children }: { children: ReactNode }) {
   const panel = useRef<HTMLDivElement>(null);
-  const drag = useRef<[number, number] | null>(null);
-  const [at, move] = useState<[number, number]>();
-  function place(x: number, y: number) {
-    const el = panel.current,
-      parent = el?.parentElement;
-    if (!el || !parent) return;
-    move([
+  const drag = useRef<{ id: number; dx: number; dy: number; before?: Position }>(undefined);
+  const [at, move] = useState<Position>();
+  const [expanded, show] = useState(false);
+  const [compact, shrink] = useState(false);
+  const more = useRef<HTMLButtonElement>(null);
+  function clamp(el: HTMLElement, x: number, y: number): Position {
+    const parent = el.offsetParent as HTMLElement | null;
+    if (!parent) return [x, y];
+    return [
       Math.max(0, Math.min(parent.clientWidth - el.offsetWidth, x)),
       Math.max(0, Math.min(parent.clientHeight - el.offsetHeight, y)),
-    ]);
+    ];
   }
-  useEffect(() => {
-    const el = panel.current!;
-    const observer = new ResizeObserver(() => {
-      if (at) place(...at);
-    });
+  function place(x: number, y: number) {
+    if (panel.current) move(clamp(panel.current, x, y));
+  }
+  useLayoutEffect(() => {
+    const el = panel.current!,
+      parent = el.offsetParent as HTMLElement | null;
+    if (!parent) return;
+    function measure() {
+      shrink(parent!.clientWidth < 620 || parent!.clientHeight < 290);
+      move((last) => {
+        if (!last) return last;
+        const next = clamp(el, ...last);
+        return next[0] === last[0] && next[1] === last[1] ? last : next;
+      });
+    }
+    const observer = new ResizeObserver(measure);
     observer.observe(el);
-    observer.observe(el.parentElement!);
+    observer.observe(parent);
+    measure();
     return () => observer.disconnect();
-  }, [at?.[0], at?.[1]]);
+  }, []);
+  useLayoutEffect(() => {
+    const el = panel.current!,
+      view = el.ownerDocument.defaultView!;
+    function cancel() {
+      const from = drag.current;
+      if (!from) return;
+      drag.current = undefined;
+      move(from.before);
+      const grip = el.querySelector<HTMLElement>('.editor-grip');
+      if (grip?.hasPointerCapture(from.id)) grip.releasePointerCapture(from.id);
+    }
+    function escape(e: KeyboardEvent) {
+      if (
+        e.key !== 'Escape' ||
+        e.isComposing ||
+        e.defaultPrevented ||
+        el.ownerDocument.querySelector('dialog:modal,[role=menu]')
+      )
+        return;
+      const refine = el.querySelector<HTMLDetailsElement>('details[open]');
+      if (drag.current) cancel();
+      else if (refine) {
+        refine.open = false;
+        refine.querySelector('summary')?.focus();
+      } else if (compact && expanded) {
+        show(false);
+        more.current?.focus();
+      } else return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+    view.addEventListener('blur', cancel);
+    view.addEventListener('keydown', escape, true);
+    return () => {
+      view.removeEventListener('blur', cancel);
+      view.removeEventListener('keydown', escape, true);
+    };
+  }, [compact, expanded]);
   return (
     <div
       ref={panel}
       className="editor-context"
       role="group"
       aria-label="当前操作"
+      data-compact={compact}
+      data-expanded={expanded}
       style={at ? { left: at[0], top: at[1], bottom: 'auto', transform: 'none' } : undefined}
     >
       <button
         type="button"
         className="editor-grip"
-        title="拖动任务栏，双击复位"
+        title="拖动任务栏，双击或按 Home 恢复底部居中"
         aria-label="移动任务栏"
         onDoubleClick={() => move(undefined)}
         onPointerDown={(e) => {
-          if (e.button !== 0) return;
+          if (e.button !== 0 || !e.isPrimary) return;
           const el = panel.current!,
             r = el.getBoundingClientRect(),
-            p = el.parentElement!.getBoundingClientRect();
-          drag.current = [e.clientX - r.left + p.left, e.clientY - r.top + p.top];
+            p = el.offsetParent!.getBoundingClientRect();
+          drag.current = {
+            id: e.pointerId,
+            dx: e.clientX - r.left + p.left,
+            dy: e.clientY - r.top + p.top,
+            before: at,
+          };
           e.currentTarget.setPointerCapture(e.pointerId);
         }}
         onPointerMove={(e) => {
-          if (drag.current) place(e.clientX - drag.current[0], e.clientY - drag.current[1]);
+          const d = drag.current;
+          if (d?.id === e.pointerId) place(e.clientX - d.dx, e.clientY - d.dy);
+        }}
+        onPointerUp={() => {
+          drag.current = undefined;
         }}
         onLostPointerCapture={() => {
-          drag.current = null;
+          if (drag.current) move(drag.current.before);
+          drag.current = undefined;
         }}
         onKeyDown={(e) => {
           const el = panel.current!;
           if (e.code === 'Home') {
             move(undefined);
             e.preventDefault();
+            return;
           }
           if (!e.code.startsWith('Arrow')) return;
           e.preventDefault();
-          const rect = el.getBoundingClientRect(),
-            p = el.parentElement!.getBoundingClientRect();
           place(
-            rect.left -
-              p.left +
+            el.offsetLeft +
               Number(e.code === 'ArrowRight') * 10 -
               Number(e.code === 'ArrowLeft') * 10,
-            rect.top -
-              p.top +
-              Number(e.code === 'ArrowDown') * 10 -
-              Number(e.code === 'ArrowUp') * 10,
+            el.offsetTop + Number(e.code === 'ArrowDown') * 10 - Number(e.code === 'ArrowUp') * 10,
           );
         }}
       >
         <GripVertical size={15} />
       </button>
-      {children}
+      <div className="editor-context-items">{children}</div>
+      {compact && (
+        <button ref={more} type="button" aria-expanded={expanded} onClick={() => show(!expanded)}>
+          {expanded ? '收起' : '更多'}
+        </button>
+      )}
+      {!!at && (
+        <button
+          className="editor-home"
+          type="button"
+          aria-label="恢复底部居中"
+          title="恢复底部居中"
+          onClick={() => move(undefined)}
+        >
+          <RotateCcw size={14} />
+        </button>
+      )}
     </div>
   );
 }

@@ -206,7 +206,13 @@ export function CommandMenu({ label, items }: { label: string; items: MenuAction
       if (menu.contains(doc.activeElement)) doc.activeElement?.scrollIntoView({ block: 'nearest' });
     };
     const close = (e: PointerEvent) => {
-      if (!holder.current?.contains(e.target as Node)) setOpen(false);
+      if (holder.current?.contains(e.target as Node)) return;
+      if ((e.target as Element).closest?.('canvas')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        triggerEl.focus({ preventScroll: true });
+      }
+      setOpen(false);
     };
     const dismiss = () => setOpen(false);
     const buttons = menu.querySelectorAll<HTMLButtonElement>('button:enabled');
@@ -214,16 +220,17 @@ export function CommandMenu({ label, items }: { label: string; items: MenuAction
     buttons[last.current ? buttons.length - 1 : 0]?.focus({ preventScroll: true });
     if (last.current) menu.scrollTop = menu.scrollHeight;
     last.current = false;
-    doc.addEventListener('pointerdown', close);
+    doc.addEventListener('pointerdown', close, true);
     view.addEventListener('resize', place);
     view.addEventListener('blur', dismiss);
     return () => {
-      doc.removeEventListener('pointerdown', close);
+      doc.removeEventListener('pointerdown', close, true);
       view.removeEventListener('resize', place);
       view.removeEventListener('blur', dismiss);
     };
   }, [open]);
   function handleKey(e: KeyboardEvent) {
+    if (e.nativeEvent.isComposing || e.defaultPrevented) return;
     if (e.key === 'Tab' && open) {
       trigger.current?.focus();
       setOpen(false);
@@ -314,6 +321,7 @@ export function CommandMenu({ label, items }: { label: string; items: MenuAction
           {items.map((item) => (
             <button
               key={item.label}
+              title={item.label + (item.shortcut ? ' · ' + item.shortcut : '')}
               type="button"
               role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
               aria-checked={item.checked}

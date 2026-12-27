@@ -37,7 +37,8 @@ function ownsKeyboard(canvas: HTMLCanvasElement, e: KeyboardEvent) {
   const modal = owner.querySelectorAll?.('dialog:modal');
   const top = modal?.item(modal.length - 1);
   if (top && !top.contains(canvas)) return false;
-  if (owner.activeElement === canvas) return true;
+  if (owner.activeElement && views.has(owner.activeElement as HTMLCanvasElement))
+    return owner.activeElement === canvas;
   const list = [...views].filter((v) => v.ownerDocument === canvas.ownerDocument).reverse();
   return (
     list.find(
@@ -69,7 +70,15 @@ export function attachFlight(
     last = 0;
   let dwell: ReturnType<typeof setTimeout> | undefined;
   let right:
-    | { id: number; x: number; y: number; pressed: number; moved: boolean; ctrl: boolean }
+    | {
+        id: number;
+        x: number;
+        y: number;
+        pressed: number;
+        moved: boolean;
+        ctrl: boolean;
+        alt: boolean;
+      }
     | undefined;
   let active = false,
     spectator = false,
@@ -78,6 +87,23 @@ export function attachFlight(
   let lookX = 0,
     lookY = 0;
   let cross: HTMLDivElement | undefined;
+  function hint(text: string) {
+    if (!aim() || !text) {
+      cross?.querySelector('[data-viewport-hint]')?.remove();
+      return;
+    }
+    marker();
+    if (!cross) return;
+    let label = cross.querySelector<HTMLDivElement>('[data-viewport-hint]');
+    if (!label) {
+      label = owner.createElement('div');
+      label.dataset.viewportHint = '';
+      label.style.cssText =
+        'position:absolute;top:24px;left:50%;transform:translateX(-50%);padding:3px 7px;max-width:min(270px,55vw);width:max-content;box-sizing:border-box;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:#f7fbff;background:#10202bd9;border-radius:4px;font:12px/1.5 system-ui';
+      cross.append(label);
+    }
+    if (label.textContent !== text) label.textContent = text;
+  }
   const abort = new AbortController(),
     capture = { signal: abort.signal, capture: true };
   let owner = canvas.ownerDocument ?? document;
@@ -226,15 +252,31 @@ export function attachFlight(
       }
       return;
     }
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (code === k.spectator) {
+    if (e.altKey) return;
+    const ctrl = e.ctrlKey || e.metaKey;
+    const binding = ctrl ? 'Ctrl+' + code : code;
+    if (binding === k.spectator && !e.shiftKey) {
       consume(e);
       if (!e.repeat) setSpectator(!spectator);
       return;
     }
-    if (spectator && code === k.release) {
+    if (
+      spectator &&
+      released &&
+      owner.activeElement &&
+      owner.activeElement !== canvas &&
+      owner.activeElement !== owner.body &&
+      binding === k.release
+    )
+      return;
+    if (spectator && binding === k.release) {
       consume(e);
       if (!e.repeat) release(!released);
+      return;
+    }
+    if (released) return;
+    if (ctrl) {
+      if (!right && !e.repeat && !e.shiftKey && options.shortcut(binding)) consume(e);
       return;
     }
     if (flightActions.some((a) => code && k[a] === code)) {
@@ -281,6 +323,7 @@ export function attachFlight(
       pressed: performance.now(),
       moved: false,
       ctrl: !!(e.ctrlKey || e.metaKey),
+      alt: !!e.altKey,
     };
     lookX = e.clientX;
     lookY = e.clientY;
@@ -339,6 +382,7 @@ export function attachFlight(
       !r.moved &&
       performance.now() - r.pressed < 420 &&
       Math.hypot(e.clientX - r.x, e.clientY - r.y) <= 4 &&
+      r.alt === !!e.altKey &&
       r.ctrl === !!(e.ctrlKey || e.metaKey)
     ) {
       options.tap(e);
@@ -350,12 +394,18 @@ export function attachFlight(
     options.onSpeed(speed);
   }
   function wheel(e: WheelEvent) {
-    if (!active && !right) return;
+    if (!active && !right) {
+      // Zoom changes the projection under a screen rectangle. Cancel only
+      // live gestures; a completed corner/selection belongs to the editor.
+      options.interrupt();
+      return;
+    }
     consume(e);
     if (right) right.moved = true;
     setSpeed(speed - Math.sign(e.deltaY));
   }
   function blur() {
+    held.clear();
     if (released) return;
     stop();
   }
@@ -392,8 +442,10 @@ export function attachFlight(
     owner.addEventListener('pointerlockchange', pointerlock, opts);
     owner.addEventListener('visibilitychange', hidden, opts);
     owner.addEventListener('visibilitychange', options.interrupt, opts);
-    controlsWindow.addEventListener('blur', stop, opts);
-    controlsWindow.addEventListener('blur', options.interrupt, opts);
+    // A capture listener on window also sees the blur of every text field.
+    // Pausing to edit a panel must preserve the click-to-resume guard.
+    controlsWindow.addEventListener('blur', blur, { signal: bindings.signal });
+    controlsWindow.addEventListener('blur', options.interrupt, { signal: bindings.signal });
     controlsWindow.addEventListener('keydown', keydown, opts);
     controlsWindow.addEventListener('keyup', keyup, opts);
     controlsWindow.addEventListener('resize', marker, opts);
@@ -410,6 +462,7 @@ export function attachFlight(
     setSpectator,
     release,
     marker,
+    hint,
     aim,
     temporary: () => !!right,
     dispose() {

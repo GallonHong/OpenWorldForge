@@ -154,9 +154,10 @@ export function attachBuild({
   let enabled = false;
   let action: Mode = 'place';
   let last: Pick<PointerEvent, 'clientX' | 'clientY'> | undefined;
-  function primary(shift: boolean): Mode {
-    const { primary } = getInputSettings();
-    return primary === 'tool' ? (shift && !aiming() ? 'erase' : action) : primary;
+  function primary(e: PointerEvent): Mode {
+    const { primary, eraseModifier = 'Shift' } = getInputSettings();
+    const erase = eraseModifier === 'Shift' ? e.shiftKey && !aiming() : e.ctrlKey || e.metaKey;
+    return primary === 'tool' ? (erase ? 'erase' : action) : primary;
   }
   function sampleBlock(at: Pick<PointerEvent, 'clientX' | 'clientY'>) {
     const hit = cast(at) ? world()?.pick(raycaster) : null;
@@ -176,8 +177,14 @@ export function attachBuild({
     return true;
   }
   function tap(e: PointerEvent) {
-    const mode = getInputSettings().secondary;
-    if (!enabled || mode === 'menu' || e.ctrlKey || e.metaKey) return false;
+    const { secondary: mode, menuModifier = 'Ctrl' } = getInputSettings();
+    if (
+      !enabled ||
+      mode === 'menu' ||
+      (menuModifier === 'Ctrl' ? e.ctrlKey || e.metaKey : e.altKey)
+    )
+      return false;
+    if (e.ctrlKey || e.metaKey || e.altKey) return true;
     if (!world()) return true;
     const locked = show(e, mode);
     cancel();
@@ -224,7 +231,7 @@ export function attachBuild({
     cancel();
     events.onBuildError?.(reason);
   }
-  function show(e: PointerEvent, mode = primary(e.shiftKey)) {
+  function show(e: PointerEvent, mode = primary(e)) {
     const v = world();
     const lock = v && cast(e) ? buildTarget(v.target(raycaster), mode) : null;
     if (!lock || !v || !valid(lock.at, bounds())) {
@@ -266,7 +273,7 @@ export function attachBuild({
     canvas.focus({ preventScroll: true });
     if ((canvas.ownerDocument ?? document).pointerLockElement !== canvas)
       canvas.setPointerCapture(e.pointerId);
-    const mode = primary(e.shiftKey);
+    const mode = primary(e);
     active = {
       mode,
       axis: lock.axis,

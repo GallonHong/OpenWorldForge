@@ -156,8 +156,8 @@ function setup(input = world) {
     capture.dispatchEvent(e);
     if (!stopped) bubble.dispatchEvent(e);
   }
-  function key(code: string, type = 'keydown') {
-    const event = Object.assign(new Event(type, { cancelable: true }), { code });
+  function key(code: string, type = 'keydown', modifiers: Partial<KeyboardEvent> = {}) {
+    const event = Object.assign(new Event(type, { cancelable: true }), { code, ...modifiers });
     window.dispatchEvent(event);
     return event.defaultPrevented;
   }
@@ -394,4 +394,57 @@ it('submits a single curved terrain stroke and drops abandoned terrain presses',
   window.dispatchEvent(new Event('blur'));
   pointer('pointerup', 460, 320);
   expect(onTerrainStroke).toHaveBeenCalledOnce();
+});
+it('keeps a released reticle across focus loss and consumes the click to resume', () => {
+  const { pointer, key, onSpectator, onBuildStroke } = setup(stone);
+  key('F8');
+  key('Tab');
+  window.dispatchEvent(new Event('blur'));
+  expect(onSpectator).toHaveBeenLastCalledWith(true, true);
+  pointer('pointerdown', 405);
+  pointer('pointerup', 405);
+  expect(onSpectator).toHaveBeenLastCalledWith(true, false);
+  expect(onBuildStroke).not.toHaveBeenCalled();
+  pointer('pointerdown', 405, 305, 0, true);
+  pointer('pointerup', 405, 305, 0, true);
+  expect(onBuildStroke).toHaveBeenCalledWith(expect.objectContaining({ mode: 'place' }));
+});
+it('dispatches configured keyboard and mouse chords once and ignores composition', () => {
+  const { key, pointer, onBuildSlot, onBuildStroke, onContextMenu } = setup(stone);
+  const input = defaultInputSettings();
+  input.keys.slot2 = 'Ctrl+KeyK';
+  input.menuModifier = 'Alt';
+  input.secondary = 'place';
+  input.primary = 'erase';
+  input.build = 'mc';
+  saveInputSettings(input);
+  expect(key('Digit2')).toBe(false);
+  key('KeyK', 'keydown', { ctrlKey: true, isComposing: true });
+  key('KeyK', 'keydown', { ctrlKey: true });
+  expect(onBuildSlot).toHaveBeenCalledExactlyOnceWith(1);
+  for (const ctrlKey of [true, false]) {
+    pointer('pointerdown', 405, 305, 2, false, 2, { ctrlKey, altKey: !ctrlKey });
+    pointer('pointerup', 405, 305, 2, false, 0, { ctrlKey, altKey: !ctrlKey });
+  }
+  expect(onContextMenu).toHaveBeenCalledOnce();
+  expect(onBuildStroke).not.toHaveBeenCalled();
+  pointer('pointerdown', 405, 305, 2);
+  pointer('pointerup', 405, 305, 2, false, 0, { altKey: true });
+  expect(onBuildStroke).not.toHaveBeenCalled();
+});
+it('a smart drag that returns to its origin is not reinterpreted as a click', () => {
+  const { pointer } = setup(stone),
+    onPick = vi.fn(),
+    onSelect = vi.fn(),
+    onBox = vi.fn();
+  for (const mode of ['visible', 'volume', 'click'] as const) {
+    view.setSmartSelection({ mode, onPick, onSelect, onBox });
+    pointer('pointerdown', 405);
+    pointer('pointermove', 475);
+    pointer('pointermove', 405);
+    pointer('pointerup', 405);
+  }
+  expect(onPick).not.toHaveBeenCalled();
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(onBox).not.toHaveBeenCalled();
 });

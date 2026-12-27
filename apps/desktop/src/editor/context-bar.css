@@ -1,0 +1,62 @@
+.editor-context-items {
+  display: contents;
+}
+.editor-context .editor-home {
+  display: flex;
+  align-items: center;
+  padding-inline: 4px;
+}
+.viewport > .editor-context {
+  flex-wrap: wrap;
+  max-height: calc(100% - 50px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.viewport > .editor-context[data-compact='true'] {
+  gap: 4px;
+  padding: 4px 6px;
+}
+.editor-context[data-compact='true'][data-expanded='false']
+  .editor-context-items
+  > button:not(:first-of-type) {
+  display: none;
+}
+.editor-context[data-compact='true'] .editor-selection-actions {
+  flex: 1 1 190px;
+  max-width: 100%;
+  min-width: 0;
+}
+.editor-context[data-compact='true'] .editor-selection-actions span {
+  max-width: 100%;
+  min-width: 0;
+  flex: 1 1 90px;
+}
+.editor-context .editor-selection-actions small {
+  flex-basis: 100%;
+}
+.editor-context[data-compact='true'] .editor-context-items > span {
+  flex: 1;
+  max-width: 17em;
+  min-width: 60px;
+}
+.editor-context[data-compact='true'] button {
+  padding-inline: 5px;
+}
+.editor-context[data-compact='true'] .editor-grip {
+  padding-inline: 2px;
+}
+.editor-context .selection-refine[open] {
+  flex: 1 0 100%;
+}
+.editor-context .selection-refine[open] > div {
+  position: static;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
+  padding: 4px;
+}
+.editor-context[data-compact='true'] .selection-refine[open] > div button {
+  padding-inline: 3px;
+}
+.editor-context:has(.selection-refine[open]) {
+  max-height: calc(100% - 44px);
+}

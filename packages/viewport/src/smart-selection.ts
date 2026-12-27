@@ -158,7 +158,8 @@ export function selectionTool(
   },
 ) {
   let config: SmartSelection | null = null;
-  let start: (XY & { id: number; mode: SmartSelection['mode']; at?: XYZ }) | undefined;
+  let start:
+    (XY & { id: number; mode: SmartSelection['mode']; at?: XYZ; moved?: boolean }) | undefined;
   let frame: HTMLDivElement | undefined;
   function cancel() {
     if (!start) return false;
@@ -186,6 +187,7 @@ export function selectionTool(
       cancel();
       return;
     }
+    start.moved ||= Math.hypot(start.clientX - e.clientX, start.clientY - e.clientY) > 4;
     if (
       start.mode === 'click' ||
       options.aiming() ||
@@ -216,7 +218,9 @@ export function selectionTool(
     if (!config || !options.enabled() || e.type !== 'pointerup' || e.button !== 0 || e.buttons)
       return;
     const at = options.pick(e);
-    if (options.aiming() || Math.hypot(s.clientX - e.clientX, s.clientY - e.clientY) <= 4) {
+    const near = Math.hypot(s.clientX - e.clientX, s.clientY - e.clientY) <= 4;
+    if (near && s.moved && !options.aiming()) return;
+    if (options.aiming() || near) {
       if (at) config.onPick(at, false);
       return;
     }
