@@ -22,7 +22,13 @@ function block(x: number, y: number, z: number) {
   }
   return y <= 70 ? 1 : 0;
 }
-export async function landmassFixture(root: string, bedrock: boolean) {
+export async function landmassFixture(
+  root: string,
+  bedrock: boolean,
+  variant?: { names: string[]; block: typeof block; name: string },
+) {
+  const palette = variant?.names ?? names;
+  const sample = variant?.block ?? block;
   await mkdir(root);
   const target = join(root, bedrock ? 'db' : 'region');
   await mkdir(target);
@@ -32,7 +38,7 @@ export async function landmassFixture(root: string, bedrock: boolean) {
     SpawnX: new Int32(0),
     SpawnY: new Int32(71),
     SpawnZ: new Int32(0),
-    LevelName: 'OWF Ridge Lab',
+    LevelName: variant?.name ?? 'OWF Ridge Lab',
   };
   const DataVersion = new Int32(3465);
   const level = bedrock
@@ -51,10 +57,10 @@ export async function landmassFixture(root: string, bedrock: boolean) {
   for (const center of [0, 8])
     for (let x = center - 1; x <= center + (center === 0 ? 2 : 1); x++)
       for (let z = -1; z <= 1; z++) {
-        const read = (a: number, b: number, c: number) => block(x * 16 + a, 64 + b, z * 16 + c);
+        const read = (a: number, b: number, c: number) => sample(x * 16 + a, 64 + b, z * 16 + c);
         if (bedrock) {
           const key = Buffer.concat([u32(x), u32(z), Buffer.from([47, 4])]);
-          const body = Buffer.concat([Buffer.from([9, 1, 4]), await persistent(names, read)]);
+          const body = Buffer.concat([Buffer.from([9, 1, 4]), await persistent(palette, read)]);
           rows.push(Buffer.concat([Buffer.from([1]), sized(key), sized(body)]));
           continue;
         }
@@ -74,7 +80,7 @@ export async function landmassFixture(root: string, bedrock: boolean) {
             sections: [
               {
                 Y: new Int8(4),
-                block_states: { palette: names.map((n) => ({ Name: 'minecraft:' + n })), data },
+                block_states: { palette: palette.map((n) => ({ Name: 'minecraft:' + n })), data },
               },
             ],
             block_entities: [],
