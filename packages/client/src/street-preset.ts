@@ -14,6 +14,8 @@ import { cityState } from './city-plan';
 import { digest } from './world-browser/source';
 
 export interface StreetPreset {
+  layout?: 'block' | 'market';
+  preserveTrees?: boolean;
   lampSpacing?: number;
   schema: 1;
   name: string;
@@ -27,6 +29,8 @@ const key = 'owf.street-presets.v1';
 function valid(value: StreetPreset) {
   return (
     value?.schema === 1 &&
+    (value.layout === undefined || value.layout === 'block' || value.layout === 'market') &&
+    (value.preserveTrees === undefined || typeof value.preserveTrees === 'boolean') &&
     (value.lampSpacing === undefined ||
       value.lampSpacing === 0 ||
       (Number.isInteger(value.lampSpacing) && value.lampSpacing >= 4 && value.lampSpacing <= 32)) &&
@@ -124,6 +128,8 @@ export async function saveStreetPreset(
   );
   const recipe: StreetPreset = {
     lampSpacing: street.lampSpacing,
+    layout: street.zone?.layout,
+    preserveTrees: street.preserveTrees,
     schema: 1,
     name,
     paving: report.preset,
@@ -196,6 +202,8 @@ export async function loadStreetPreset(
   return {
     width: recipe.width,
     lampSpacing: recipe.lampSpacing,
+    preserveTrees: recipe.preserveTrees,
+    zone: recipe.layout ? { layout: recipe.layout, outline: [] } : undefined,
     style: recipe.style,
     path,
     locked: [],

@@ -12,7 +12,10 @@ use owf_world::{
 };
 type Xz = [i32; 2];
 type Cells = BTreeMap<Point, BlockState>;
+mod nodes;
 mod shops;
+mod zone;
+use owf_world::district_evaluation::Node;
 const WORK: Budget = Budget::new(4_194_304, 8192);
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +37,11 @@ pub enum Kind {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
+    zone: Option<zone::Zone>,
+    #[serde(default)]
+    refit: bool,
+    #[serde(default)]
+    preserve_trees: bool,
     #[serde(default)]
     lamp_spacing: u8,
     id: Option<usize>,
@@ -65,6 +73,14 @@ pub struct Shop {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Summary {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    nodes: Vec<nodes::Trace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    zone: Option<zone::Zone>,
+    #[serde(default)]
+    enclosed: usize,
+    #[serde(default)]
+    preserve_trees: bool,
     #[serde(default)]
     dry_market: bool,
     #[serde(default)]
@@ -107,6 +123,11 @@ impl State {
         {
             return Err("街道历史超出预算或归属缺失");
         }
+        if let Some(zone) = &summary.zone {
+            zone.mask()?;
+            zone.bounds()?;
+        }
+        nodes::validate(&summary.nodes)?;
         let mut seen = BTreeSet::new();
         for (i, (shop, cells)) in summary.shops.iter().zip(&self.members).enumerate() {
             if shop.group != group_id(summary.id, i)
@@ -173,10 +194,11 @@ pub(super) fn mark_edits(h: &History, report: &mut Report) {
 }
 pub(super) fn plan(
     e: &mut Editor,
-    request: Request,
+    mut request: Request,
     preset: Preset,
 ) -> Result<(Patch, Summary, State)> {
-    if !(2..=16).contains(&request.path.len())
+    if (request.zone.is_none() && !(2..=16).contains(&request.path.len()))
+        || request.path.len() > 16
         || !matches!(request.lamp_spacing, 0 | 4..=32)
         || request.shops.len() > 4
         || request.locked.len() > 4
@@ -188,6 +210,10 @@ pub(super) fn plan(
             .any(|n| n.unsigned_abs() > 30_000_000)
     {
         return Err("每条街需 2–16 个锚点、1/3/5 格宽，最多四家商铺");
+    }
+    let zone_mask = request.zone.as_ref().map(|z| z.mask()).transpose()?;
+    if let Some(zone) = &request.zone {
+        zone.bounds()?;
     }
     let mut src = Source::load(e, &request)?;
     let shops = shops::load(e, &request, &mut src)?;
@@ -204,13 +230,19 @@ pub(super) fn plan(
             &mut src.touched,
         )?;
     }
-    let trees = terrain::removable_trees(
+    let mut trees = terrain::removable_trees(
         &e.base,
         &src.ground,
         &e.history.terrain,
         &src.manual,
         e.history.protected,
     )?;
+    if request.preserve_trees {
+        trees.clear();
+    }
+    if let Some(mask) = &zone_mask {
+        trees.retain(|cells| cells.iter().all(|p| mask.sample([p[0], p[2]]).inside));
+    }
     let mut foliage = Cells::new();
     for &at in trees.iter().flatten() {
         if let std::collections::btree_map::Entry::Vacant(item) = foliage.entry(at) {
@@ -219,6 +251,18 @@ pub(super) fn plan(
         }
     }
     let (mut facts, mask) = sample(e, &src, &request)?;
+    let mut trace = nodes::Counters::begin(&facts)?;
+    trace.inputs(Node::VegetationScatter, trees.len());
+    let mask = zone_mask.unwrap_or(mask);
+    if let Some(zone) = &request.zone {
+        for f in &mut facts.cells {
+            f.protected |= !mask.sample(f.at).inside;
+        }
+        request.path = zone.anchors(&facts, request.width)?;
+        if zone.layout == zone::Layout::Market {
+            request.style = Style::Waterfront;
+        }
+    }
     let section = Section {
         left: 0,
         carriageway: request.width,
@@ -271,10 +315,31 @@ pub(super) fn plan(
             return Err("街道范围过大，请分段建设");
         }
     }
+    let enclosed = if request
+        .zone
+        .as_ref()
+        .is_some_and(|z| z.layout == zone::Layout::Block)
+    {
+        let blocks = corridors::enclosed_blocks(&facts, &reserve, WORK, || false)
+            .map_err(|_| "街区围合检查超出预算")?;
+        let n = blocks
+            .iter()
+            .filter(|b| !b.buildable.is_empty() && !b.frontage.is_empty())
+            .count();
+        if n == 0 {
+            return Err("未围合出有临街面的可用街区，请扩大轮廓或缩窄道路");
+        }
+        n
+    } else {
+        0
+    };
     let center = path
         .iter()
         .map(|&[x, _, z]| [x, z])
         .collect::<BTreeSet<_>>();
+    trace.inputs(Node::RoadCorridor, request.path.len());
+    trace.inputs(Node::PavingStyle, reserve.len());
+    trace.inputs(Node::PlotSiting, path.len());
     let mut generated = Cells::new();
     // A station's cross section shares its centre grade. On overlaps, choose
     // the closest station, then the earlier one. No lateral terracing and no
@@ -331,6 +396,7 @@ pub(super) fn plan(
             paving(&src.ground, preset, side)?
         };
         generated.insert([x, y, z], material);
+        trace.assign([x, y, z], Node::PavingStyle);
     }
     for f in &mut facts.cells {
         if let Some((_, _, grade)) = grades.get(&f.at) {
@@ -340,9 +406,15 @@ pub(super) fn plan(
     }
     let id = request.id.unwrap_or(e.history.cursor + 1);
     let (stores, members) = shops::fit(e, &src, &facts, &path, &reserve, shops, &mut generated)?;
+    trace.inputs(Node::BridgeTransition, stores.len());
+    for &p in members.iter().flatten() {
+        trace.assign(p, Node::PlotSiting);
+    }
+    let prior = generated.keys().copied().collect::<BTreeSet<_>>();
     if let Some(id) = request.id
         && let Some((_, event)) = latest(&e.history, Some(id))
         && let Some(old) = &event.report.street
+        && !request.refit
         && old.anchors == request.path
         && old.width == request.width
         && old.style == request.style
@@ -364,6 +436,11 @@ pub(super) fn plan(
         &src.ground,
         preset,
     )?;
+    for &p in generated.keys() {
+        if !prior.contains(&p) {
+            trace.assign(p, Node::BridgeTransition);
+        }
+    }
     let mut built = generated
         .keys()
         .map(|p| [p[0], p[2]])
@@ -384,6 +461,9 @@ pub(super) fn plan(
         write_cell(&mut src.ground, p, idx)?;
         if !keep.contains(&p) {
             generation.insert(p);
+            if !generated.contains_key(&p) {
+                trace.assign(p, Node::VegetationScatter);
+            }
             generated.entry(p).or_insert_with(BlockState::air);
         }
     }
@@ -394,7 +474,11 @@ pub(super) fn plan(
                 .and_then(|f| f.distance_to_water)
                 .is_none_or(|d| d > 8)
     });
-    let summary = Summary {
+    let mut summary = Summary {
+        nodes: Vec::new(),
+        zone: request.zone,
+        enclosed,
+        preserve_trees: request.preserve_trees,
         dry_market,
         lamp_spacing: request.lamp_spacing,
         cut,
@@ -440,6 +524,7 @@ pub(super) fn plan(
         }
         changes.push((at, target, None));
     }
+    summary.nodes = trace.finish(&changes);
     Ok((
         Patch::from_bridge(changes, vec![])?,
         summary,
@@ -551,6 +636,11 @@ fn sample(e: &Editor, src: &Source, r: &Request) -> Result<(Facts, BoundaryRegio
             lo[i] = lo[i].min(p[i] - 12);
             hi[i] = hi[i].max(p[i] + 12);
         }
+    }
+    if let Some(zone) = &r.zone {
+        let b = zone.bounds()?;
+        lo = b.min;
+        hi = b.max;
     }
     if (0..2).any(|i| hi[i].abs_diff(lo[i]) >= 128) {
         return Err("一条街道的规划范围含两侧退距不能超过 128×128");

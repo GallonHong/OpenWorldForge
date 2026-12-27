@@ -21,13 +21,11 @@ export async function verifyEditorLandscapeFlow(page: Page, root: string) {
           state:
             y === 3 ? 'minecraft:grass_block' : y === 0 ? 'minecraft:bedrock' : 'minecraft:dirt',
         });
-  await page
-    .getByLabel('选择世界文件')
-    .setInputFiles({
-      name: 'terrain-street.schem',
-      mimeType: 'application/octet-stream',
-      buffer: Buffer.from(await encodeSchematic(doc, blocks)),
-    });
+  await page.getByLabel('选择世界文件').setInputFiles({
+    name: 'terrain-street.schem',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from(await encodeSchematic(doc, blocks)),
+  });
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await expect(button('导出蓝图')).toBeEnabled();
   await page.getByLabel('切换视角').selectOption('top');
@@ -76,4 +74,44 @@ export async function verifyEditorLandscapeFlow(page: Page, root: string) {
   await expect(street).toContainText('r5');
   await street.getByRole('button', { name: '重做', exact: true }).click();
   await expect(street).toContainText('r6');
+  for (const revision of [7, 8]) {
+    await street.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect(street).toContainText('r' + revision);
+  }
+  await button('地形').click();
+  const dragRidge = async (action: string, dx: number, dy: number, revision: number) => {
+    await panel.getByRole('button', { name: action, exact: true }).click();
+    const rect = (await page.locator('canvas').first().boundingBox())!;
+    const x = rect.x + rect.width * 0.48,
+      y = rect.y + rect.height * 0.5;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 8 });
+    await page.mouse.up();
+    await panel.getByRole('button', { name: '应用', exact: true }).click();
+    await expect(panel).toContainText('r' + revision);
+  };
+  await dragRidge('画山脊', 42, 0, 9);
+  await expect(panel.locator('[data-ridge-id]')).toContainText('抬高 4 格');
+  await dragRidge('拉动山峰', 0, -24, 10);
+  await expect(panel.locator('[data-ridge-id]')).toContainText('抬高 7 格');
+  await page.screenshot({ path: join(root, 'landmass-ridge.png') });
+  for (const revision of [11, 12]) {
+    await panel.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect(panel).toContainText('r' + revision);
+  }
+  await button('程序化').click();
+  await button('圈街区').click();
+  await street.getByText('精调路径坐标').click();
+  await button('按窗口圈地').click();
+  await button('预览街区').click();
+  await expect(button('应用修改')).toBeEnabled();
+  await expect(street).toContainText('1 个围合地块');
+  await button('应用修改').click();
+  await expect(street).toContainText('r13');
+  await street.getByText('节点蓝图', { exact: true }).click();
+  const graph = street.getByRole('group', { name: '生成图节点列表' });
+  await expect(graph.getByRole('button')).toHaveCount(6);
+  await graph.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(root, 'street-zone.png') });
 }

@@ -66,6 +66,121 @@ fn road_only(style: &str, width: u16) -> Value {
 }
 
 #[test]
+fn moving_the_ridge_changes_the_real_grade_and_road_ownership_stops_a_later_drag() {
+    let mut e = open(ground());
+    let terrain = |op: Value| json!({"action":"terrain","op":op});
+    apply(
+        &mut e,
+        terrain(
+            json!({"op":"addObject","name":"北岭","start":[-11,0],"end":[20,0],"radius":5,"strength":1,"falloff":"linear","blend":{"mode":"offset","amount":3}}),
+        ),
+    );
+    apply(
+        &mut e,
+        terrain(json!({"op":"moveObject","id":1,"delta":[0,10]})),
+    );
+    let mut op = road_only("grid", 3);
+    op["op"]["project"] = json!(2);
+    op["op"]["dependencies"] = json!(3);
+    let result = apply(&mut e, op);
+    let path: Vec<Point> =
+        serde_json::from_value(result["district"]["street"]["path"].clone()).unwrap();
+    assert!(path.iter().any(|p| p[2] == 0 && p[1] == -8));
+    assert!(path.iter().any(|p| p[2] == 10 && p[1] == -5));
+    assert!(path.windows(2).all(|q| q[0][1].abs_diff(q[1][1]) <= 1));
+    let token = e.token();
+    let prior = e.export(token).unwrap();
+    let move_again = json!({"op":"moveObject","id":1,"delta":[0,-10]});
+    let blocked = e
+        .terrain_feedback(token, serde_json::from_value(move_again.clone()).unwrap())
+        .unwrap();
+    assert!(blocked.warning.is_some());
+    let refused = run(&mut e, terrain(move_again));
+    assert_eq!(refused["warning"], blocked.warning.unwrap());
+    assert_eq!(refused["pending"], 0);
+    assert_eq!(refused["revision"], 3);
+    assert_eq!(prior, e.export(e.token()).unwrap());
+}
+
+#[test]
+fn a_drawn_block_uses_the_real_polygon_guards_and_registered_node_trace() {
+    let mut e = open(ground());
+    let mut op = street(0, 0, None, vec![]);
+    op["op"]["street"]["path"] = json!([]);
+    let ring = vec![[-12, -12], [26, -12], [26, 26], [-12, 26]];
+    op["op"]["street"]["zone"] = json!({"outline":ring,"layout":"block"});
+    let plan = apply(&mut e, op);
+    let zone = &plan["district"]["street"];
+    assert_eq!(zone["enclosed"], 1);
+    assert_eq!(zone["zone"]["outline"], json!(ring));
+    assert_eq!(
+        zone["anchors"].as_array().unwrap().first(),
+        zone["anchors"].as_array().unwrap().last()
+    );
+    let nodes = zone["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 6);
+    assert_eq!(
+        nodes
+            .iter()
+            .map(|n| n["changeCount"].as_u64().unwrap())
+            .sum::<u64>(),
+        plan["district"]["writes"].as_array().unwrap().len() as u64
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["nodeId"] == "plot_siting" && n["changeCount"].as_u64().unwrap() > 0)
+    );
+    for write in plan["district"]["writes"].as_array().unwrap() {
+        let [x, _, z]: Point = serde_json::from_value(write["at"].clone()).unwrap();
+        assert!((-12..26).contains(&x) && (-12..26).contains(&z));
+    }
+    let bytes = e.export(e.token()).unwrap();
+    let (mut again, _) = Editor::open(bytes, i32::MIN, i32::MAX).unwrap();
+    assert!(run(&mut again, json!({"action":"undo"}))["groups"].is_null());
+}
+
+#[test]
+fn bounded_market_follows_water_without_overflow_and_rejects_crossed_contours() {
+    let mut v = ground();
+    let water = v
+        .register(BlockState::new("minecraft:water").unwrap())
+        .unwrap();
+    for x in -16..=-4 {
+        for z in -16..32 {
+            v.put([x, -7, z], water).unwrap();
+        }
+    }
+    let mut e = open(v);
+    let mut op = street(0, 0, None, vec![]);
+    let s = &mut op["op"]["street"];
+    s["shops"] = json!(["fishMarket"]);
+    s["path"] = json!([]);
+    s["zone"] = json!({"layout":"market","outline":[[-8,-10],[18,23],[-8,23],[18,-10]]});
+    let t = e.token();
+    assert!(
+        e.run(t, serde_json::from_value(op.clone()).unwrap())
+            .is_err()
+    );
+    assert_eq!(e.token(), t);
+    // Wider than tall, but the actual river here runs on the Z axis.
+    op["op"]["street"]["zone"]["outline"] = json!([[-8, -10], [29, -10], [29, 23], [-8, 23]]);
+    let plan = apply(&mut e, op);
+    let region = &plan["district"]["street"];
+    assert_eq!(region["style"], "waterfront");
+    let anchors: Vec<[i32; 2]> = serde_json::from_value(region["anchors"].clone()).unwrap();
+    assert!(anchors[0][1].abs_diff(anchors[1][1]) >= 23);
+    assert_eq!(region["dryMarket"], false);
+    assert!(
+        region["path"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p[0].as_i64().unwrap() > -3)
+    );
+}
+
+#[test]
 fn dragging_a_bend_previews_the_exact_candidate_without_mutating_or_stealing_an_existing_preview() {
     let mut e = open(ground());
     let mut op = road_only("hillside", 3);
@@ -479,6 +594,54 @@ fn saved_version_rotates_with_the_new_frontage_and_cannot_override_an_existing_s
 }
 
 #[test]
+fn switching_to_keep_generated_trees_requires_explicit_refit_before_moving_the_road() {
+    let mut e = open(ground());
+    let base = apply(
+        &mut e,
+        json!({"action":"terrain","op":{"op":"putArea","area":{"name":"河口林","seed":1,"feather":1,"outline":[[-4,-5],[3,-5],[3,14],[-4,14]],"recipe":{"kind":"forest","density":100}}}}),
+    );
+    let mut op = road_only("grid", 3);
+    op["op"]["project"] = json!(1);
+    op["op"]["dependencies"] = json!(2);
+    let road = apply(&mut e, op.clone());
+    let built = &road["district"]["street"];
+    assert!(built["clearedTrees"].as_u64().unwrap() > 0);
+    op["op"]["project"] = json!(2);
+    op["op"]["dependencies"] = json!(3);
+    op["op"]["preset"] = json!("modern");
+    op["op"]["street"]["id"] = built["id"].clone();
+    op["op"]["street"]["preserveTrees"] = json!(true);
+    let before = e.export(e.token()).unwrap();
+    let request = serde_json::from_value(op["op"].clone()).unwrap();
+    let blocked = e.street_feedback(e.token(), request).unwrap();
+    assert!(
+        blocked
+            .warning
+            .as_deref()
+            .is_some_and(|message| message.contains("改线")),
+        "{:?}",
+        blocked.warning
+    );
+    assert_eq!(before, e.export(e.token()).unwrap());
+    op["op"]["street"]["refit"] = json!(true);
+    let fresh = apply(&mut e, op);
+    let after = &fresh["district"]["street"];
+    assert_ne!(built["path"], after["path"]);
+    assert_eq!(after["clearedTrees"], 0);
+    for cell in base["worldProject"]["changed"].as_array().unwrap() {
+        if cell[1] == "minecraft:oak_log" || cell[1] == "minecraft:oak_leaves" {
+            let p: Point = serde_json::from_value(cell[0].clone()).unwrap();
+            assert_eq!(at(&fresh, p), cell[1].as_str(), "missing {p:?}");
+        }
+    }
+    let undone = run(&mut e, json!({"action":"undo"}));
+    assert_eq!(
+        road["worldProject"]["changed"],
+        undone["worldProject"]["changed"]
+    );
+}
+
+#[test]
 fn rerouting_restores_auto_forest_and_never_uproots_a_retained_tree() {
     let mut e = open(ground());
     apply(
@@ -497,6 +660,17 @@ fn rerouting_restores_auto_forest_and_never_uproots_a_retained_tree() {
         .map(|c| serde_json::from_value::<Point>(c[0].clone()).unwrap())
         .collect::<Vec<_>>();
     assert!(logs.len() > 10);
+    let [x, _, z] = *logs.iter().find(|p| p[0] < 3).unwrap();
+    let mut keep = street(2, 0, None, vec![]);
+    keep["op"]["street"]["preserveTrees"] = json!(true);
+    keep["op"]["street"]["shops"] = json!([]);
+    keep["op"]["street"]["path"] = json!([[x, z], [x, 20]]);
+    let source = e.export(e.token()).unwrap();
+    assert!(
+        e.run(e.token(), serde_json::from_value(keep).unwrap())
+            .is_err()
+    );
+    assert_eq!(source, e.export(e.token()).unwrap());
     let mut op = street(2, 0, None, vec![]);
     op["op"]["street"]["shops"] = json!([]);
     let built = apply(&mut e, op);

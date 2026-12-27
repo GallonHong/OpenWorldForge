@@ -15,6 +15,10 @@ import type {
 export type StreetStyle = 'oldTown' | 'hillside' | 'waterfront' | 'grid';
 export type StoreKind = 'tavern' | 'fishMarket' | 'lookout' | 'bakery';
 export type StreetPoint = [number, number];
+export interface StreetZone {
+  layout: 'block' | 'market';
+  outline: StreetPoint[];
+}
 export interface ShopRef {
   assetId: string;
   version: number;
@@ -28,6 +32,9 @@ export interface ShopTemplate {
   blocks: [number, number, number, number][];
 }
 export interface StreetRequest {
+  zone?: StreetZone;
+  refit?: boolean;
+  preserveTrees?: boolean;
   lampSpacing?: number;
   id?: number;
   style: StreetStyle;
@@ -48,6 +55,10 @@ export interface StreetShop {
   source?: ShopRef;
 }
 export interface StreetReport {
+  zone?: StreetZone;
+  preserveTrees?: boolean;
+  enclosed?: number;
+  nodes?: import('./district-graph').DistrictNode[];
   dryMarket?: boolean;
   lampSpacing?: number;
   cut?: number;
@@ -100,6 +111,31 @@ export function validDistrict(r: DistrictReport) {
       s.anchors.length < 2 ||
       s.anchors.length > 16 ||
       !s.anchors.every(xz) ||
+      (s.zone !== undefined &&
+        (!s.zone ||
+          !['block', 'market'].includes(s.zone.layout) ||
+          !Array.isArray(s.zone.outline) ||
+          s.zone.outline.length < 3 ||
+          s.zone.outline.length > 256 ||
+          !s.zone.outline.every(xz))) ||
+      (s.preserveTrees !== undefined && typeof s.preserveTrees !== 'boolean') ||
+      (s.nodes !== undefined &&
+        (!Array.isArray(s.nodes) ||
+          s.nodes.length !== 6 ||
+          !s.nodes.every(
+            (n) =>
+              n &&
+              typeof n.nodeId === 'string' &&
+              typeof n.label === 'string' &&
+              Array.isArray(n.dependencies) &&
+              n.dependencies.length <= 6 &&
+              n.dependencies.every((d) => typeof d === 'string') &&
+              Number.isSafeInteger(n.readCount) &&
+              n.readCount >= 0 &&
+              Number.isSafeInteger(n.changeCount) &&
+              n.changeCount >= 0 &&
+              n.changeCount <= 8192,
+          ))) ||
       !Array.isArray(s.shops) ||
       s.shops.length > 4 ||
       !s.shops.every(

@@ -19,11 +19,21 @@ type Props = {
   library: AssetLibraryStore;
   edit: EditStatus;
   disabled: boolean;
+  zoned?: boolean;
   draft: StreetRequest;
   names: Record<StoreKind, string>;
   load: (r: StreetRequest, preset: DistrictRequest['preset']) => void;
 };
-export function StreetPresets({ library, edit, disabled, draft, names, load, focusGroups }: Props) {
+export function StreetPresets({
+  library,
+  edit,
+  disabled,
+  draft,
+  names,
+  load,
+  focusGroups,
+  zoned,
+}: Props) {
   const [checked, setChecked] = useState<number[]>([]);
   const [title, setTitle] = useState('');
   const [error, setError] = useState('');
@@ -117,14 +127,24 @@ export function StreetPresets({ library, edit, disabled, draft, names, load, foc
       )}
       {catalog.length > 0 && (
         <>
-          <p className="terrain-hint">载入后沿当前路径新建。不会改动已应用的街道。</p>
+          <p className="terrain-hint">
+            {zoned
+              ? '载入街区预设时沿用保存的布局，在新轮廓内选路。'
+              : '在当前路径上新建。要复用原街区布局，请先切到「圈街区」。'}
+            已应用的街道会保留。
+          </p>
           <ul className="terrain-list">
             {catalog.map((recipe) => (
               <li key={recipe.name} className="terrain-item">
                 <div className="terrain-item-meta">
                   <strong>{recipe.name}</strong>
                   <span>
-                    {recipe.width} 格宽 · {recipe.shops.length} 家店
+                    {recipe.layout === 'market'
+                      ? '沿岸市场'
+                      : recipe.layout === 'block'
+                        ? '围合街区'
+                        : '画路径'}{' '}
+                    · {recipe.width} 格宽 · {recipe.shops.length} 家店
                   </span>
                 </div>
                 <p className="terrain-hint">
@@ -145,7 +165,13 @@ export function StreetPresets({ library, edit, disabled, draft, names, load, foc
                       );
                       load(next, recipe.paving);
                       setChecked([]);
-                      setStatus('已读取「' + recipe.name + '」。请核对新路径后预览。');
+                      setStatus(
+                        '已读取「' +
+                          recipe.name +
+                          '」。请核对新' +
+                          (zoned ? '范围' : '路径') +
+                          '后预览。',
+                      );
                     })
                   }
                 />

@@ -13,11 +13,14 @@ import { streetAnchors } from '../../../../../packages/client/src/street-path';
 import { nearest } from '../../../../../packages/client/src/terrain-handles';
 import type { TerrainStrokeEvent } from '@owf/viewport';
 import { StreetPresets } from './StreetPresets';
+import { outlineOf } from '../../TerrainPanelAreas';
+import { StreetNodes } from './StreetNodes';
 type Props = Pick<
   TerrainPanelProps,
   'capture' | 'data' | 'run' | 'box' | 'library' | 'focusGroups'
 > & {
   disabled: boolean;
+  zoned?: boolean;
 };
 const styles: Record<StreetStyle, string> = {
   oldTown: '老街',
@@ -31,11 +34,11 @@ const shops: Record<StoreKind, string> = {
   fishMarket: '潮汐鱼市',
   lookout: '望山亭',
 };
-const start = (): StreetRequest => ({
-  style: 'oldTown',
+const start = (zoned: boolean, java: boolean): StreetRequest => ({
+  style: zoned ? 'grid' : 'oldTown',
   path: [],
   width: 3,
-  shops: [],
+  shops: zoned && java ? ['tavern', 'bakery'] : [],
   locked: [],
 });
 export function StreetTools(props: Props) {
@@ -44,25 +47,41 @@ export function StreetTools(props: Props) {
   const key = [
     r.worldProject?.source.sourceId ?? props.data?.source,
     r.pending ? 'preview' : 'committed',
+    props.zoned ? 'zone' : 'path',
+    r.revision,
     r.district?.street?.id,
   ].join('/');
   return <Controls key={key} {...props} />;
 }
-function Controls({ data, run, capture, disabled, box, library, focusGroups }: Props) {
+function Controls({
+  data,
+  run,
+  capture,
+  disabled,
+  box,
+  library,
+  focusGroups,
+  zoned = false,
+}: Props) {
   const edit = data!.edit!;
-  const actual = edit.district?.street;
+  const java = !['bedrock', 'project_bedrock'].includes(data!.source);
+  const actual = !!edit.district?.street?.zone === zoned ? edit.district?.street : undefined;
+  const [layout, setLayout] = useState<'block' | 'market'>(actual?.zone?.layout ?? 'block');
+  const valid = (path: StreetPoint[]) =>
+    zoned ? path.length >= 3 && path.length <= 256 : path.length >= 2 && path.length <= 16;
   const [draft, setDraft] = useState<StreetRequest>(() =>
     actual
       ? {
           id: actual.id,
           width: actual.width,
           lampSpacing: actual.lampSpacing,
-          path: actual.anchors,
+          path: actual.zone?.outline ?? actual.anchors,
+          preserveTrees: actual.preserveTrees,
           style: actual.style,
           shops: actual.shops.map((s) => s.kind),
           locked: actual.shops.filter((s) => s.locked).map((s) => s.group),
         }
-      : start(),
+      : start(zoned, java),
   );
   const [preset, setPreset] = useState<DistrictRequest['preset']>(
     edit.district?.preset ?? 'victorian_harbor',
@@ -71,7 +90,6 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
   const [vertex, setVertex] = useState(false);
   const [error, setError] = useState('');
   const old = actual && draft.id === actual.id ? actual : undefined;
-  const java = !['bedrock', 'project_bedrock'].includes(data!.source);
   function proposal(path: StreetPoint[]): DistrictRequest {
     return {
       trigger: 'manual_ui',
@@ -80,7 +98,11 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
       project: edit.revision,
       dependencies: edit.revision + 1,
       preset,
-      street: { ...draft, path },
+      street: {
+        ...draft,
+        path: zoned ? [] : path,
+        zone: zoned ? { layout, outline: path } : undefined,
+      },
     };
   }
   useLayoutEffect(() => {
@@ -90,7 +112,7 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
         const selected = nearest(draft.path, s.start);
         return draft.path.map((p, i) => (i === selected ? s.end : p));
       }
-      if (!move) return streetAnchors(s.samples);
+      if (!move) return zoned ? outlineOf(s.samples) : streetAnchors(s.samples);
       const dx = Math.round(s.end[0] - s.start[0]),
         dz = Math.round(s.end[1] - s.start[1]);
       return draft.path.map(([x, z]) => [x + dx, z + dz]);
@@ -99,8 +121,12 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
       if (disabled) return true;
       setError('');
       const path = pathFor(s);
-      if (path.length < 2 || path.length > 16)
-        setError('需要 2 至 16 个锚点，请缩短路径或减少弯道。');
+      if (!valid(path))
+        setError(
+          zoned
+            ? '请画一个包含 3 至 256 个拐点的简单轮廓。'
+            : '需要 2 至 16 个锚点，请缩短路径或减少弯道。',
+        );
       else setDraft((prev) => ({ ...prev, path }));
       setMove(false);
       setVertex(false);
@@ -108,17 +134,17 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
     };
     Object.assign(capture.current, {
       openPath: true,
-      handles: draft.path,
+      handles: zoned && valid(draft.path) ? [...draft.path, draft.path[0]!] : draft.path,
       brushRadius: draft.width / 2,
       streetIntent: (s: TerrainStrokeEvent) => {
         const path = pathFor(s);
-        return disabled || path.length < 2 || path.length > 16 ? null : proposal(path);
+        return disabled || !valid(path) ? null : proposal(path);
       },
     });
     return () => {
       capture.current = null;
     };
-  }, [capture, move, vertex, draft, edit.revision, preset, disabled]);
+  }, [capture, move, vertex, draft, edit.revision, preset, disabled, zoned, layout]);
   function preview() {
     if (!run || disabled) return;
     run({ action: 'district', op: proposal(draft.path) });
@@ -131,8 +157,14 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
       midZ = Math.floor((z + b) / 2);
     setDraft({
       ...draft,
-      path:
-        a - x >= b - z
+      path: zoned
+        ? [
+            [x, z],
+            [a + 1, z],
+            [a + 1, b + 1],
+            [x, b + 1],
+          ]
+        : a - x >= b - z
           ? [
               [x, midZ],
               [a, midZ],
@@ -146,17 +178,64 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
   }
   return (
     <>
-      <Foldout label={old ? '调整当前街道' : '新建街道'}>
+      <Foldout label={zoned ? '街区范围' : old ? '调整当前街道' : '新建街道'}>
+        {zoned && (
+          <>
+            <div className="terrain-btn-row">
+              {(['block', 'market'] as const).map((k) => (
+                <button
+                  key={k}
+                  className="terrain-tool-chip"
+                  disabled={disabled}
+                  aria-pressed={layout === k}
+                  onClick={() => {
+                    setLayout(k);
+                    setDraft((prev) => ({
+                      ...prev,
+                      style: k === 'market' ? 'waterfront' : 'grid',
+                      shops:
+                        prev.id || prev.templates || !java
+                          ? prev.shops
+                          : k === 'market'
+                            ? ['fishMarket', 'tavern']
+                            : ['tavern', 'bakery'],
+                    }));
+                  }}
+                >
+                  {k === 'block' ? '围合街区' : '沿岸市场'}
+                </button>
+              ))}
+            </div>
+            {edit.terrain?.areas?.map(
+              (a) =>
+                a.outline.length >= 3 && (
+                  <button
+                    className="terrain-mini-btn"
+                    key={a.id}
+                    disabled={disabled}
+                    onClick={() => {
+                      setDraft({ ...draft, path: a.outline });
+                      setError('');
+                    }}
+                  >
+                    沿用 {a.name} 轮廓
+                  </button>
+                ),
+            )}
+          </>
+        )}
         <p className="terrain-hint">
           {vertex
             ? '按住要修改的拐点拖到新位置。拖动显示预计改动，松手后可继续调整。'
             : move
               ? '拖动平移全线，待核对后再应用。'
-              : '拖动绘制街道走向。按实际地表顺坡选路，避开建筑、保护区和水面。'}
+              : zoned
+                ? '在地面拖动圈出范围，自动闭合。仅在轮廓内选路和落铺。'
+                : '拖动绘制街道走向。按实际地表顺坡选路，避开建筑、保护区和水面。'}
         </p>
         <div className="terrain-btn-row">
           <button className="terrain-mini-btn" disabled={disabled || !box} onClick={useBox}>
-            沿选区长边
+            {zoned ? '沿用选区范围' : '沿选区长边'}
           </button>
           <button
             className="terrain-tool-chip"
@@ -185,7 +264,9 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
               className="terrain-mini-btn"
               disabled={disabled}
               onClick={() => {
-                setDraft(start());
+                setDraft(start(zoned, java));
+                setLayout('block');
+                setVertex(false);
                 setMove(false);
                 setError('');
               }}
@@ -240,22 +321,29 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
                 const x = Math.floor((min[0] + max[0]) / 2);
                 setDraft({
                   ...draft,
-                  path: [
-                    [x, min[2] + 3],
-                    [x, max[2] - 3],
-                  ],
+                  path: zoned
+                    ? [
+                        [min[0] + 2, min[2] + 2],
+                        [max[0] - 1, min[2] + 2],
+                        [max[0] - 1, max[2] - 1],
+                        [min[0] + 2, max[2] - 1],
+                      ]
+                    : [
+                        [x, min[2] + 3],
+                        [x, max[2] - 3],
+                      ],
                 });
                 setError('');
               }}
             >
-              按窗口建立两点
+              {zoned ? '按窗口圈地' : '按窗口建立两点'}
             </button>
           )}
         </details>
         <Property label="选路">
           <select
             aria-label="选路方式"
-            disabled={disabled}
+            disabled={disabled || (zoned && layout === 'market')}
             className="terrain-input"
             value={draft.style}
             onChange={(e) => setDraft({ ...draft, style: e.target.value as StreetStyle })}
@@ -388,14 +476,28 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
         </ul>
         <ToolButton
           icon={Eye}
-          label={old ? '预览改线' : '预览街道'}
-          disabled={disabled || !!error || draft.path.length < 2}
+          label={zoned ? '预览街区' : old ? '预览改线' : '预览街道'}
+          disabled={disabled || !!error || !valid(draft.path)}
           onClick={preview}
         />
         {actual?.dryMarket && (
           <p className="terrain-hint" role="status">
             鱼市附近八格内未找到可靠水岸。保留沿街鱼摊，不建设水岸设施。
           </p>
+        )}
+        {old && (
+          <button
+            className="terrain-mini-btn"
+            disabled={disabled || !!error || !valid(draft.path)}
+            title="允许根据已改变的地形重新选路和调整未锁定的商铺，先核对再应用"
+            onClick={() => {
+              const op = proposal(draft.path);
+              op.street!.refit = true;
+              run?.({ action: 'district', op });
+            }}
+          >
+            按当前地形重算
+          </button>
         )}
         {actual && (
           <p className="terrain-hint">
@@ -405,8 +507,16 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
           </p>
         )}
       </Foldout>
+      {actual?.zone && (
+        <p className="terrain-hint">
+          {actual.zone.layout === 'market' ? '沿岸市场' : '围合街区'} · {actual.enclosed ?? 0}{' '}
+          个围合地块
+        </p>
+      )}
+      <StreetNodes {...{ actual, draft, setDraft, disabled, preset, setPreset, focusGroups }} />
       {library && (
         <StreetPresets
+          zoned={zoned}
           focusGroups={focusGroups}
           library={library}
           edit={edit}
@@ -414,8 +524,12 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
           draft={draft}
           names={shops}
           load={(r, p) => {
-            setDraft(r);
+            if (zoned && r.zone) setLayout(r.zone.layout);
+            setDraft(
+              zoned && (r.zone?.layout ?? layout) === 'market' ? { ...r, style: 'waterfront' } : r,
+            );
             setPreset(p);
+            setVertex(false);
             setMove(false);
             setError('');
           }}

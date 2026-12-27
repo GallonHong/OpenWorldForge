@@ -123,6 +123,43 @@ it('selectively captures exact members, pins the immutable version across projec
     ),
   ).rejects.toThrow();
 });
+it('keeps street layout and tree policy while replacing the source polygon in a new project', async () => {
+  const lib = new AssetLibraryStore(new MemoryLibraryBackend()),
+    presets = storage(),
+    edit = makeEdit();
+  const old = edit.district!.street!;
+  old.zone = {
+    layout: 'market',
+    outline: [
+      [101, 200],
+      [130, 200],
+      [130, 230],
+      [101, 230],
+    ],
+  };
+  old.preserveTrees = true;
+  const saved = await saveStreetPreset(lib, edit, '新河岸', new Set(), presets, async () =>
+    sample(),
+  );
+  expect(saved.layout).toBe('market');
+  expect(JSON.stringify(saved)).not.toContain('101');
+  const next = await loadStreetPreset(lib, streetPresets(presets)[0]!, [
+    [0, 0],
+    [15, 0],
+    [15, 15],
+    [0, 15],
+  ]);
+  expect(next.zone).toEqual({ layout: 'market', outline: [] });
+  expect(next.path).toEqual([
+    [0, 0],
+    [15, 0],
+    [15, 15],
+    [0, 15],
+  ]);
+  expect(next.preserveTrees).toBe(true);
+  expect(next.locked).toEqual([]);
+  expect(next.id).toBeUndefined();
+});
 it('never stores stale or partial group data and rolls back independent copies if the preset cannot be written', async () => {
   const lib = new AssetLibraryStore(new MemoryLibraryBackend()),
     edit = makeEdit();
