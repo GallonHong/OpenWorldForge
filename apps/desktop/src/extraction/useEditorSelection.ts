@@ -699,6 +699,7 @@ export function useEditorSelection(options: EditorSelectionInput) {
     retry,
     config,
     pick,
+    add: (at: XYZ) => choose('single', [at], false, undefined, false),
     select,
     selectGroup,
     box,

@@ -1,4 +1,5 @@
 import { Detachable } from './workspace/Detachable';
+import { useBarPosition } from './editor/ContextBar';
 import { useState, useImperativeHandle, type Ref } from 'react';
 import {
   BoxSelect,
@@ -65,7 +66,7 @@ export function sizeOf(box: Selection) {
 export function targetBox(hit: BlockHit | null, box: Selection | null): Selection | null {
   return box ?? (hit ? { min: hit.at, max: hit.at } : null);
 }
-export type EditCommands = { paste: () => void };
+export type EditCommands = { paste: (at?: XYZ) => void };
 function VectorRow({
   label,
   value,
@@ -175,8 +176,8 @@ export function EditPanel({
   const basic = !moving && !paste && !array && !flood;
   const start = seed?.box === key ? seed.at : (hit?.at ?? target?.min);
   const stride: XYZ = step ?? [size[0] ?? 1, 0, 0];
-  function pasteAtSelection() {
-    if (!target || !clip || busy) return;
+  function pasteAtSelection(at = target?.min) {
+    if (!at || !clip || busy) return;
     const configured = op === 'paste';
     select('paste');
     if (!configured) {
@@ -189,7 +190,7 @@ export function EditPanel({
       action: 'tool',
       tool: {
         mode: 'paste',
-        target: target.min,
+        target: at,
         orientation: configured ? orientation : { rotation: 0, mirror: 'none', include_air: false },
         empty: configured && empty,
       },
@@ -552,8 +553,10 @@ export function ConfirmEdit({
   busy: boolean;
   run: (a: EditAction) => void;
 }) {
+  const { panel, style, grip } = useBarPosition();
   return (
-    <div className="confirm-edit">
+    <div className="confirm-edit" ref={panel} style={style}>
+      {grip}
       {warning && (
         <span className="transform-warning">
           <TriangleAlert />

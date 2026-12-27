@@ -88,3 +88,62 @@
   color: white;
   background: var(--ui-accent);
 }
+:is(.fb-panel, .confirm-edit) :is(.editor-home, .editor-grip) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  padding: 0;
+  min-height: 24px;
+  flex: none;
+  color: var(--ui-muted);
+  border: 0;
+  background: transparent;
+}
+:is(.fb-panel, .confirm-edit) .editor-grip {
+  cursor: move;
+  touch-action: none;
+}
+:is(.fb-panel, .confirm-edit) :is(.editor-home, .editor-grip):hover {
+  color: var(--ui-focus);
+}
+.owf-detached > .dock-root > .fb-panel {
+  inset: auto !important;
+  transform: none !important;
+}
+.owf-detached .fb-panel :is(.editor-grip, .editor-home) {
+  display: none;
+}
+.viewport .confirm-edit {
+  width: max-content;
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - 16px);
+  overflow: auto;
+  white-space: normal;
+  flex-wrap: wrap;
+  z-index: 7;
+}
+.viewport .confirm-edit .transform-warning {
+  position: static;
+  flex: 1 0 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  max-width: 100%;
+}
+.viewport .confirm-edit .ui-tool[aria-label='应用修改'] {
+  background: var(--ui-selected);
+  color: white;
+}
+@container (max-width:500px) {
+  .viewport .fb-row {
+    gap: 3px;
+    flex-wrap: wrap;
+  }
+  .viewport .fb-panel {
+    max-height: calc(100% - 12px);
+    overflow: auto;
+  }
+  .viewport .fb-row .ui-tool {
+    padding-inline: 4px;
+  }
+}

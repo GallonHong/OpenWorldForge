@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, useImperativeHandle, type Ref } from 'react';
 import type { EditStatus, XYZ } from '@owf/client';
 import type { createViewport } from '@owf/viewport';
 import {
@@ -9,7 +9,9 @@ import {
 import { adjacentBlock } from '../EditPanel';
 import type { EditorSelection } from '../extraction/useEditorSelection';
 
+export type MotionCommands = { start: (mode: Phase) => void; eligible: boolean };
 type Target = {
+  commands?: Ref<MotionCommands>;
   canvas: HTMLCanvasElement | null;
   viewer: ReturnType<typeof createViewport> | null;
   data: EditStatus;
@@ -23,7 +25,15 @@ const diff = (a: XYZ, b: XYZ): XYZ => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 
 // Only a display transform is updated during the drag. Reuse the same
 // cross-window read, Rust ownership and collision checks as numeric placement.
-export function GroupMotion({ canvas, viewer, data, selection: s, blocked, run }: Target) {
+export function GroupMotion({
+  canvas,
+  viewer,
+  data,
+  selection: s,
+  blocked,
+  run,
+  commands,
+}: Target) {
   const [phase, setPhase] = useState<Phase>();
   const [tip, describe] = useState('');
   const latest = useRef({ s, run });
@@ -31,6 +41,16 @@ export function GroupMotion({ canvas, viewer, data, selection: s, blocked, run }
   const positions = s.selectedCells;
   const group = useMemo(() => selectionOwner(data.groups, positions), [data.groups, positions]);
   const eligible = !!positions.length && !s.busy && !blocked && (!!group || s.canGroup);
+  useImperativeHandle(
+    commands,
+    () => ({
+      eligible,
+      start: (mode) => {
+        if (eligible) setPhase(mode);
+      },
+    }),
+    [eligible],
+  );
   function submit(delta: XYZ, copy: boolean, rotation: 0 | 90) {
     const current = latest.current;
     const op = { kind: 'transform' as const, delta, rotation, copy };
@@ -171,7 +191,13 @@ export function GroupMotion({ canvas, viewer, data, selection: s, blocked, run }
     win.addEventListener(
       'keydown',
       (e) => {
-        if (e.isComposing || e.code !== 'Escape') return;
+        if (
+          e.isComposing ||
+          e.defaultPrevented ||
+          e.code !== 'Escape' ||
+          canvas.ownerDocument.querySelector('dialog:modal,[role=menu]')
+        )
+          return;
         e.preventDefault();
         e.stopImmediatePropagation();
         cancel();

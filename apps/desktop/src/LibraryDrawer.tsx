@@ -61,6 +61,7 @@ function ThumbnailImage({ entry, thumbs }: { entry: LibraryAssetEntry; thumbs: T
 
 export interface LibraryDrawerProps {
   focusAsset?: LibraryVersionRef & { name: string };
+  placement?: { at: readonly number[]; stale: boolean; clear: () => void };
   open: boolean;
   store: AssetLibraryStore;
   thumbs: ThumbnailQueue;
@@ -75,6 +76,7 @@ export interface LibraryDrawerProps {
 
 export function LibraryDrawer({
   focusAsset,
+  placement,
   open,
   store,
   thumbs,
@@ -529,6 +531,18 @@ export function LibraryDrawer({
         />
       </div>
 
+      {placement && (
+        <div className="lib-tags" aria-label="素材放置目标" role="group">
+          <span role="status">
+            {placement.stale
+              ? '工程已变化，请重新指定位置'
+              : '放置预览 · ' + placement.at.join(', ')}
+          </span>
+          <button type="button" className="lib-chip" onClick={placement.clear}>
+            取消指定位置
+          </button>
+        </div>
+      )}
       {addMenu && onWorldOpen && (
         <div role="group" className="lib-tags" aria-label="添加来源">
           <button

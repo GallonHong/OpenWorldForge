@@ -143,7 +143,7 @@ import {
   brushes,
   type EditCommands,
 } from './EditPanel';
-import { GroupMotion } from './editor/GroupMotion';
+import { GroupMotion, type MotionCommands } from './editor/GroupMotion';
 import { AssetPanel } from './AssetPanel';
 import { ProjectTemplatesWorkbench } from './project-templates';
 import {
@@ -267,6 +267,7 @@ function App() {
   const [block, setBlock] = useState<BlockHit | null>(null);
   const [range, setRange] = useState<Selection | null>(null);
   const editCommands = useRef<EditCommands>(null);
+  const motion = useRef<MotionCommands>(null);
   const restoreSelection = useRef<{
     box: Selection | null;
     hit: BlockHit | null;
@@ -335,6 +336,12 @@ function App() {
   const [extracted, setExtracted] = useState<Snapshot>();
   const [smart, setSmart] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [placement, specify] = useState<{ at: XYZ; token: number; revision: number }>();
+  const stalePlacement =
+    !!placement && (edit?.token !== placement.token || edit.revision !== placement.revision);
+  useLayoutEffect(() => {
+    if (!libraryOpen) specify(undefined);
+  }, [libraryOpen]);
   const [libraryFocus, focusAsset] = useState<LibraryVersionRef & { name: string }>();
   const [librarySelection, setLibrarySelection] = useState<{ id: number; target: XYZ }>();
   const masters = useRef(new Map<number, LinkedSource>());
@@ -455,6 +462,7 @@ function App() {
     onHistory: (event) => history.current.push(event),
     onSaved: (r) => setNotice('已加入素材库 · ' + r.name + ' v' + r.version),
     onViewAsset: (r) => {
+      specify(undefined);
       focusAsset({ ...r });
       setLibraryOpen(true);
     },
@@ -950,6 +958,10 @@ function App() {
       setBusy(false);
     }
   }
+  function placeChosen(ref: LibraryVersionRef, asMaster = false) {
+    if (stalePlacement || busy || !!pending) return;
+    void handlePlaceFromLibrary(ref, placement?.at, asMaster);
+  }
   async function handlePlaceFromLibrary(
     ref: LibraryVersionRef,
     dropTarget?: XYZ,
@@ -1001,6 +1013,7 @@ function App() {
           empty: true,
         },
       });
+      specify(undefined);
       setNotice('已预览 ' + meta.name + '，取消预览后可调整放置参数');
       await store.markUsed(ref.assetId).catch(() => setNotice('预览已生成，未能更新最近使用记录'));
     } catch (reason) {
@@ -1578,17 +1591,7 @@ function App() {
           if (!boxTarget) setNotice(e.code === 'KeyC' ? '请先选择要复制的方块' : '请点选粘贴目标');
           else if (e.code === 'KeyC') void run({ action: 'copy', source: boxTarget });
           else if (!edit.clipboard) setNotice('请先复制选区');
-          else if (editCommands.current) editCommands.current.paste();
-          else
-            void run({
-              action: 'tool',
-              tool: {
-                mode: 'paste',
-                target: boxTarget.min,
-                orientation: { mirror: 'none', rotation: 0, include_air: false },
-                empty: false,
-              },
-            });
+          else pasteAt(boxTarget.min);
           return;
         }
         if (e.code === 'KeyS') {
@@ -1663,10 +1666,12 @@ function App() {
           else if (terrainMode && !edit && webTerrainSnap.pending > 0) handleTerrainCancel();
           else if (loadError) setLoadError('');
           else if (libraryOpen) setLibraryOpen(false);
-          else if (detailOpen) setDetailOpen(false);
           else if (picked.busy) picked.cancel();
-          else if (annotation) tool('select');
+          else if (annotation && picked.firstCorner) picked.cancelCorner();
           else if (edit?.activeGroup) void run({ action: 'group', op: { kind: 'leave' } });
+          else if (detailOpen) setDetailOpen(false);
+          else if (annotation && picked.count) void picked.clear();
+          else if (annotation) tool('select');
           else clearSelection();
           break;
         default:
@@ -1682,6 +1687,35 @@ function App() {
     ? { id: materials.current.id, properties: materials.current.properties }
     : brushes[materials.preset]?.[1];
   const replacementName = materials.name ?? brushes[materials.preset]?.[0] ?? '当前方块';
+  function pasteAt(at: XYZ) {
+    if (!edit?.clipboard || busy || pending || selection.checking) return;
+    if (editCommands.current) editCommands.current.paste(at);
+    else
+      void run({
+        action: 'tool',
+        tool: {
+          mode: 'paste',
+          target: at,
+          orientation: { mirror: 'none', rotation: 0, include_air: false },
+          empty: false,
+        },
+      });
+  }
+  const point = context?.hit?.at;
+  const onPicked =
+    annotation && !!point && picked.selectedCells.some((at) => at.every((n, i) => n === point[i]));
+  const onBox =
+    !annotation &&
+    !!point &&
+    !!activeBox &&
+    (selectedSummary
+      ? selectedSummary.pageMasks.some(
+          ({ page, slots }) =>
+            page.every((n, i) => n === Math.floor(point[i]! / 16)) &&
+            slots.includes((point[0] & 15) | ((point[2] & 15) << 4) | ((point[1] & 15) << 8)),
+        )
+      : point.every((n, i) => n >= activeBox.min[i]! && n <= activeBox.max[i]!));
+  const menuLocked = busy || !!pending || selection.checking || picked.busy;
   function repair(at: XYZ) {
     if (!edit || busy || pending || !replacement) return;
     void run(
@@ -1824,14 +1858,10 @@ function App() {
               {
                 label: '粘贴到选中位置',
                 shortcut: 'Ctrl+V',
-                disabled:
-                  !boxTarget ||
-                  !edit?.clipboard ||
-                  busy ||
-                  !!pending ||
-                  !editCommands.current ||
-                  overlay,
-                run: () => editCommands.current?.paste(),
+                disabled: !boxTarget || !edit?.clipboard || busy || !!pending || overlay,
+                run: () => {
+                  if (boxTarget) pasteAt(boxTarget.min);
+                },
               },
               {
                 label: '单选方块',
@@ -2703,6 +2733,7 @@ function App() {
                   <>
                     <SelectionActions selection={picked} />
                     <GroupMotion
+                      commands={motion}
                       canvas={canvas.current}
                       viewer={viewer.current}
                       data={edit}
@@ -2844,14 +2875,19 @@ function App() {
             <SelectionBar tools={selection} disabled={busy} />
           )}
           <Compass ref={compass} />
-          {pending > 0 && (
-            <ConfirmEdit
-              count={edit?.instance_preview?.changed ?? pending}
-              busy={busy}
-              run={run}
-              warning={edit?.warning?.startsWith('圈地预览 · ') ? undefined : edit?.warning}
-            />
-          )}
+          {pending > 0 &&
+            !(
+              terrainMode &&
+              planSection === '地形' &&
+              (sidebar || workspace.floating.has('inspector'))
+            ) && (
+              <ConfirmEdit
+                count={edit?.instance_preview?.changed ?? pending}
+                busy={busy}
+                run={run}
+                warning={edit?.warning?.startsWith('圈地预览 · ') ? undefined : edit?.warning}
+              />
+            )}
           {error ? (
             <div className="notice" role="alert">
               <TriangleAlert />
@@ -2968,11 +3004,18 @@ function App() {
             store={libraryStore.current!}
             thumbs={libraryThumbs.current!}
             onWorldOpen={() => openBrowser(undefined, 'library')}
-            canPlace={!!edit && desktop}
+            canPlace={!!edit && desktop && !stalePlacement}
+            placement={
+              placement && {
+                at: placement.at,
+                stale: stalePlacement,
+                clear: () => specify(undefined),
+              }
+            }
             busy={busy || !!pending}
             onClose={() => setLibraryOpen(false)}
-            onPlace={(ref) => void handlePlaceFromLibrary(ref)}
-            onMaster={(ref) => void handlePlaceFromLibrary(ref, undefined, true)}
+            onPlace={(ref) => placeChosen(ref)}
+            onMaster={(ref) => placeChosen(ref, true)}
             onNotice={setNotice}
           />
         </Detachable>
@@ -3091,6 +3134,59 @@ function App() {
           items={[
             ...(edit && context.hit
               ? [
+                  ...(onPicked
+                    ? [
+                        {
+                          label: '移动选区',
+                          disabled: menuLocked || !motion.current?.eligible,
+                          run: () => motion.current?.start('move'),
+                        },
+                        {
+                          label: '复制到…',
+                          disabled: menuLocked || !motion.current?.eligible,
+                          run: () => motion.current?.start('copy'),
+                        },
+                        { label: '选区详情', disabled: menuLocked, run: () => setDetailOpen(true) },
+                        {
+                          label: '加入素材库',
+                          disabled: menuLocked || !picked.canSave,
+                          run: () => void picked.save(),
+                        },
+                      ]
+                    : onBox && activeBox
+                      ? [
+                          {
+                            label: '复制选区',
+                            disabled: menuLocked,
+                            run: () => void run({ action: 'copy', source: activeBox }),
+                          },
+                          {
+                            label: '提取当前选区…',
+                            disabled: menuLocked,
+                            run: () => void extractActive(),
+                          },
+                        ]
+                      : []),
+                  ...(onPicked || onBox
+                    ? []
+                    : [
+                        {
+                          label: '加入选区',
+                          disabled: menuLocked,
+                          run: () => {
+                            const at = context.hit!.at;
+                            if (annotation) void picked.add(at);
+                            else {
+                              tool('select', true);
+                              selection.apply(
+                                { min: at, max: at },
+                                activeBox ? 'add' : 'replace',
+                                context.hit!,
+                              );
+                            }
+                          },
+                        },
+                      ]),
                   {
                     label: '选择方块',
                     run: () => {
@@ -3138,6 +3234,29 @@ function App() {
                       ]
                     : []),
                 ]
+              : []),
+            ...(edit && context.at && !context.hit
+              ? [
+                  {
+                    label: '粘贴到这里',
+                    disabled: menuLocked || !edit.clipboard,
+                    run: () => pasteAt(context.at!),
+                  },
+                  {
+                    label: '从素材库放到这里…',
+                    disabled: menuLocked || !desktop,
+                    run: () => {
+                      specify({ at: context.at!, token: edit.token, revision: edit.revision });
+                      setLibraryOpen(true);
+                    },
+                  },
+                ]
+              : []),
+            ...(!context.hit
+              ? slots.map((n) => ({
+                  label: (poses[n] ? '覆盖机位 ' : '记录机位 ') + n,
+                  run: () => bookmark(n, true),
+                }))
               : []),
             {
               label: spectator.active ? '退出旁观' : '进入旁观',

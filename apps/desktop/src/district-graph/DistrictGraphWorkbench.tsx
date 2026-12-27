@@ -9,6 +9,7 @@ import {
   type DistrictSettings,
 } from './report';
 import { NodeGraph } from './NodeGraph';
+import { Detachable } from '../workspace/Detachable';
 import { Changes, Conflict, NodeDetails } from './GraphDetails';
 import './district-graph.css';
 
@@ -188,12 +189,17 @@ export function DistrictGraphWorkbench(props: DistrictGraphWorkbenchProps) {
                   <Conflict key={i} issue={c} select={select} />
                 ))}
                 {!!report.nodes.length && (
-                  <NodeGraph
-                    nodes={report.nodes}
-                    selected={selected}
-                    select={select}
-                    blocked={blocked}
-                  />
+                  <Detachable id="graph-district" title="街区节点追溯" width={840} height={670}>
+                    <section className="district-nodes">
+                      <header data-dock-bar>生成步骤</header>
+                      <NodeGraph
+                        nodes={report.nodes}
+                        selected={selected}
+                        select={select}
+                        blocked={blocked}
+                      />
+                    </section>
+                  </Detachable>
                 )}
                 <div className="dg-bridge">
                   小桥车行道宽度　

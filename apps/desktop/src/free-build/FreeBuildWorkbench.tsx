@@ -1,4 +1,5 @@
 import { Detachable } from '../workspace/Detachable';
+import { useBarPosition } from '../editor/ContextBar';
 import { memo, useSyncExternalStore } from 'react';
 import {
   buildHint,
@@ -103,9 +104,11 @@ export function FreeBuildWorkbench({
   const hint =
     buildHint(settings).replace('当前工具', action === 'place' ? '放置或拖铺' : '擦除') +
     ' · B 框选 · Q 选择';
+  const { panel, style, grip } = useBarPosition<HTMLElement>();
   const detachableContent = (
-    <section className="fb-panel" aria-label="自由建造" title={hint}>
+    <section ref={panel} style={style} className="fb-panel" aria-label="自由建造" title={hint}>
       <div className="fb-row">
+        {grip}
         <div className="fb-material" title={current ? details(current) : '打开方块库选择建造材质'}>
           {current && <CatalogThumbnail record={current} packs={packs} size={24} />}
           <span>{current ? materialName(current) : '尚未选材'}</span>

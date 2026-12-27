@@ -218,7 +218,17 @@ function MountedFrame({
               className="ui-tool dock-toggle"
               label={(current ? '停靠回主窗口 · ' : '移到独立窗口 · ') + title}
               onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => (current ? current.dock() : detach())}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (current) current.dock();
+                else {
+                  // A dock button inside a collapsed details summary should open
+                  // its content, never toggle it closed during reparenting.
+                  if (bar.tagName === 'SUMMARY') bar.closest('details')!.open = true;
+                  detach();
+                }
+              }}
             />
             {error && (
               <span role="alert" className="dock-error" title={error}>

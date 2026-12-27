@@ -169,3 +169,34 @@ body.owf-detached {
 .owf-detached > .dock-root > .editor-context .editor-grip {
   display: none;
 }
+[data-panel-host='graph-street'] > details > summary {
+  cursor: pointer;
+  user-select: none;
+}
+.owf-detached > [data-panel-host='graph-street'] > details {
+  display: block;
+  overflow: auto;
+  flex: 1;
+  font-size: var(--ui-body);
+  padding: 12px;
+}
+.owf-detached > [data-panel-host='graph-street'] > details > summary {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--ui-panel);
+}
+.district-nodes > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: grab;
+  font-size: var(--ui-small);
+  color: var(--ui-muted);
+}
+.owf-detached > [data-panel-host='graph-district'] > .district-nodes {
+  height: 100%;
+  overflow: auto;
+  padding: 10px;
+  font-size: var(--ui-body);
+}

@@ -23,8 +23,8 @@ export function ToolActions({ children }: { children: ReactNode }) {
 }
 
 type Position = [number, number];
-export function ContextBar({ children }: { children: ReactNode }) {
-  const panel = useRef<HTMLDivElement>(null);
+export function useBarPosition<T extends HTMLElement = HTMLDivElement>() {
+  const panel = useRef<T>(null);
   const drag = useRef<{ id: number; dx: number; dy: number; before?: Position }>(undefined);
   const [at, move] = useState<Position>();
   const [expanded, show] = useState(false);
@@ -42,11 +42,17 @@ export function ContextBar({ children }: { children: ReactNode }) {
     if (panel.current) move(clamp(panel.current, x, y));
   }
   useLayoutEffect(() => {
-    const el = panel.current!,
-      parent = el.offsetParent as HTMLElement | null;
-    if (!parent) return;
+    const el = panel.current!;
+    let parent: Element | null = null;
     function measure() {
-      shrink(parent!.clientWidth < 620 || parent!.clientHeight < 290);
+      const nextParent = el.offsetParent;
+      if (!nextParent || el.ownerDocument.body.classList.contains('owf-detached')) return;
+      if (parent !== nextParent) {
+        if (parent) observer.unobserve(parent);
+        parent = nextParent;
+        observer.observe(parent);
+      }
+      shrink(parent.clientWidth < 620 || parent.clientHeight < 290);
       move((last) => {
         if (!last) return last;
         const next = clamp(el, ...last);
@@ -55,7 +61,6 @@ export function ContextBar({ children }: { children: ReactNode }) {
     }
     const observer = new ResizeObserver(measure);
     observer.observe(el);
-    observer.observe(parent);
     measure();
     return () => observer.disconnect();
   }, []);
@@ -97,16 +102,8 @@ export function ContextBar({ children }: { children: ReactNode }) {
       view.removeEventListener('keydown', escape, true);
     };
   }, [compact, expanded]);
-  return (
-    <div
-      ref={panel}
-      className="editor-context"
-      role="group"
-      aria-label="当前操作"
-      data-compact={compact}
-      data-expanded={expanded}
-      style={at ? { left: at[0], top: at[1], bottom: 'auto', transform: 'none' } : undefined}
-    >
+  const grip = (
+    <>
       <button
         type="button"
         className="editor-grip"
@@ -146,22 +143,19 @@ export function ContextBar({ children }: { children: ReactNode }) {
           }
           if (!e.code.startsWith('Arrow')) return;
           e.preventDefault();
+          const r = el.getBoundingClientRect(),
+            p = el.offsetParent!.getBoundingClientRect();
           place(
-            el.offsetLeft +
+            r.left -
+              p.left +
               Number(e.code === 'ArrowRight') * 10 -
               Number(e.code === 'ArrowLeft') * 10,
-            el.offsetTop + Number(e.code === 'ArrowDown') * 10 - Number(e.code === 'ArrowUp') * 10,
+            r.top - p.top + Number(e.code === 'ArrowDown') * 10 - Number(e.code === 'ArrowUp') * 10,
           );
         }}
       >
         <GripVertical size={15} />
       </button>
-      <div className="editor-context-items">{children}</div>
-      {compact && (
-        <button ref={more} type="button" aria-expanded={expanded} onClick={() => show(!expanded)}>
-          {expanded ? '收起' : '更多'}
-        </button>
-      )}
       {!!at && (
         <button
           className="editor-home"
@@ -171,6 +165,32 @@ export function ContextBar({ children }: { children: ReactNode }) {
           onClick={() => move(undefined)}
         >
           <RotateCcw size={14} />
+        </button>
+      )}
+    </>
+  );
+  const style = at
+    ? { left: at[0], top: at[1], bottom: 'auto', right: 'auto', transform: 'none' }
+    : undefined;
+  return { panel, style, grip, compact, expanded, show, more };
+}
+export function ContextBar({ children }: { children: ReactNode }) {
+  const { panel, style, grip, compact, expanded, show, more } = useBarPosition();
+  return (
+    <div
+      ref={panel}
+      className="editor-context"
+      role="group"
+      aria-label="当前操作"
+      data-compact={compact}
+      data-expanded={expanded}
+      style={style}
+    >
+      {grip}
+      <div className="editor-context-items">{children}</div>
+      {compact && (
+        <button ref={more} type="button" aria-expanded={expanded} onClick={() => show(!expanded)}>
+          {expanded ? '收起' : '更多'}
         </button>
       )}
     </div>
