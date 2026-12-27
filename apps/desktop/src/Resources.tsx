@@ -30,6 +30,7 @@ export function useResources(
   viewer: Viewer,
   desktop: boolean,
   needIcons = false,
+  rendererRevision = 0,
 ) {
   const [versions, setVersions] = useState<string[]>([]);
   const [version, selectVersion] = useState('');
@@ -101,7 +102,7 @@ export function useResources(
         if (!abort.signal.aborted) setMapping(false);
       });
     return () => abort.abort();
-  }, [layers, data, viewer]);
+  }, [layers, data, viewer, rendererRevision]);
 
   function move(index: number, step: number) {
     const result = [...layers];

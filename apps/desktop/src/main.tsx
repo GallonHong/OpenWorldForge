@@ -304,6 +304,11 @@ function App() {
   );
   const [connection, setConnection] = useState<Connection>();
   const [error, setError] = useState<string>();
+  const [rendererWarning, setRendererWarning] = useState('');
+  const [rendererRevision, markRenderer] = useState(0);
+  const [attempt, setAttempt] = useState(0);
+  const [restarting, setRestarting] = useState(false);
+  const resumeCamera = useRef<CameraPose | undefined>(undefined);
   const [grid, setGrid] = useState(true);
   const [autoLod, setAutoLod] = useState(true);
   const [planDirty, setPlanDirty] = useState(false);
@@ -353,7 +358,7 @@ function App() {
     libraryThumbs.current = new ThumbnailQueue(libraryStore.current);
   }
   const display: Display = wire ? 'wire' : lighting;
-  const ready = !!connection && !error;
+  const ready = !!connection && !error && !restarting;
   const desktop = connection?.source === 'desktop';
   const drafts = useProjectDrafts({
     sourceKey,
@@ -401,13 +406,23 @@ function App() {
     viewer,
     desktop,
     libraryOpen || dialog === '世界规划',
+    rendererRevision,
   );
   const materials = useMaterials(edit, sessionKey, setNotice);
   const build = useBuild(
     viewer,
     edit,
     materials,
-    !!(busy || pending || dialog || saved || overlay || libraryOpen || selection.checking),
+    !!(
+      !ready ||
+      busy ||
+      pending ||
+      dialog ||
+      saved ||
+      overlay ||
+      libraryOpen ||
+      selection.checking
+    ),
     run,
     setLoadError,
     setNotice,
@@ -1461,14 +1476,41 @@ function App() {
   useEffect(() => {
     const el = canvas.current!;
     let active = true;
-    const lost = () => setError('三维视口连接中断，请重新加载。');
+    let initializing = true;
+    const lost = (event: Event) => {
+      event.preventDefault();
+      if (!active) return;
+      const current = viewer.current;
+      if (current) {
+        current.cancelGesture();
+        current.setSpectator(false);
+        resumeCamera.current = current.capture();
+      }
+      setError('三维显示已中断。工程和已完成的修改仍保留，可在这里恢复视口。');
+    };
+    const restored = () => {
+      // Three restores its device objects in the same event. Rebind our
+      // textures and camera on the next frame, without replacing the session.
+      requestAnimationFrame(() => {
+        if (!active || !viewer.current) return;
+        viewer.current.restore(resumeCamera.current ?? viewer.current.capture());
+        resumeCamera.current = undefined;
+        markRenderer((n) => n + 1);
+        setRestarting(false);
+        setError(undefined);
+      });
+    };
+    el.addEventListener('webglcontextrestored', restored);
     el.addEventListener('webglcontextlost', lost);
     async function start() {
       try {
-        const result = await connect();
+        const result = connection ?? (await connect());
         if (!active) return;
-        viewer.current = createViewport(el, {
+        const next = createViewport(el, {
           ...build.events,
+          onRendererFallback: (message) => {
+            if (active) setRendererWarning(message);
+          },
           onPick: choose,
           onBlock: setBlock,
           onSelection: (...args) => selection.events.current.apply(...args),
@@ -1480,6 +1522,7 @@ function App() {
           onSpectator: (active, released) => setSpectator({ active, released }),
           onViewChange: setView,
           onCameraChange: (frame) => {
+            if (initializing) return;
             navigation.current?.(frame);
             const target = floorRef.current;
             if (!navigation.current || target.pin) target.follow(frame);
@@ -1498,38 +1541,59 @@ function App() {
           onTerrainStroke: (stroke) => terrainStrokeHandler.current(stroke),
           onTerrainFeedback: (stroke) => terrainFeedback.current(stroke),
         });
+        viewer.current = next;
+        if (attempt > 0) {
+          if (world) next.loadWorld(world.data, false, workplaneFor(world.data, world.slice));
+          else next.showParts(hidden, selected);
+          if (resumeCamera.current) next.restore(resumeCamera.current);
+          next.setSelection(range, selectedSummary ?? null, block ?? undefined);
+          next.setSpeed(speed);
+          resumeCamera.current = undefined;
+        }
+        initializing = false;
+        setRendererWarning(next.rendererFallback ?? '');
         setConnection(result);
+        markRenderer((n) => n + 1);
+        setError(undefined);
       } catch (err) {
         console.error(err);
-        if (active) setError('无法初始化引擎或三维视口，请检查桌面服务和 WebGL 2 支持。');
+        if (active)
+          setError(
+            err instanceof Error && err.message.includes('WebGL')
+              ? err.message
+              : '无法打开三维视口或连接引擎，请重试。',
+          );
+      } finally {
+        if (active) setRestarting(false);
       }
     }
     void start();
     return () => {
       active = false;
       el.removeEventListener('webglcontextlost', lost);
+      el.removeEventListener('webglcontextrestored', restored);
       viewer.current?.dispose();
       viewer.current = null;
     };
-  }, []);
+  }, [attempt]);
   useEffect(() => {
     viewer.current?.showGrid(grid);
-  }, [grid]);
+  }, [grid, ready]);
   useEffect(() => {
     viewer.current?.setLod(autoLod);
-  }, [autoLod]);
+  }, [autoLod, ready]);
   useEffect(() => {
     viewer.current?.setDisplay(display);
-  }, [display]);
+  }, [display, ready]);
   useLayoutEffect(() => {
     viewer.current?.setMode(mode);
-  }, [mode]);
+  }, [mode, ready]);
   useLayoutEffect(() => {
     viewer.current?.setBoxMode(
       boxing && !terrainMode && !pending && !busy,
       boxing ? selection.mode : 'replace',
     );
-  }, [boxing, terrainMode, pending, busy, selection.mode]);
+  }, [boxing, terrainMode, pending, busy, selection.mode, ready]);
   useLayoutEffect(() => {
     viewer.current?.setTerrainBrush(
       terrainMode && world && !activeTerrainPending && !busy
@@ -1549,6 +1613,7 @@ function App() {
         : null,
     );
   }, [
+    ready,
     terrainMode,
     world,
     activeTerrainPending,
@@ -1562,7 +1627,7 @@ function App() {
   ]);
   useEffect(() => {
     viewer.current?.showParts(hidden, selected);
-  }, [hidden, selected]);
+  }, [hidden, selected, ready]);
 
   // A shortcut immediately after the preview appears must see its token and pending
   // state. A passive effect can still be handling the previous frame on slow WebView2.
@@ -2642,6 +2707,7 @@ function App() {
           }}
         >
           <canvas
+            key={attempt}
             ref={canvas}
             onDoubleClick={(e) => {
               if (!annotation && !build.active && !terrainMode && !boxing)
@@ -2911,7 +2977,17 @@ function App() {
             <div className="notice" role="alert">
               <TriangleAlert />
               {error}
-              <button onClick={() => location.reload()}>重新加载</button>
+              <button
+                disabled={busy || restarting}
+                onClick={() => {
+                  if (viewer.current) resumeCamera.current = viewer.current.capture();
+                  setRestarting(true);
+                  setError(undefined);
+                  setAttempt((v) => v + 1);
+                }}
+              >
+                {connection ? '恢复三维视口' : '重新连接'}
+              </button>
             </div>
           ) : !ready ? (
             <div className="notice" role="status">
@@ -3102,7 +3178,12 @@ function App() {
         {ready && connection && (
           <>
             <Separator />
-            <span>WebGL 2</span>
+            <span
+              title={rendererWarning || undefined}
+              className={rendererWarning ? 'layout-warning' : undefined}
+            >
+              {rendererWarning ? 'WebGL 2 · 抗锯齿已关闭' : 'WebGL 2'}
+            </span>
             <Separator />
             <span>v{connection.info.engineVersion}</span>
           </>
@@ -3465,6 +3546,7 @@ function App() {
                   </p>
                 )}
                 <p>{error ?? (ready ? 'WebGL 2 · 视口已就绪' : '正在启动…')}</p>
+                {rendererWarning && <p>{rendererWarning}</p>}
               </>
             )}
           </Dialog>

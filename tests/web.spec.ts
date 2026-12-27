@@ -6,6 +6,61 @@ import { encodeExtra } from '../packages/client/src/archivox/extra';
 import { textureArchive } from './material-inputs';
 import { verifyFacadeFlow } from './facade-flow';
 
+test('renderer retries rejected contexts in place and retains the edit after a lost device', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const original = HTMLCanvasElement.prototype.getContext;
+    let denials = 3;
+    HTMLCanvasElement.prototype.getContext = function (
+      this: HTMLCanvasElement,
+      ...args: unknown[]
+    ) {
+      if (
+        this.getAttribute('aria-label') === '松林小屋三维示例' &&
+        args[0] === 'webgl2' &&
+        denials > 0
+      ) {
+        denials--;
+        return null;
+      }
+      return Reflect.apply(original, this, args);
+    } as typeof original;
+  });
+  await page.goto('/');
+  await expect(page.getByRole('alert')).toContainText('无法启动三维视口');
+  await page.getByRole('button', { name: '重新连接', exact: true }).click();
+  await expect(page.getByText('WebGL 2 · 抗锯齿已关闭')).toBeVisible();
+  await page.getByRole('button', { name: '体素示例', exact: true }).click();
+  const canvas = page.getByLabel('方块世界视口');
+  await expect(canvas).toBeVisible();
+  await page.getByLabel('切换视角').selectOption('top');
+  await page.keyboard.press('t');
+  const panel = page.getByRole('region', { name: '地形图层与雕刻' });
+  await expect(panel).toBeVisible();
+  const box = (await canvas.boundingBox())!;
+  await page.mouse.move(box.x + 0.48 * box.width, box.y + 0.52 * box.height);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 0.54 * box.width, box.y + 0.5 * box.height, { steps: 5 });
+  await page.mouse.up();
+  await expect(panel).toContainText('r1');
+  const lose = () =>
+    canvas.evaluate((el) => el.dispatchEvent(new Event('webglcontextlost', { cancelable: true })));
+  const status = page.getByRole('button', { name: '恢复三维视口', exact: true });
+  await lose();
+  await expect(status).toBeVisible();
+  await canvas.evaluate((el) => el.dispatchEvent(new Event('webglcontextrestored')));
+  await expect(status).toHaveCount(0);
+  await expect(page.getByLabel('切换视角')).toHaveValue('top');
+  await lose();
+  await status.click();
+  await expect(page.getByLabel('切换视角')).toHaveValue('top');
+  await expect(panel).toContainText('r1');
+  await expect(canvas).not.toHaveAttribute('data-renderer-fallback', /./);
+  await panel.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(panel.getByRole('list', { name: '地形图层列表' }).locator('li')).toHaveCount(0);
+});
+
 test('preview opens, redraws the scene and resets the camera', async ({ page }, testInfo) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
