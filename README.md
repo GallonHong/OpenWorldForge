@@ -4,6 +4,8 @@
 
 OpenWorldForge is an early-stage desktop editor for Minecraft worlds. Create and edit bounded projects, export Java or Bedrock structures, and browse supported world folders and .mcworld archives in a separate read-only view.
 
+**下一轮最高优先级 · [编辑器产品化重构](docs/ROADMAP.md#编辑器产品化重构)。** 暂缓新增独立功能，优先解决大地图加载、完整三维 LOD、主视口自由编辑与交互一致性。以[从打开存档到导出新世界](docs/prd/008-world-import-and-editing.md#产品化重构验收)的实际操作验收，各平台进度分别记录。
+
 > **从空白项目到可编辑街区。** 用 Ctrl/Cmd + N 新建工程，点「建造」拖铺方块。打开「选址与智能放置」比较仓库方案，或选「场景 → 街区示例 · 河湾街区」体验改线和恢复。见[使用指南](docs/EDITING.md)与[七轮集成结果](docs/qa/P1-22-28-WINDOWS.md)。
 
 > **P1-34 · 智能提取与个人素材库。** 在 Windows 桌面版「场景」菜单试用连排商街和靠墙书桌。支持层级识别、局部复核、批次续作和本机自动入库。查看[操作](docs/EDITING.md#智能提取建筑和内饰)、[算法与限制](docs/qa/P1-34-RECOGNITION.md)和 [MCP 接入](docs/qa/P1-34-MCP.md)。
