@@ -27,11 +27,14 @@ export function GroupPanel({ edit, selection: s, run, disabled }: Props) {
   const busy = disabled || s.busy;
   function transform(copy: boolean) {
     const motion = { delta, rotation, copy, kind: 'transform' as const };
-    if (!copy && !group) s.trackFirstGroup();
-    run({
-      action: 'group',
-      op: group ? { ...motion, id: group.id } : { ...motion, cells: s.selectedCells },
-    });
+    void s.dispatchGroup(
+      {
+        action: 'group',
+        op: group ? { ...motion, id: group.id } : { ...motion, cells: s.selectedCells },
+      },
+      group?.cells ?? s.selectedCells,
+      run,
+    );
   }
   const ready =
     !!n && (!!group || (s.canGroup && !matched)) && !busy && delta.every(Number.isSafeInteger);
@@ -57,7 +60,13 @@ export function GroupPanel({ edit, selection: s, run, disabled }: Props) {
         <button
           type="button"
           disabled={busy || !s.canGroup || !!matched}
-          onClick={() => run({ action: 'group', op: { kind: 'start', cells: s.selectedCells } })}
+          onClick={() =>
+            void s.dispatchGroup(
+              { action: 'group', op: { kind: 'start', cells: s.selectedCells } },
+              s.selectedCells,
+              run,
+            )
+          }
         >
           选区成组并编辑
         </button>

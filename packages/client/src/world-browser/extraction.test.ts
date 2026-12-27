@@ -5,6 +5,7 @@ import { it, vi, expect } from 'vitest';
 import { writeExtractionFixture } from '../../../../tests/world-extraction-fixture';
 import { writeWorldFixture } from '../../../../tests/world-browser-fixtures';
 import { DesktopWorld } from './desktop';
+import { groupBounds } from '../groups';
 import {
   parseBookmark,
   selectionSize,
@@ -95,6 +96,31 @@ it('scans beyond 3x3 without changing the active view and fingerprints a changed
         },
       };
     }
+    if (meta.prepareGroup) {
+      expect(meta.extract).toMatchObject({
+        observe: true,
+        geometry: true,
+        mode: 'lossless',
+        subtract: [],
+        bounds: street.bounds,
+      });
+      expect(meta.district).toHaveLength(2);
+      cancel?.abort();
+      return {
+        ...common,
+        observation: {
+          Ok: {
+            palette,
+            min: street.bounds[0],
+            size: [64, 2, 32],
+            mode: 'lossless',
+            holes: [],
+            blocked: [],
+            cells: Array.from({ length: 4096 }, (_, i) => [i, Number(i < 2048)]),
+          },
+        },
+      };
+    }
     requests.set('district', body);
     expect(meta.records).toHaveLength(9);
     expect(meta.district.map(([at]: [number[], number]) => at)).toEqual([
@@ -166,6 +192,16 @@ it('scans beyond 3x3 without changing the active view and fingerprints a changed
       for (const [key, bytes] of requests) {
         await writeFile(join(savedFrames, key + '.bin'), bytes, { flag: 'wx' });
       }
+    const n = ipc.mock.calls.length;
+    expect(await session.prepareGroup(view, old.bounds, signal)).toBeUndefined();
+    expect(ipc.mock.calls.length).toEqual(n);
+    const proof = await session.prepareGroup(view, street.bounds, signal);
+    expect(proof?.slice(0, 2)).toEqual(session.editorKey(view));
+    expect(proof?.[2]).toBeGreaterThan(session.editorKey(view)[1]);
+    cancel = new AbortController();
+    await expect(session.prepareGroup(view, street.bounds, cancel.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
     cancel = new AbortController();
     await expect(session.extract(view, street, cancel.signal)).rejects.toMatchObject({
       name: 'AbortError',
@@ -280,4 +316,22 @@ it('W07 reads all four real region records, accepts relocated input and rejects 
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
+});
+
+it('covers both the original group and the rotated destination at negative chunk edges', () => {
+  expect(
+    groupBounds(
+      {
+        action: 'group',
+        op: { kind: 'transform', delta: [-4, 2, 6], rotation: 270, id: 1, copy: false },
+      },
+      [
+        [-15, 64, 0],
+        [2, 68, 3],
+      ],
+    ),
+  ).toEqual([
+    [-19, 64, 0],
+    [2, 70, 23],
+  ]);
 });

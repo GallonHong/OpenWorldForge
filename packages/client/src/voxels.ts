@@ -168,7 +168,8 @@ export async function editWorld(
   action: EditAction,
   material?: MaterialSelectionRecord,
 ) {
-  return parsePreview(await invoke('voxel_edit', { token, action, material }));
+  const scope = action.action === 'group' ? action.scope : undefined;
+  return parsePreview(await invoke('voxel_edit', { token, action, material, scope }));
 }
 export async function createProject(intent: ProjectCreateIntent, token?: number, folder?: string) {
   const v = parsePreview(await invoke('create_project', { intent, token, folder }));

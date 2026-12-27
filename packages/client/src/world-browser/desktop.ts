@@ -11,6 +11,7 @@ import {
   type ObservedWindow,
   type Extracted,
   type ExtractionSelection,
+  type ExtractionBox,
   type WorldExtraction,
   type WindowBookmark,
 } from './extraction';
@@ -601,6 +602,7 @@ export class DesktopWorld {
     signal: AbortSignal,
     observe: boolean,
     expected?: string,
+    prepareGroup = false,
   ) {
     selectionSize(selection);
     const published = this.published;
@@ -626,6 +628,7 @@ export class DesktopWorld {
         center,
         records,
         district,
+        ...(prepareGroup ? { prepareGroup: true } : {}),
         mesh: false,
         extract: {
           bounds: selection.bounds,
@@ -648,6 +651,30 @@ export class DesktopWorld {
     )
       throw new Error('单栋提取结果已过期');
     return { reply, fingerprint };
+  }
+
+  /** Stage only original pages decoded by the native browser. No caller-supplied
+   * mask, palette or voxel list is accepted as evidence of a source page. */
+  async prepareGroup(
+    view: BrowserView,
+    bounds: ExtractionBox,
+    signal: AbortSignal,
+  ): Promise<[number, number, number] | undefined> {
+    signal.throwIfAborted();
+    const key = this.editorKey(view);
+    const selection: ExtractionSelection = {
+      bounds,
+      subtract: [],
+      mode: 'lossless',
+      geometry: true,
+    };
+    if (!outsideWindow(view.center, selection)) return;
+    const { reply } = await this.readSelection(view, selection, signal, true, undefined, true);
+    signal.throwIfAborted();
+    const response = reply.observation!;
+    if ('Err' in response) throw new Error(response.Err);
+    validateObservation(response.Ok, selection);
+    return [...key, reply.generation];
   }
 
   async observe(view: BrowserView, selection: ExtractionSelection, signal: AbortSignal) {

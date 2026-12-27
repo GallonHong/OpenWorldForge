@@ -40,7 +40,8 @@ pub async fn edit_world_window(
         } else {
             None
         };
-        let (editor, preview) = Editor::world_window(previous, source, center, volume)?;
+        let (mut editor, preview) = Editor::world_window(previous, source, center, volume)?;
+        editor.bind_world_window(window_key);
         *guard = Some(editor);
         Ok::<_, &'static str>(preview)
     })

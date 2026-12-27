@@ -69,6 +69,13 @@ pub(super) struct Reply {
 }
 
 impl Request {
+    pub(super) fn group_request(&self) -> bool {
+        self.observe
+            && self.geometry
+            && matches!(self.mode, Some(Mode::Lossless))
+            && self.subtract.is_empty()
+    }
+
     pub(super) fn evaluate(
         self,
         world: &Volume,

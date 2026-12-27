@@ -202,17 +202,20 @@ async fn terrain_feedback(
 }
 #[tauri::command]
 async fn voxel_edit(
+    browser: tauri::State<'_, owf_session::world_browser::Browser>,
+    scope: Option<[u64; 3]>,
     workspace: tauri::State<'_, Workspace>,
     token: u64,
     action: Action,
     material: Option<owf_session::block_eligibility::Material>,
 ) -> Result<owf_session::voxels::Preview, String> {
     let handle = workspace.inner().clone();
+    let browser = browser.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut guard = handle.lock().map_err(|_| "工作区不可用")?;
         let editor = guard.as_mut().ok_or("请先打开方块场景")?;
         editor
-            .run_interactive(token, action, material)
+            .run_window_action(token, action, material, &browser, scope)
             .map_err(|error| match editor.instance_conflict() {
                 Some([x, y, z]) => format!("{error}（{x}, {y}, {z}）"),
                 None => error.to_owned(),

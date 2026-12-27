@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AssetLibraryStore, EditStatus, XYZ } from '@owf/client';
-import { selectionOwner } from '../../../../packages/client/src/groups';
+import {
+  selectionOwner,
+  groupBounds,
+  type GroupAction,
+} from '../../../../packages/client/src/groups';
 import type { SmartSelection } from '@owf/viewport';
 import { pos } from '../../../../packages/client/src/extraction';
 import {
@@ -44,6 +48,10 @@ export type EditorSelectionInput = {
   edit?: Pick<EditStatus, 'groups' | 'cursor' | 'pending' | 'activeGroup'>;
   enabled: boolean;
   observe: Reader;
+  prepareGroup?: (
+    bounds: [XYZ, XYZ],
+    signal: AbortSignal,
+  ) => Promise<[number, number, number] | undefined>;
   limits?: Limits;
   finiteBlueprint?: boolean;
   library?: AssetLibraryStore;
@@ -168,6 +176,27 @@ export function useEditorSelection(options: EditorSelectionInput) {
     [options.revision],
   );
 
+  async function dispatchGroup(
+    action: GroupAction,
+    cells: XYZ[],
+    send: (a: GroupAction) => unknown,
+  ) {
+    const { prepareGroup, sourceKey, revision } = opts.current;
+    if (prepareGroup) {
+      const ready = await run('正在核对分组与目标位置的原始区块', async (signal) => {
+        const scope = await prepareGroup(groupBounds(action, cells), signal);
+        if (scope) action = { ...action, scope };
+      });
+      if (!ready) return;
+      if (sourceKey !== opts.current.sourceKey || revision !== opts.current.revision) {
+        say('工程已改变，请重新核对分组');
+        return;
+      }
+    }
+    if (action.op.kind === 'transform' && !action.op.copy && action.op.id === undefined)
+      trackFirstGroup();
+    send(action);
+  }
   function trackFirstGroup() {
     const cursor = opts.current.edit?.cursor,
       mark = present.current?.mark;
@@ -601,7 +630,7 @@ export function useEditorSelection(options: EditorSelectionInput) {
   );
   return {
     mode,
-    trackFirstGroup,
+    dispatchGroup,
     canGroup:
       !!frame &&
       !busy &&

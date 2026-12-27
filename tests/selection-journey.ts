@@ -1,3 +1,10 @@
+import { Int8, Int32, write } from '../packages/client/node_modules/nbtify/dist/index.js';
+import { writeWorldFixture } from './world-browser-fixtures';
+
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
 import { expect, type Page } from '@playwright/test';
 import { createSchematic, encodeSchematic } from '../packages/client/src/archivox';
 export async function verifySelectionJourney(page: Page, root: string) {
@@ -193,5 +200,108 @@ export async function verifySelectionJourney(page: Page, root: string) {
   await b('作为局部素材').click();
   await b('确认选区').click();
   await expect(b('加入素材库')).toBeEnabled();
+  expect(errors).toEqual([]);
+}
+
+async function longShop(known: boolean) {
+  const chunks = new Map<string, Buffer>();
+  for (let cx = -2; cx <= 1; cx++)
+    for (let cz = -1; cz <= 1; cz++) {
+      const data = new BigInt64Array(256);
+      for (let local = 0; local < 16; local++)
+        for (let z = 0; z < 16; z++)
+          for (let y = 0; y <= 6; y++) {
+            const x = 16 * cx + local;
+            const solid =
+              cz === 0 &&
+              Math.abs(x) <= 18 &&
+              z >= 4 &&
+              z <= 12 &&
+              (y === 6 || Math.abs(x) === 18 || z === 4 || z === 12) &&
+              !(z === 4 && x === 0 && y <= 2);
+            const id = y === 0 ? 1 : solid ? 2 : 0;
+            if (id) data[16 * y + z] = data[16 * y + z]! | (BigInt(id) << BigInt(4 * local));
+          }
+      const payload = await write(
+        {
+          DataVersion: new Int32(3465),
+          Status: 'minecraft:full',
+          xPos: new Int32(cx),
+          zPos: new Int32(cz),
+          sections: [
+            ...(known
+              ? [
+                  { Y: new Int8(3), block_states: { palette: [{ Name: 'minecraft:air' }] } },
+                  { Y: new Int8(5), block_states: { palette: [{ Name: 'minecraft:air' }] } },
+                ]
+              : []),
+            {
+              Y: new Int8(4),
+              block_states: {
+                palette: ['air', 'stone', 'oak_planks'].map((id) => ({ Name: 'minecraft:' + id })),
+                data,
+              },
+            },
+          ],
+          block_entities: [],
+        },
+        { endian: 'big', rootName: '', compression: 'deflate' },
+      );
+      const record = Buffer.alloc(payload.length + 5);
+      record.writeUInt32BE(payload.length + 1);
+      record[4] = 2;
+      record.set(payload, 5);
+      chunks.set(cx + ',' + cz, record);
+    }
+  return chunks;
+}
+// Thirty-seven blocks across X=-18..18. The west wall lies outside
+// the published CX=-1..1 foreground. The spare sections can be omitted
+// to verify automatic context trimming without inventing missing air.
+export async function verifyWorldSelection(page: Page, root: string, known = true) {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const original = async () => {
+    const h = createHash('sha256');
+    for (const name of ['level.dat', 'region/r.-1.0.mca', 'region/r.0.0.mca'])
+      h.update(await readFile(join(root, name)));
+    return h.digest('hex');
+  };
+  const b = (name: string) => page.getByRole('button', { name, exact: true });
+  const f = (name: string) => page.getByLabel(name, { exact: true });
+  await writeWorldFixture(root, 1024, await longShop(known));
+  const hash = await original();
+  await b('打开世界').click();
+  await page.locator('[data-world-folder]').setInputFiles(root);
+  await expect(f('主世界地图')).toBeVisible();
+  await f('世界 X').fill('0');
+  await f('世界 Z').fill('8');
+  await b('进入三维').click();
+  await expect(f('方块世界视口')).toBeVisible();
+  await b('智能选择').click();
+  await f('切换视角').selectOption('top');
+  await f('方块世界视口').click();
+  const status = page.locator('.editor-selection-actions [role="status"]').first();
+  await expect(status).toContainText('已补读', { timeout: 5000 });
+  await expect(status).toContainText('1104 格');
+  await expect(b('确认选区')).toBeEnabled({ timeout: 5000 });
+  await b('确认选区').click();
+  await b('选区成组并编辑').click();
+  const groups = page.getByRole('region', { name: '独立分组', exact: true });
+  await expect(groups).toContainText('退出组编辑', { timeout: 10000 });
+  await expect(groups.getByLabel('操作对象')).toHaveValue('1');
+  await groups.getByLabel('沿 Y 移动').fill('1');
+  await groups.getByRole('button', { name: '预览移动或旋转' }).click();
+  await b('应用修改').click();
+  await expect(status).toContainText('已按独立组更新选区');
+  await expect(status).toContainText('1104 格');
+  await b('撤销').click();
+  await expect(status).toContainText('已恢复原选区和手动修正');
+  await expect(groups.getByLabel('操作对象')).toHaveValue('1');
+  await b('撤销').click();
+  await expect(groups.getByLabel('操作对象')).toHaveValue('0');
+  await b('重做').click();
+  await expect(groups.getByLabel('操作对象')).toHaveValue('1');
+  expect(await original()).toBe(hash);
   expect(errors).toEqual([]);
 }

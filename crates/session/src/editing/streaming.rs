@@ -4,7 +4,9 @@
 use super::*;
 use owf_world::grid::join;
 use std::sync::Arc;
+mod group_pages;
 pub mod synchronize;
+pub(crate) use group_pages::GroupPages;
 
 type Point = [i32; 3];
 type Chunk = [i32; 2];
@@ -282,6 +284,8 @@ pub(super) struct Document {
     pages: BTreeMap<Point, Arc<Page>>,
     origins: Vec<Chunk>,
     cost: usize,
+    binding: Option<[u64; 2]>,
+    pending_scope: Option<[u64; 3]>,
 }
 
 #[derive(Deserialize)]
@@ -312,6 +316,8 @@ impl Document {
             pages: BTreeMap::new(),
             origins: Vec::new(),
             cost: 0,
+            binding: None,
+            pending_scope: None,
         })
     }
     pub(super) fn decode(bytes: &[u8]) -> Result<Option<Self>> {
@@ -369,8 +375,10 @@ impl Document {
         {
             return Err("修改依赖未读取的原始方块");
         }
-        if self.origins.contains(&self.center) {
-            return Ok(());
+        // A previous group can have backed up just one section in this
+        // column. On an actual visit capture every newly observed neighbour.
+        if !self.origins.contains(&self.center) && self.origins.len() >= PAGE_LIMIT {
+            return Err("世界备份区域已满");
         }
         // Capture neighbouring sections too, for seams, support and entrances.
         let mut extra = Vec::new();
@@ -394,7 +402,9 @@ impl Document {
         }
         self.cost = cost;
         self.pages.extend(extra);
-        self.origins.push(self.center);
+        if !self.origins.contains(&self.center) {
+            self.origins.push(self.center);
+        }
         Ok(())
     }
     pub(super) fn encode(&self, base: &Volume) -> Result<Vec<u8>> {
@@ -546,6 +556,8 @@ impl Editor {
             (Document::new(source, center)?, History::default())
         };
         doc.center = center;
+        doc.binding = None;
+        doc.pending_scope = None;
         let base = match volume {
             Some(fresh) => doc.combine(fresh)?,
             None => doc.restore()?,

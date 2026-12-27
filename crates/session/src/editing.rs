@@ -1036,6 +1036,33 @@ impl Editor {
                     && world.max[1] >= low
                     && world.min[1] <= high),
         )?;
+        // Validate all fallible projections before changing backups, the mesh
+        // cache or the redo branch. A failed group move must remain retryable.
+        let groups = groups::summaries(&next)?;
+        let entities = if next.cursor != self.history.cursor {
+            let mut rebuilt = self.base_entities.clone();
+            let keep = next.cursor.min(self.history.cursor);
+            let append = (next.cursor > self.history.cursor).then_some(&effect);
+            for eff in self.effects[..keep].iter().chain(append) {
+                for (at, payload) in &eff.entity_writes {
+                    match payload {
+                        Some(p) => {
+                            rebuilt.insert(*at, p.clone());
+                        }
+                        None => {
+                            rebuilt.remove(at);
+                        }
+                    }
+                }
+            }
+            let total_bytes: usize = rebuilt.values().map(entity::EntityPayload::byte_len).sum();
+            if total_bytes > entity::MAX_TOTAL_ENTITY_BYTES {
+                return Err("方块实体累计数据超过 8 MiB 预算");
+            }
+            Some(rebuilt)
+        } else {
+            None
+        };
         if next.revision != self.history.revision
             && let Some(doc) = self.stream.as_mut()
         {
@@ -1049,26 +1076,8 @@ impl Editor {
                 self.effects.truncate(self.history.cursor);
                 self.effects.push(effect);
             }
-            if next.cursor != self.history.cursor {
-                let mut rebuilt = self.base_entities.clone();
-                for eff in &self.effects[..next.cursor] {
-                    for (at, payload) in &eff.entity_writes {
-                        match payload {
-                            Some(p) => {
-                                rebuilt.insert(*at, p.clone());
-                            }
-                            None => {
-                                rebuilt.remove(at);
-                            }
-                        }
-                    }
-                }
-                let total_bytes: usize =
-                    rebuilt.values().map(entity::EntityPayload::byte_len).sum();
-                if total_bytes > entity::MAX_TOTAL_ENTITY_BYTES {
-                    return Err("方块实体累计数据超过 8 MiB 预算");
-                }
-                self.live_entities = rebuilt;
+            if let Some(entities) = entities {
+                self.live_entities = entities;
             }
             self.current = world;
         }
@@ -1076,7 +1085,6 @@ impl Editor {
         if let Some(snapshot) = copied {
             self.clipboard = Some(snapshot);
         }
-        let groups = groups::summaries(&next)?;
         active_group = active_group.filter(|id| groups.iter().any(|g| g.id == *id));
         result.edit = Some(Status {
             groups,

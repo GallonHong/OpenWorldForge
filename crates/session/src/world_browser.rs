@@ -49,6 +49,8 @@ struct Query {
     /// Extra Java records after the exact published-window byte prefix.
     /// An empty list requests a wider pull from a pinned Bedrock index.
     district: Option<Vec<(Coord, usize)>>,
+    #[serde(rename = "prepareGroup", default)]
+    prepare_group: bool,
     extract: Option<extraction::Request>,
 }
 #[derive(Serialize)]
@@ -104,6 +106,7 @@ struct State {
     cancelled: u64,
     district_generation: u64,
     district_cancelled: bool,
+    prepared: Option<crate::editing::streaming::GroupPages>,
     published: Option<Published>,
     active: Option<(u64, Option<Arc<BedrockIndex>>)>,
 }
@@ -154,6 +157,7 @@ impl Browser {
                 .clone(),
             None => None,
         };
+        state.prepared = None;
         state.generation = generation;
         Ok(db)
     }
@@ -166,6 +170,7 @@ impl Browser {
         let mut s = self.lock()?;
         if generation == s.district_generation {
             s.district_cancelled = true;
+            s.prepared = None;
             return Ok(());
         }
         s.cancelled = s.cancelled.max(generation);
@@ -175,6 +180,7 @@ impl Browser {
             .is_some_and(|(token, _)| *token == generation)
         {
             s.published = None;
+            s.prepared = None;
             s.active = None;
         }
         Ok(())
@@ -184,6 +190,7 @@ impl Browser {
         if s.active.as_ref().is_some_and(|(k, _)| *k == token) {
             s.published = None;
             s.active = None;
+            s.prepared = None;
             s.cancelled = s.cancelled.max(s.generation);
         }
         Ok(())
@@ -261,6 +268,9 @@ impl Browser {
         }
         if query.district.is_some() {
             return self.district(query, body);
+        }
+        if query.prepare_group {
+            return Err("分组补读需要街区选区");
         }
         let Query {
             generation,

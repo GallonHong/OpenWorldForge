@@ -3,6 +3,7 @@ import type { EditStatus, XYZ } from './voxels';
 export type EditGroup = { id: number; cells: XYZ[] };
 export type GroupAction = {
   action: 'group';
+  scope?: [number, number, number];
   op:
     | { kind: 'enter'; id: number }
     | { kind: 'start'; cells: XYZ[] }
@@ -61,4 +62,28 @@ export function selectionOwner(groups: readonly EditGroup[] | undefined, cells: 
   return groups.find(
     (g) => g.cells.length === cells.length && g.cells.every((p) => positions.has(p.join(','))),
   );
+}
+
+export function groupBounds(action: GroupAction, cells: readonly XYZ[]): [XYZ, XYZ] {
+  if (!cells.length) throw Error('请先选择分组成员');
+  const min: XYZ = [...cells[0]!],
+    max: XYZ = [...cells[0]!];
+  for (const p of cells)
+    for (const i of [0, 1, 2] as const) {
+      min[i] = Math.min(min[i], p[i]);
+      max[i] = Math.max(max[i], p[i]);
+    }
+  const op = action.op;
+  if (op.kind === 'transform') {
+    const swap = op.rotation === 90 || op.rotation === 270;
+    const low = [...min],
+      high = [...max];
+    for (const i of [0, 1, 2] as const) {
+      const j = swap ? 2 - i : i,
+        at = low[i]! + op.delta[i];
+      min[i] = Math.min(min[i], at);
+      max[i] = Math.max(max[i], at + high[j]! - low[j]!);
+    }
+  }
+  return [min, max];
 }

@@ -1,9 +1,34 @@
 //! A district pull has its own generation. The interactive 3x3 window, its
 //! byte comparison and its tile cache remain available after success or failure.
 use super::*;
+use crate::editing::streaming::GroupPages;
 use owf_world::tools::Box3i;
 
 impl Browser {
+    /// Called with the workspace already locked. Only a successful preview
+    /// keeps its receipt for a subsequent commit; it is never serialized.
+    pub(crate) fn with_group_pages<T>(
+        &self,
+        [token, window, generation]: [u64; 3],
+        keep: bool,
+        f: impl FnOnce(&GroupPages) -> Result<T>,
+    ) -> Result<T> {
+        let mut s = self.lock()?;
+        if s.district_generation != generation
+            || s.district_cancelled
+            || !s.active.as_ref().is_some_and(|(k, _)| *k == token)
+            || !s.published.as_ref().is_some_and(|p| p.generation == window)
+        {
+            return Err("分组来源或窗口已改变，请取消预览后重新选择");
+        }
+        let pages = s.prepared.as_ref().ok_or("分组补读已失效，请重新操作")?;
+        let result = f(pages);
+        if result.is_ok() && !keep {
+            s.prepared = None;
+        }
+        result
+    }
+
     pub(super) fn district(&self, query: Query, mut body: &[u8]) -> Result<Snapshot> {
         let Query {
             generation,
@@ -13,9 +38,13 @@ impl Browser {
             records,
             district,
             extract,
+            prepare_group,
             ..
         } = query;
         let req = extract.ok_or("街区读取需要提取选区")?;
+        if prepare_group && !req.group_request() {
+            return Err("分组必须核对完整原始选区");
+        }
         let extra = district.ok_or("街区读取缺少区块清单")?;
         let [min, max] = req.bounds;
         let bounds = Box3i::new(min, max).map_err(|_| "街区选区坐标倒置")?;
@@ -54,6 +83,7 @@ impl Browser {
             }) {
                 return Err("窗口或原始来源已变化，请刷新后重新提取");
             }
+            s.prepared = None;
             s.district_generation = generation;
             s.district_cancelled = false;
             (db, s.generation)
@@ -88,6 +118,7 @@ impl Browser {
             return Err("街区区块记录有尾随数据");
         }
         let mut combined = Volume::new(if db.is_some() { "bedrock" } else { "java" });
+        let mut group = prepare_group.then(|| GroupPages::new(bounds, combined.source));
         // At most nine disjoint windows. Only the selection survives each pass.
         for z in (lo[1]..=hi[1]).step_by(3) {
             for x in (lo[0]..=hi[0]).step_by(3) {
@@ -114,6 +145,16 @@ impl Browser {
                         .intersection(bounds)
                         .ok_or("街区与选区不相交")?;
                 merge(&mut combined, &window.volume, region, &cancelled)?;
+                if let Some(group) = &mut group {
+                    if window
+                        .tiles
+                        .iter()
+                        .any(|tile| tile.diagnostic == Some(BedrockIndex::DUPLICATE_ENTITY))
+                    {
+                        return Err("区域内存在冲突方块实体，无法安全分组");
+                    }
+                    group.include(&window.volume, region, &cancelled)?;
+                }
             }
         }
         // Resolve all holes, paired entities, local NBT origins and the aggregate
@@ -121,6 +162,19 @@ impl Browser {
         let result = req.evaluate(&combined, None, cancelled);
         if cancelled() {
             return Err(CANCELLED);
+        }
+        if let Some(pages) = group
+            && matches!(result.observation, Some(Ok(_)))
+        {
+            let mut s = self.lock()?;
+            if s.generation != view
+                || s.district_generation != generation
+                || s.district_cancelled
+                || !s.active.as_ref().is_some_and(|(k, _)| *k == token)
+            {
+                return Err(CANCELLED);
+            }
+            s.prepared = Some(pages);
         }
         Ok(Snapshot {
             token,
