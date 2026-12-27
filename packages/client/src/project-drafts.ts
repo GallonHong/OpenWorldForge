@@ -55,6 +55,24 @@ export async function draftInput(entry: DraftEntry): Promise<VoxelInput> {
   return { ...input, draftKey: entry.key, draftStamp: entry.stamp };
 }
 
+function draftName(name: string) {
+  return Array.from(
+    name
+      .split(/[\\/]/)
+      .at(-1)
+      ?.replace(/[\x00-\x1f:/\\]/g, ' ')
+      .trim() || '未命名工程',
+  )
+    .slice(0, 128)
+    .join('');
+}
+
+export type FirstWrite = () => Promise<{
+  key: string;
+  name: string;
+  accept: (entry: DraftEntry) => void;
+}>;
+
 export class DraftWriter {
   private last?: number;
   private stamp?: number;
@@ -76,6 +94,26 @@ export class DraftWriter {
   update(input: DraftSource) {
     if (!this.latest.edit && input.edit && !input.edit.dirty) this.last = input.edit.revision;
     this.latest = input;
+  }
+  async firstWrite() {
+    const { sourceKey, name, edit } = this.latest;
+    if (!sourceKey || !edit || edit.revision !== 0 || this.ignored)
+      throw Error('工作副本已变化，请重新选择');
+    const key = await (this.key ??= draftKey(sourceKey));
+    if (this.ignored || sourceKey !== this.latest.sourceKey)
+      throw Error('工作副本已变化，请重新选择');
+    return {
+      key,
+      name: draftName(name),
+      accept: (entry: DraftEntry) => {
+        if (this.ignored || sourceKey !== this.latest.sourceKey) return;
+        if (!valid(entry) || entry.key !== key || entry.revision !== 1)
+          throw Error('首次修改的草稿回执无效');
+        this.stamp = entry.stamp;
+        this.last = entry.revision;
+        this.onSaved(entry);
+      },
+    };
   }
   invalidate() {
     this.ignored = true;
@@ -118,20 +156,11 @@ export class DraftWriter {
       try {
         const key = await (this.key ??= draftKey(sourceKey));
         if (this.ignored) return false;
-        const clean = Array.from(
-          name
-            .split(/[\\/]/)
-            .at(-1)
-            ?.replace(/[\x00-\x1f:/\\]/g, ' ')
-            .trim() || '未命名工程',
-        )
-          .slice(0, 128)
-          .join('');
         const result = await invoke<DraftEntry>('save_draft', {
           token,
           revision,
           key,
-          name: clean,
+          name: draftName(name),
           expected: this.stamp,
         });
         if (this.ignored) return false;

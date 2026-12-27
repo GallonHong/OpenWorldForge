@@ -168,9 +168,25 @@ export async function editWorld(
   token: number,
   action: EditAction,
   material?: MaterialSelectionRecord,
+  firstWrite?: import('./project-drafts').FirstWrite,
 ) {
   const scope = action.action === 'group' ? action.scope : undefined;
-  return parsePreview(await invoke('voxel_edit', { token, action, material, scope }));
+  const first = await firstWrite?.();
+  const draft = first ? { key: first.key, name: first.name } : undefined;
+  const result = await invoke('voxel_edit', { token, action, material, scope, draft });
+  if (
+    first &&
+    result &&
+    typeof result === 'object' &&
+    'firstDraft' in result &&
+    'preview' in result
+  ) {
+    const preview = parsePreview(result.preview);
+    if (preview.edit?.revision !== 1) throw Error('首次修改回执与工作副本不符');
+    first.accept(result.firstDraft as import('./project-drafts').DraftEntry);
+    return preview;
+  }
+  return parsePreview(result);
 }
 export async function createProject(intent: ProjectCreateIntent, token?: number, folder?: string) {
   const v = parsePreview(await invoke('create_project', { intent, token, folder }));

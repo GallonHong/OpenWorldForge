@@ -1036,7 +1036,12 @@ function App() {
   }
   async function performEdit(action: EditAction, material?: MaterialSelectionRecord) {
     if (!edit || !world) return;
-    const data = await editWorld(edit.token, action, material);
+    const data = await editWorld(
+      edit.token,
+      action,
+      material,
+      edit.worldProject && edit.revision === 0 ? drafts.firstWrite : undefined,
+    );
     if (data.edit && action.action !== 'undo' && action.action !== 'redo')
       history.current.recorded(edit, data.edit);
     if (action.action === 'hotbar') {

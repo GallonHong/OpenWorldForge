@@ -109,7 +109,11 @@ export function useProjectDrafts(input: DraftSource) {
       if (mounted.current) setRemoving(false);
     }
   }
-  return { status, error, listError, busy, removing, flush, entries, discard, refresh };
+  const firstWrite = useCallback(async () => {
+    if (!writer.current) throw Error('工作副本尚未就绪，请重试');
+    return writer.current.firstWrite();
+  }, []);
+  return { status, error, listError, busy, removing, flush, entries, discard, refresh, firstWrite };
 }
 export function RecentDrafts({
   drafts: d,
