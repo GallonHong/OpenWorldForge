@@ -379,3 +379,100 @@ fn bedrock_window_uses_native_tree_and_water_states() {
     );
     assert_eq!(count(&lake, "minecraft:water"), cells(&lake).len());
 }
+
+fn spruce() -> Value {
+    json!({"assetId":"local-spruce","name":"云杉","version":2,"digest":"spruce-v2","palette":["minecraft:spruce_log[axis=y]","minecraft:spruce_leaves[distance=1,persistent=true,waterlogged=false]"],"blocks":[[0,0,0,0],[0,1,0,0],[0,2,0,1],[1,2,0,1],[-1,2,0,1]]})
+}
+fn forest_brush(area: Value, erase: bool, path: Value, radius: u8) -> Value {
+    json!({"action":"terrain","op":{"op":"forestBrush","area":area,"samples":path,"radius":radius,"erase":erase}})
+}
+fn commit_if_needed(editor: &mut Editor, op: Value) -> Value {
+    let p = run(editor, op);
+    if p["pending"].as_u64().unwrap() > 0 {
+        run(editor, json!({"action":"commit"}))
+    } else {
+        p
+    }
+}
+#[test]
+fn brush_regenerates_pinned_local_spruce_without_library_after_reopen() {
+    let mut e = open(ground());
+    let shape = json!({"name":"手刷云杉林","recipe":{"kind":"forest","density":100},"seed":7,"outline":[],"feather":2,"tree":spruce()});
+    let full = run(
+        &mut e,
+        forest_brush(shape, false, json!([[-8, 8], [8, 8]]), 5),
+    );
+    assert_eq!(full["revision"], 1, "{}", full["warning"]);
+    assert_eq!(full["pending"], 0);
+    assert!(count(&full, "minecraft:spruce_log") >= 8);
+    let p = full["worldProject"]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b[1] == "minecraft:spruce_log")
+        .unwrap();
+    let at = json!([p[0][0], p[0][2]]);
+    let pinned = commit_if_needed(
+        &mut e,
+        json!({"action":"terrain","op":{"op":"retainTree","at":at}}),
+    );
+    assert_eq!(
+        pinned["terrain"]["saplings"][0]["tree"]["assetId"],
+        "local-spruce"
+    );
+    let deleted = apply(
+        &mut e,
+        json!({"action":"terrain","op":{"op":"deleteArea","id":1}}),
+    );
+    assert_eq!(count(&deleted, "minecraft:spruce_log"), 2);
+    let bytes = e.export(e.token()).unwrap();
+    let (mut reopened, _) = Editor::open(bytes, i32::MIN, i32::MAX).unwrap();
+    let moved = apply(
+        &mut reopened,
+        json!({"action":"terrain","op":{"op":"moveTree","at":at,"to":[12,7]}}),
+    );
+    assert_eq!(moved["terrain"]["pins"], json!([[12, 7]]));
+    assert_eq!(count(&moved, "minecraft:spruce_leaves"), 3);
+    let undo = run(&mut reopened, json!({"action":"undo"}));
+    assert_eq!(undo["terrain"]["pins"], json!([at]));
+}
+
+#[test]
+fn erased_walkway_survives_density_and_seed_changes_and_invalid_assets_are_rejected() {
+    let mut e = open(ground());
+    let base = area(json!({"kind":"forest","density":70}));
+    let grown = apply(&mut e, base);
+    let edited = run(
+        &mut e,
+        forest_brush(
+            grown["terrain"]["areas"][0].clone(),
+            true,
+            json!([[0, 2], [0, 13]]),
+            2,
+        ),
+    );
+    assert_eq!(edited["pending"], 0);
+    let mut changed = edited["terrain"]["areas"][0].clone();
+    changed["seed"] = json!(21);
+    changed["recipe"]["density"] = json!(100);
+    let denser = apply(
+        &mut e,
+        json!({"action":"terrain","op":{"op":"putArea","area":changed}}),
+    );
+    assert!(
+        denser["worldProject"]["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b[0][0].as_i64().unwrap().abs() > 1 || b[1] == "minecraft:air")
+    );
+    let mut invalid = spruce();
+    invalid["blocks"][2][1] = json!(10);
+    let token = e.token();
+    let bad = serde_json::from_value(
+        json!({"action":"terrain","op":{"op":"tree","at":[9,6],"remove":false,"tree":invalid}}),
+    )
+    .unwrap();
+    assert!(e.run(token, bad).is_err());
+    assert_eq!(token, e.token());
+}

@@ -4,7 +4,7 @@ use super::*;
 use crate::{block_eligibility::default_material, landscape_mesh};
 use owf_world::{
     landscape::{self, LandscapeKind, LandscapeLayer, LandscapeSample},
-    regions::{Boundary, Region},
+    regions::{Boundary, Region, RegionSample},
 };
 use std::collections::BTreeMap;
 
@@ -23,6 +23,10 @@ pub enum Recipe {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Area {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) tree: Option<TreeAsset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    painted: Vec<[i32; 3]>,
     #[serde(default)]
     pub id: u64,
     name: String,
@@ -32,8 +36,80 @@ pub struct Area {
     recipe: Recipe,
 }
 
+#[derive(Clone)]
+struct Mask {
+    polygon: Option<Region>,
+    painted: BTreeMap<Xz, bool>,
+}
+impl Mask {
+    fn sample(&self, p: Xz) -> RegionSample {
+        match self.painted.get(&p) {
+            Some(true) => RegionSample {
+                inside: true,
+                weight: 1.,
+                distance: 1.,
+            },
+            Some(false) => RegionSample::default(),
+            None => self
+                .polygon
+                .as_ref()
+                .map(|r| r.sample(p))
+                .unwrap_or_default(),
+        }
+    }
+}
+
 impl Area {
-    fn region(&self) -> Result<Region> {
+    pub(super) fn paint(&mut self, samples: &[[f64; 2]], radius: f64, erase: bool) -> Result<()> {
+        if !matches!(self.recipe, Recipe::Forest { .. })
+            || !(0.5..=16.).contains(&radius)
+            || self.painted.len() > 16384
+        {
+            return Err("林区笔刷半径为 0.5 至 16 格");
+        }
+        let stroke = Stroke::new(
+            [0, 0],
+            [0, 0],
+            radius,
+            1.,
+            Falloff::Linear,
+            Blend::Offset(1.),
+        )
+        .map_err(|_| "林区笔刷参数无效")?;
+        let mask = Trail::new(LayerOp::Stroke(stroke), samples)
+            .map_err(|_| "林区路径需要 1 至 4096 个点")?;
+        let cells = LayerOp::Trail(mask)
+            .dependencies(Budget::new(65_536, 16_384))
+            .map_err(|_| "林区笔刷超出预算，请缩小范围")?;
+        let mut map: BTreeMap<_, _> = self
+            .painted
+            .iter()
+            .map(|&[x, z, on]| ([x, z], on))
+            .collect();
+        for p in cells {
+            map.insert(p, i32::from(!erase));
+        }
+        self.painted = map.into_iter().map(|([x, z], on)| [x, z, on]).collect();
+        Ok(())
+    }
+    fn region(&self) -> Result<Mask> {
+        if self.painted.len() > 16384
+            || (!self.painted.is_empty() && !matches!(self.recipe, Recipe::Forest { .. }))
+        {
+            return Err("笔刷蒙版仅用于林区，最多 16,384 列");
+        }
+        let mut painted = BTreeMap::new();
+        for &[x, z, on] in &self.painted {
+            if !matches!(on, 0 | 1) || painted.insert([x, z], on == 1).is_some() {
+                return Err("林区笔刷蒙版无效");
+            }
+        }
+        if self.outline.is_empty() && !painted.is_empty() {
+            return Ok(Mask {
+                polygon: None,
+                painted,
+            });
+        }
         if !(3..=256).contains(&self.outline.len()) || self.feather > 24 {
             return Err("区域需要 3 到 256 个拐点，过渡宽度不超过 24 格");
         }
@@ -45,12 +121,16 @@ impl Area {
             self.feather,
             u64::from(self.seed),
         )
+        .map(|polygon| Mask {
+            polygon: Some(polygon),
+            painted,
+        })
         .map_err(|_| "圈地轮廓无效，请避开回折或交叉")
     }
 }
 
 pub(super) fn validate(doc: &TerrainDocument) -> Result<()> {
-    if doc.areas.is_empty() && doc.pins.is_empty() {
+    if doc.areas.is_empty() && doc.pins.is_empty() && doc.saplings.is_empty() {
         return Ok(());
     }
     if doc.areas.len() > 12 || doc.pins.len() > 128 {
@@ -77,6 +157,12 @@ pub(super) fn validate(doc: &TerrainDocument) -> Result<()> {
             } => layers += 2,
             _ => return Err("地形生成参数无效"),
         }
+        if let Some(tree) = &a.tree {
+            if !matches!(a.recipe, Recipe::Forest { .. } | Recipe::Wooded { .. }) {
+                return Err("该区域不支持树木素材");
+            }
+            tree.shape()?;
+        }
         a.region()?;
     }
     if layers > 12 {
@@ -88,24 +174,47 @@ pub(super) fn validate(doc: &TerrainDocument) -> Result<()> {
             return Err("手种树位置重复");
         }
     }
+    if doc.saplings.len() > doc.pins.len() {
+        return Err("手种树素材与树位不一致");
+    }
+    for saved in &doc.saplings {
+        if !pinned.remove(&saved.at) {
+            return Err("手种树素材引用重复或树位缺失");
+        }
+        saved.tree.shape()?;
+    }
     scope(doc)?;
     Ok(())
 }
 
 fn scope(doc: &TerrainDocument) -> Result<Option<[i32; 4]>> {
+    let mut pad = 1;
+    for tree in doc
+        .areas
+        .iter()
+        .filter_map(|a| a.tree.as_ref())
+        .chain(doc.saplings.iter().map(|a| &a.tree))
+    {
+        pad = pad.max(tree.shape()?.radius);
+    }
     let mut bounds = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
     for p in doc
         .areas
         .iter()
-        .flat_map(|a| a.outline.iter())
-        .chain(&doc.pins)
+        .flat_map(|a| {
+            a.outline
+                .iter()
+                .copied()
+                .chain(a.painted.iter().map(|p| [p[0], p[1]]))
+        })
+        .chain(doc.pins.iter().copied())
     {
         for i in 0..2 {
             if p[i].unsigned_abs() > 30_000_001 {
                 return Err("圈地超出世界坐标范围");
             }
-            bounds[i] = bounds[i].min(p[i] - 1);
-            bounds[i + 2] = bounds[i + 2].max(p[i] + 1);
+            bounds[i] = bounds[i].min(p[i] - pad);
+            bounds[i + 2] = bounds[i + 2].max(p[i] + pad);
         }
     }
     if bounds[0] > bounds[2] {
@@ -114,7 +223,12 @@ fn scope(doc: &TerrainDocument) -> Result<Option<[i32; 4]>> {
     // Include the crown of boundary trees, but not the empty column beyond
     // the right/bottom polygon edge unless a pin actually uses that column.
     for i in 0..2 {
-        if !doc.pins.iter().any(|p| p[i] + 1 == bounds[i + 2]) {
+        if !doc.pins.iter().any(|p| p[i] + pad == bounds[i + 2])
+            && !doc
+                .areas
+                .iter()
+                .any(|a| a.painted.iter().any(|p| p[i] + pad == bounds[i + 2]))
+        {
             bounds[i + 2] -= 1;
         }
         if bounds[i].abs_diff(bounds[i + 2]) >= 128 {
@@ -126,6 +240,7 @@ fn scope(doc: &TerrainDocument) -> Result<Option<[i32; 4]>> {
 
 #[derive(Default)]
 pub(super) struct Field {
+    pub sources: BTreeMap<Xz, usize>,
     pub bounds: Option<[i32; 4]>,
     pub avoided: usize,
     pub surfaces: BTreeMap<Xz, Surface>,
@@ -138,7 +253,7 @@ pub(super) fn needed(
     new: &TerrainDocument,
     regions: &[[i32; 4]],
 ) -> Result<bool> {
-    if old.areas != new.areas || old.pins != new.pins {
+    if old.areas != new.areas || old.pins != new.pins || old.saplings != new.saplings {
         return Ok(true);
     }
     let Some([l, t, r, b]) = scope(old)? else {
@@ -329,15 +444,101 @@ impl Field {
         if roots.is_empty() {
             return Ok(out);
         }
+        let local = doc
+            .areas
+            .iter()
+            .map(|a| {
+                Ok((
+                    a.region()?,
+                    a.tree.as_ref().map(TreeAsset::shape).transpose()?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if matches!(base.source, "bedrock" | "project_bedrock")
+            && (!doc.saplings.is_empty() || local.iter().any(|(_, t)| t.is_some()))
+        {
+            return Err("本地树木蓝图目前只支持 Java 工程".into());
+        }
         let log = material(base, "minecraft:oak_log")?;
         let leaf = material(base, "minecraft:oak_leaves")?;
         let free = |[x, z]: Xz, y: i32| tools::known(base, [x, y, z]) == Some(0);
         let mut planted = vec![];
+        roots.sort_by_key(|(p, pinned, _)| (!*pinned, *p));
+        let mut cost = 0usize;
+        let mut bases = BTreeSet::new();
         for (p, pinned, g) in roots {
+            let single = doc
+                .saplings
+                .iter()
+                .find(|s| s.at == p)
+                .map(|s| s.tree.shape())
+                .transpose()?;
+            let selected = if pinned {
+                None
+            } else {
+                local
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, (mask, tree))| tree.is_some() && mask.sample(p).inside)
+            };
+            let shape = single
+                .as_ref()
+                .or_else(|| selected.and_then(|(_, (_, tree))| tree.as_ref()));
+            if let Some(model) = shape {
+                cost += model.cells.len();
+                if cost > 1_048_576 {
+                    return Err("林区树冠复核超过预算，请降低密度".into());
+                }
+                let mut members = BTreeSet::new();
+                let mut conflict = None;
+                for &[dx, h, dz] in model.cells.keys() {
+                    let y = g.checked_add(1 + h).ok_or("树冠高度越界")?;
+                    let q = [p[0] + dx, p[1] + dz];
+                    let pos = [q[0], y, q[1]];
+                    let Some(s) = out.surfaces.get(&q) else {
+                        conflict = Some(pos);
+                        break;
+                    };
+                    let c = columns[(q[0] - x0) as usize + (q[1] - z0) as usize * w];
+                    if c.protected
+                        || s.water().is_some()
+                        || s.ground() >= y
+                        || (!pinned && (!c.forest || c.reserved))
+                        || !free(q, y)
+                        || out.trees.get(&q).is_some_and(|t| t.contains_key(&y))
+                        || bases.contains(&q)
+                    {
+                        conflict = Some(pos);
+                        break;
+                    }
+                    members.insert(pos);
+                }
+                if let Some(pos) = conflict {
+                    if pinned {
+                        return Err(format!("树冠在 {pos:?} 缺少净空，保留原树或换一个落点"));
+                    }
+                    continue;
+                }
+                for (&[dx, h, dz], state) in &model.cells {
+                    out.trees
+                        .entry([p[0] + dx, p[1] + dz])
+                        .or_default()
+                        .insert(g + 1 + h, state.clone());
+                }
+                out.crowns.push((p, members));
+                bases.insert(p);
+                if let Some((index, _)) = selected {
+                    out.sources.insert(p, index);
+                }
+                continue;
+            }
             let top = landscape_mesh::tree_top(p, g)
                 .filter(|v| *v < i32::MAX)
                 .ok_or("树干高度越界")?;
-            if !(g + 1..=top + 1).all(|y| free(p, y)) {
+            if !(g + 1..=top + 1)
+                .all(|y| free(p, y) && !out.trees.get(&p).is_some_and(|t| t.contains_key(&y)))
+            {
                 if pinned {
                     return Err(format!("手种树 X {} Z {} 上方被占用或未载入", p[0], p[1]));
                 }
@@ -349,6 +550,7 @@ impl Field {
             }
             tree.insert(top + 1, leaf.clone());
             planted.push((p, pinned, top, g));
+            bases.insert(p);
         }
         for ([x, z], pinned, top, g) in planted {
             let mut members = (g + 1..=top + 1)

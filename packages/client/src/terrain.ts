@@ -60,6 +60,16 @@ export interface TerrainDocument {
   layers: TerrainLayerState[];
   areas?: TerrainArea[];
   pins?: [number, number][];
+  saplings?: { at: [number, number]; tree: TreeAsset }[];
+}
+
+export interface TreeAsset {
+  assetId: string;
+  version: number;
+  name: string;
+  digest: string;
+  palette: string[];
+  blocks: [number, number, number, number][];
 }
 
 export type AreaRecipe =
@@ -69,6 +79,8 @@ export type AreaRecipe =
   | { kind: 'lake'; depth: number; level: number }
   | { kind: 'reserve' };
 export interface TerrainArea {
+  painted?: [number, number, number][];
+  tree?: TreeAsset;
   id: number;
   name: string;
   outline: [number, number][];
@@ -82,7 +94,16 @@ export type TerrainTarget = { kind: 'object'; id: number } | { kind: 'layer'; id
 export type TerrainAction =
   | { op: 'putArea'; area: Omit<TerrainArea, 'id'> & { id?: number } }
   | { op: 'deleteArea'; id: number }
-  | { op: 'tree'; at: [number, number]; remove: boolean }
+  | { op: 'tree'; at: [number, number]; remove: boolean; tree?: TreeAsset }
+  | { op: 'moveTree'; at: [number, number]; to: [number, number] }
+  | { op: 'retainTree'; at: [number, number] }
+  | {
+      op: 'forestBrush';
+      area: Omit<TerrainArea, 'id'> & { id?: number };
+      samples: [number, number][];
+      radius: number;
+      erase: boolean;
+    }
   | {
       op: 'brush';
       name: string;
@@ -404,6 +425,9 @@ export class WebTerrainSession {
       case 'putArea':
       case 'deleteArea':
       case 'tree':
+      case 'retainTree':
+      case 'moveTree':
+      case 'forestBrush':
         throw new Error('请使用桌面地形会话预览当前世界的生态区域');
       case 'addObject': {
         if (action.blend.mode === 'smooth') throw new Error('地形对象不支持平滑滤镜');

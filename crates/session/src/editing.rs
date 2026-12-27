@@ -860,7 +860,7 @@ impl Editor {
                 pending = Some(Step::Linked(Box::new(plan.event)));
             }
             Action::Terrain { op } => {
-                let auto = matches!(&op, terrain::TerrainAction::Brush { .. });
+                let auto = matches!(&op, terrain::TerrainAction::Brush { .. } | terrain::TerrainAction::ForestBrush { .. });
                 let manual_cells = self.terrain_manual_cells();
                 match terrain::plan_terrain(
                     &self.base,

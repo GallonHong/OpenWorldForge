@@ -174,6 +174,53 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
             {draft.path.length} 锚点
           </p>
         )}
+        <details>
+          <summary className="terrain-hint">精调路径坐标</summary>
+          {draft.path.map(([x, z], i) => (
+            <Property
+              key={i}
+              label={i === 0 ? '起点' : i === draft.path.length - 1 ? '终点' : '转折 ' + i}
+            >
+              {([0, 1] as const).map((axis) => (
+                <input
+                  key={axis}
+                  className="terrain-input"
+                  type="number"
+                  disabled={disabled}
+                  aria-label={'锚点 ' + (i + 1) + (axis === 0 ? ' X' : ' Z')}
+                  value={axis === 0 ? x : z}
+                  onChange={(event) => {
+                    const path = draft.path.map((p) => [...p] as StreetPoint);
+                    path[i]![axis] = Math.trunc(+event.target.value);
+                    setDraft({ ...draft, path });
+                    setError('');
+                  }}
+                />
+              ))}
+            </Property>
+          ))}
+          {draft.path.length === 0 && (
+            <button
+              className="terrain-mini-btn"
+              disabled={disabled}
+              onClick={() => {
+                const min = data!.min,
+                  max = data!.max;
+                const x = Math.floor((min[0] + max[0]) / 2);
+                setDraft({
+                  ...draft,
+                  path: [
+                    [x, min[2] + 3],
+                    [x, max[2] - 3],
+                  ],
+                });
+                setError('');
+              }}
+            >
+              按窗口建立两点
+            </button>
+          )}
+        </details>
         <Property label="选路">
           <select
             aria-label="选路方式"

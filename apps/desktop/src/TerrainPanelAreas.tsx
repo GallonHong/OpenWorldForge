@@ -1,4 +1,6 @@
 import { useLayoutEffect, useState } from 'react';
+import { TreePicker } from './world-planning/terrain-tools/TreePicker';
+import type { TreeAsset, AssetLibraryStore } from '@owf/client';
 import { Eye, Plus, Trash2, Trees } from 'lucide-react';
 import { Foldout, Property, ToolButton } from '@owf/ui';
 import type { TerrainStrokeEvent } from '@owf/viewport';
@@ -71,6 +73,7 @@ export function outlineOf(points: Point[]) {
   return out;
 }
 type Props = AreaPanelInput & {
+  library?: AssetLibraryStore;
   doc: TerrainDocument;
   onAction: (a: TerrainAction) => void;
   disabled: boolean;
@@ -79,7 +82,17 @@ export function TerrainPanelAreas(props: Props) {
   const key = [props.initialPage, props.data?.edit?.worldProject?.source.sourceId].join('/');
   return <AreaControls key={key} {...props} />;
 }
-function AreaControls({ capture, box, data, hit, doc, onAction, initialPage, disabled }: Props) {
+function AreaControls({
+  capture,
+  box,
+  data,
+  hit,
+  doc,
+  onAction,
+  initialPage,
+  disabled,
+  library,
+}: Props) {
   const procedural = initialPage === 'procedural';
   const [kind, setKind] = useState<AreaRecipe['kind']>(procedural ? 'wooded' : 'forest');
   const [params, setParams] = useState<Params>({
@@ -93,12 +106,33 @@ function AreaControls({ capture, box, data, hit, doc, onAction, initialPage, dis
   const [name, setName] = useState('');
   const [id, setId] = useState<number>();
   const [ring, setRing] = useState<Point[]>([]);
+  const [tree, setTree] = useState<TreeAsset>();
+  const [mode, setMode] = useState<'outline' | 'paint' | 'erase'>('outline');
+  const [radius, setRadius] = useState(4);
+  const [offset, setOffset] = useState<Point>([0, 0]);
+  const [created, setCreated] = useState<number>();
   const [point, setPoint] = useState<Point>();
   const [moving, setMoving] = useState(false);
   const areas = doc.areas ?? [],
     pins = doc.pins ?? [];
   const active = areas.find((a) => a.id === id);
+  const painted =
+    kind === 'forest'
+      ? active?.painted?.map(
+          ([x, z, on]) => [x + offset[0], z + offset[1], on] as [number, number, number],
+        )
+      : undefined;
+  useLayoutEffect(() => {
+    if (created !== undefined && areas.some((a) => a.id === created)) {
+      setId(created);
+      setCreated(undefined);
+    }
+  }, [created, areas]);
   function choose(a?: TerrainArea) {
+    setTree(a?.tree);
+    setCreated(undefined);
+    setOffset([0, 0]);
+    setMode('outline');
     setMoving(false);
     setId(a?.id);
     setName(a?.name ?? '');
@@ -113,12 +147,33 @@ function AreaControls({ capture, box, data, hit, doc, onAction, initialPage, dis
     if (!capture) return;
     capture.current = (stroke) => {
       if (!disabled) {
+        if (!moving && kind === 'forest' && mode !== 'outline') {
+          if (!id) setCreated(doc.nextId);
+          onAction({
+            op: 'forestBrush',
+            radius,
+            erase: mode === 'erase',
+            samples: stroke.samples,
+            area: {
+              id,
+              name: name.trim() || '手刷林区',
+              tree,
+              painted,
+              outline: ring,
+              seed: params.seed,
+              feather: params.feather,
+              recipe: { kind: 'forest', density: params.density },
+            },
+          });
+          return true;
+        }
         const points = outlineOf(stroke.samples);
         if (points.length === 1) setPoint(points[0]);
         else if (moving) {
           const dx = Math.round(stroke.end[0] - stroke.start[0]);
           const dz = Math.round(stroke.end[1] - stroke.start[1]);
           setRing((prev) => prev.map(([x, z]) => [x + dx, z + dz]));
+          setOffset(([x, z]) => [x + dx, z + dz]);
           setMoving(false);
         } else {
           if (!id && ring.length === 0 && kind === 'lake')
@@ -129,10 +184,28 @@ function AreaControls({ capture, box, data, hit, doc, onAction, initialPage, dis
       }
       return true;
     };
+    Object.assign(capture.current, {
+      openPath: kind === 'forest' && mode !== 'outline' && !moving,
+    });
     return () => {
       capture.current = null;
     };
-  }, [capture, disabled, moving, id, ring.length, kind]);
+  }, [
+    capture,
+    disabled,
+    moving,
+    id,
+    ring,
+    kind,
+    mode,
+    painted,
+    radius,
+    onAction,
+    doc.nextId,
+    params,
+    name,
+    tree,
+  ]);
   function numberField(k: keyof Params, label: string) {
     const [min, max] = limits[k];
     return (
@@ -154,11 +227,47 @@ function AreaControls({ capture, box, data, hit, doc, onAction, initialPage, dis
   if (!data?.edit)
     return <p className="terrain-hint">在桌面打开世界或蓝图后，可在原地圈选并预览。</p>;
   const coords = point ?? (hit ? ([hit[0], hit[2]] as Point) : undefined);
-  const usable = ring.length >= 3 && ring.length <= 256;
+  const usable =
+    (ring.length >= 3 && ring.length <= 256) || (ring.length === 0 && !!painted?.length);
   const disabledDraft = disabled || (id !== undefined && !active);
   return (
     <>
       <Foldout label={procedural ? '当前地形 · 生成预设' : '当前地形 · 生态圈选'}>
+        {kind === 'forest' && (
+          <>
+            <div className="terrain-btn-row">
+              {(['outline', 'paint', 'erase'] as const).map((k) => (
+                <button
+                  key={k}
+                  className="terrain-tool-chip"
+                  aria-pressed={mode === k}
+                  disabled={disabled || (k === 'erase' && !active)}
+                  onClick={() => setMode(k)}
+                >
+                  {k === 'outline' ? '圈地' : k === 'paint' ? '刷林区' : '擦出空地'}
+                </button>
+              ))}
+            </div>
+            {mode !== 'outline' && (
+              <Property label="林刷半径">
+                <input
+                  type="range"
+                  aria-label="林刷半径"
+                  min={1}
+                  max={16}
+                  value={radius}
+                  onChange={(e) => setRadius(+e.target.value)}
+                />
+                <span className="terrain-num">{radius}</span>
+              </Property>
+            )}
+          </>
+        )}
+        {library &&
+          (kind === 'forest' || kind === 'wooded') &&
+          !['bedrock', 'project_bedrock'].includes(data.source) && (
+            <TreePicker library={library} disabled={disabled} tree={tree} choose={setTree} />
+          )}
         <div className="terrain-btn-row">
           {(procedural
             ? (['wooded', 'mountain', 'lake', 'forest', 'reserve'] as const)
@@ -177,9 +286,11 @@ function AreaControls({ capture, box, data, hit, doc, onAction, initialPage, dis
           ))}
         </div>
         <div className="terrain-hint">
-          {moving
-            ? '拖动平移整个区域，松手后核对新位置。'
-            : '拖动圈地，松手自动闭合。单击选取手种树位置。'}
+          {kind === 'forest' && mode !== 'outline' && !moving
+            ? '拖动刷林区或擦出留白。松手应用一笔，空地在改变密度后仍会保留。'
+            : moving
+              ? '拖动平移整个区域，松手后核对新位置。'
+              : '拖动圈地，松手自动闭合。单击选取手种树位置。'}
           {kind === 'wooded'
             ? '山势与树位共用轮廓和种子。'
             : kind === 'reserve'
@@ -219,11 +330,13 @@ function AreaControls({ capture, box, data, hit, doc, onAction, initialPage, dis
           </button>
         </div>
         <p className="terrain-hint" role="status">
-          {ring.length === 0
-            ? '尚未圈选'
-            : !usable
-              ? '轮廓需要 3 至 256 个拐点，请重新圈选'
-              : `${ring.length} 个拐点 · X ${ring[0]![0]} / Z ${ring[0]![1]}`}
+          {painted?.length
+            ? `已刷 ${painted.length} 列`
+            : ring.length === 0
+              ? '尚未圈选'
+              : !usable
+                ? '轮廓需要 3 至 256 个拐点，请重新圈选'
+                : `${ring.length} 个拐点 · X ${ring[0]![0]} / Z ${ring[0]![1]}`}
         </p>
         <Property label="名称">
           <input
@@ -255,6 +368,8 @@ function AreaControls({ capture, box, data, hit, doc, onAction, initialPage, dis
                 op: 'putArea',
                 area: {
                   id,
+                  tree: kind === 'forest' || kind === 'wooded' ? tree : undefined,
+                  painted,
                   name: name.trim() || titles[kind],
                   recipe: recipe(kind, params),
                   outline: ring,
@@ -301,12 +416,26 @@ function AreaControls({ capture, box, data, hit, doc, onAction, initialPage, dis
           icon={Trees}
           label="预览手种树"
           disabled={disabled || !coords}
-          onClick={() => coords && onAction({ op: 'tree', at: coords, remove: false })}
+          onClick={() => coords && onAction({ op: 'tree', at: coords, remove: false, tree })}
         />
+        <button
+          className="terrain-mini-btn"
+          disabled={disabled || !coords}
+          onClick={() => coords && onAction({ op: 'retainTree', at: coords })}
+        >
+          保留林中这棵树
+        </button>
         <ul className="terrain-list">
           {pins.map((at) => (
             <li key={at.join(',')} className="terrain-item-meta">
               X {at[0]} / Z {at[1]}
+              <button
+                className="terrain-mini-btn"
+                disabled={disabled || !coords}
+                onClick={() => coords && onAction({ op: 'moveTree', at, to: coords })}
+              >
+                移到落点
+              </button>
               <button
                 className="terrain-mini-btn"
                 disabled={disabled}

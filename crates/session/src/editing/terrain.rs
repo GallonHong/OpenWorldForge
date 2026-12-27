@@ -15,6 +15,8 @@ use owf_world::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 mod areas;
+mod trees;
+pub use trees::{Sapling, TreeAsset};
 mod guards;
 pub use areas::Area;
 
@@ -132,6 +134,8 @@ pub struct TerrainDocument {
     pub areas: Vec<Area>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pins: Vec<[i32; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saplings: Vec<Sapling>,
 }
 
 impl Default for TerrainDocument {
@@ -143,6 +147,7 @@ impl Default for TerrainDocument {
             layers: Vec::new(),
             areas: Vec::new(),
             pins: Vec::new(),
+            saplings: Vec::new(),
         }
     }
 }
@@ -309,6 +314,20 @@ pub enum TerrainAction {
     Tree {
         at: [i32; 2],
         remove: bool,
+        tree: Option<TreeAsset>,
+    },
+    RetainTree {
+        at: [i32; 2],
+    },
+    MoveTree {
+        at: [i32; 2],
+        to: [i32; 2],
+    },
+    ForestBrush {
+        area: Area,
+        samples: Vec<[f64; 2]>,
+        radius: f64,
+        erase: bool,
     },
     Brush {
         name: String,
@@ -617,7 +636,31 @@ fn apply_action_to_doc(
                 .ok_or("区域已移除，请重新选择")?;
             next.areas.remove(index);
         }
-        TerrainAction::Tree { at, remove } => {
+        TerrainAction::RetainTree { .. } => return Err("尚未找到要保留的树"),
+        TerrainAction::MoveTree { at, to } => {
+            if next.pins.contains(&to) {
+                return Err("目标已有手种树");
+            }
+            let p = next
+                .pins
+                .iter_mut()
+                .find(|p| **p == at)
+                .ok_or("手种树不存在")?;
+            *p = to;
+            if let Some(tree) = next.saplings.iter_mut().find(|s| s.at == at) {
+                tree.at = to;
+            }
+        }
+        TerrainAction::ForestBrush {
+            mut area,
+            samples,
+            radius,
+            erase,
+        } => {
+            area.paint(&samples, radius, erase)?;
+            return apply_action_to_doc(current, TerrainAction::PutArea { area });
+        }
+        TerrainAction::Tree { at, remove, tree } => {
             if remove {
                 let index = next
                     .pins
@@ -625,11 +668,15 @@ fn apply_action_to_doc(
                     .position(|p| *p == at)
                     .ok_or("未找到手种树")?;
                 next.pins.remove(index);
+                next.saplings.retain(|s| s.at != at);
             } else {
                 if next.pins.contains(&at) {
                     return Err("此处已有手种树");
                 }
                 next.pins.push(at);
+                if let Some(tree) = tree {
+                    next.saplings.push(Sapling { at, tree });
+                }
             }
         }
         TerrainAction::Brush {
@@ -1043,6 +1090,32 @@ fn plan(
     mut feedback: Option<&mut Feedback>,
 ) -> Result<TerrainPlanResult> {
     let brush = matches!(&action, TerrainAction::Brush { .. });
+    let action = if let TerrainAction::RetainTree { at } = action {
+        let field = areas::Field::build(current_doc, &current_doc.resolve_ops()?, base)
+            .map_err(|_| "当前林区待核对")?;
+        let root = field
+            .crowns
+            .iter()
+            .filter(|(p, members)| {
+                !current_doc.pins.contains(p)
+                    && members.iter().any(|q| q[0] == at[0] && q[2] == at[1])
+            })
+            .min_by_key(|(p, _)| p[0].abs_diff(at[0]) + p[1].abs_diff(at[1]))
+            .map(|(p, _)| *p)
+            .ok_or("此处没有林区生成树，请点选树干或树冠")?;
+        let tree = field
+            .sources
+            .get(&root)
+            .and_then(|&i| current_doc.areas.get(i))
+            .and_then(|a| a.tree.clone());
+        TerrainAction::Tree {
+            at: root,
+            remove: false,
+            tree,
+        }
+    } else {
+        action
+    };
     let manual_cells = guards.manual;
     let (next_doc, metadata_only) = apply_action_to_doc(current_doc, action)?;
     if metadata_only {
