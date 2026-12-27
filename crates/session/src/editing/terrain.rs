@@ -1093,9 +1093,14 @@ impl super::Editor {
         }
         if !matches!(
             op,
-            TerrainAction::Brush { .. } | TerrainAction::ForestBrush { .. }
+            TerrainAction::Brush { .. }
+                | TerrainAction::ForestBrush { .. }
+                | TerrainAction::AddObject { .. }
+                | TerrainAction::MoveObject { .. }
+                | TerrainAction::UpdateObject { .. }
+                | TerrainAction::PutArea { .. }
         ) {
-            return Err("地形反馈只接受连续笔刷".into());
+            return Err("当前操作不支持拖动预览".into());
         }
         let manual = self.terrain_manual_cells();
         let guards = Guards {

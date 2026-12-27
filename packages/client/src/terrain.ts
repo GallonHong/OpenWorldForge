@@ -11,6 +11,13 @@ export function terrainFeedbackFor(token: number, op: TerrainAction): Promise<Te
   return invoke<TerrainFeedback>('terrain_feedback', { token, op });
 }
 
+export function streetFeedbackFor(
+  token: number,
+  op: import('./district').DistrictRequest,
+): Promise<TerrainFeedback> {
+  return invoke<TerrainFeedback>('street_feedback', { token, op });
+}
+
 export type TerrainFalloff = 'linear' | 'smooth';
 export type TerrainBrushTool = 'raise' | 'lower' | 'flatten' | 'smooth';
 

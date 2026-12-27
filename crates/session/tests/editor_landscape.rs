@@ -384,6 +384,59 @@ fn spruce() -> Value {
     json!({"assetId":"local-spruce","name":"云杉","version":2,"digest":"spruce-v2","palette":["minecraft:spruce_log[axis=y]","minecraft:spruce_leaves[distance=1,persistent=true,waterlogged=false]"],"blocks":[[0,0,0,0],[0,1,0,0],[0,2,0,1],[1,2,0,1],[-1,2,0,1]]})
 }
 
+#[test]
+fn ridge_handles_keep_live_feedback_and_attached_strokes_consistent_across_the_page_seam() {
+    let mut e = open(ground());
+    let action = |op: Value| json!({"action":"terrain","op":op});
+    let draw = json!({"op":"addObject","name":"试验山脊","start":[-10,4],"end":[-10,9],"radius":2,"strength":1,"falloff":"linear","blend":{"mode":"offset","amount":2}});
+    let token = e.token();
+    let ghost = e
+        .terrain_feedback(token, serde_json::from_value(draw.clone()).unwrap())
+        .unwrap();
+    assert_eq!(e.token(), token);
+    assert!(ghost.columns.contains(&[-10, 4, -8, -6]));
+    apply(&mut e, action(draw));
+    let mut bound = brush(json!([[0, 0], [0, 1]]));
+    bound["op"]["space"] = json!({"kind":"object","object_id":1});
+    bound["op"]["blend"]["amount"] = json!(1);
+    run(&mut e, bound);
+    run(&mut e, brush(json!([[-10, 8]])));
+    let before = e.export(e.token()).unwrap();
+    let moved = json!({"op":"moveObject","id":1,"delta":[16,0]});
+    let ghost = e
+        .terrain_feedback(e.token(), serde_json::from_value(moved.clone()).unwrap())
+        .unwrap();
+    assert!(ghost.columns.contains(&[-10, 4, -5, -8]));
+    assert!(ghost.columns.contains(&[6, 4, -8, -5]));
+    assert!(ghost.columns.contains(&[-10, 8, -4, -6]));
+    assert_eq!(before, e.export(e.token()).unwrap());
+    let shifted = apply(&mut e, action(moved));
+    assert_eq!(shifted["terrain"]["objects"][0]["start"], json!([6., 4.]));
+    for op in [
+        json!({"op":"updateObject","id":1,"end":[8,10]}),
+        json!({"op":"updateObject","id":1,"radius":3}),
+        json!({"op":"updateObject","id":1,"blend":{"mode":"offset","amount":4}}),
+    ] {
+        let ghost = e
+            .terrain_feedback(e.token(), serde_json::from_value(op.clone()).unwrap())
+            .unwrap();
+        assert!(ghost.warning.is_none() && !ghost.columns.is_empty());
+        apply(&mut e, action(op));
+    }
+    let archive = e.export(e.token()).unwrap();
+    let (mut restored, _) = Editor::open(archive, i32::MIN, i32::MAX).unwrap();
+    let undone = run(&mut restored, json!({"action":"undo"}));
+    assert_eq!(undone["terrain"]["objects"][0]["radius"], 3.);
+    assert_eq!(undone["terrain"]["objects"][0]["blend"]["amount"], 2.);
+    let blocked = restored
+        .terrain_feedback(
+            restored.token(),
+            serde_json::from_value(json!({"op":"moveObject","id":1,"delta":[12,0]})).unwrap(),
+        )
+        .unwrap();
+    assert!(blocked.warning.unwrap().contains("补读"));
+}
+
 fn soil() -> Volume {
     let mut v = ground();
     let dirt = v

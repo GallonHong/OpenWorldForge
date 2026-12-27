@@ -31,7 +31,7 @@ import {
 import './terrain.css';
 import { TerrainPanelAreas, type AreaPanelInput } from './TerrainPanelAreas';
 import { StreetTools } from './world-planning/terrain-tools/StreetTools';
-import {SlopeSupport} from './world-planning/terrain-tools/SlopeSupport';
+import { RidgeTools } from './world-planning/terrain-tools/RidgeTools';
 
 interface ParamDraft {
   startX: string;
@@ -248,9 +248,9 @@ export function TerrainPanel({
   }
 
   const spaceValue = space.kind === 'world' ? 'world' : `object:${space.object_id}`;
-  const spaceOptions: Record<string, string> = { world: '世界空间（固定坐标）' };
+  const spaceOptions: Record<string, string> = { world: '固定在原地' };
   for (const obj of doc.objects) {
-    spaceOptions[`object:${obj.id}`] = `对象空间 · ${obj.name}`;
+    spaceOptions[`object:${obj.id}`] = `跟随这座山 · ${obj.name}`;
   }
 
   const query = search.trim().toLowerCase();
@@ -427,7 +427,7 @@ export function TerrainPanel({
         </p>
       </Foldout>
 
-      {data?.edit&&<SlopeSupport capture={capture} action={onAction} disabled={busy||!!pending}/>}
+      {data?.edit&&<RidgeTools {...{capture,doc,onAction,radius,falloff}} name={newName} disabled={busy||!!pending} selected={selectedObject} choose={item=>{setSelectedTarget({kind:'object',id:item.id});setParamDraft(makeParamDraft(item));}}/>}
       <Foldout label="新建与筛选">
         <div className="terrain-create-row">
           <input

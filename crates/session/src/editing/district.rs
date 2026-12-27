@@ -195,6 +195,44 @@ fn riverbend(e: &Editor, preset: Preset) -> Result<Patch> {
     Patch::from_bridge(cells, vec![])
 }
 impl Editor {
+    /// Read the very same district proposal used on release. Only the
+    /// transient conflict marker may be touched by the planner; restore it.
+    pub fn street_feedback(
+        &mut self,
+        token: u64,
+        op: Request,
+    ) -> std::result::Result<terrain::Feedback, String> {
+        if self.token != token || self.pending.is_some() {
+            return Err("工程发生变化，请重新画线".into());
+        }
+        if op.street.is_none() || op.road.is_some() || op.trigger != Trigger::ManualUi {
+            return Err("只接受当前视口手绘街道".into());
+        }
+        let previous = self.instance_conflict.take();
+        let proposed = self.plan_district(op);
+        let at = std::mem::replace(&mut self.instance_conflict, previous);
+        let mut feedback = terrain::Feedback::default();
+        match proposed {
+            Ok(event) => {
+                event.size()?;
+                let writes = &event.report.writes;
+                for item in writes.iter().step_by(writes.len().div_ceil(4096).max(1)) {
+                    let [x, y, z] = item.at;
+                    let floor = y.saturating_sub(1);
+                    feedback.columns.push(if item.block == "minecraft:air" {
+                        [x, z, y, floor]
+                    } else {
+                        [x, z, floor, y]
+                    });
+                }
+            }
+            Err(message) => {
+                feedback.warning =
+                    Some(at.map_or_else(|| message.to_owned(), |p| format!("{message} {p:?}")))
+            }
+        }
+        Ok(feedback)
+    }
     pub(super) fn plan_district(&mut self, op: Request) -> Result<Event> {
         let revision = Revision {
             project: self.history.revision,

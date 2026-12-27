@@ -10,6 +10,8 @@ import type {
   DistrictRequest,
 } from '../../../../../packages/client/src/district';
 import { streetAnchors } from '../../../../../packages/client/src/street-path';
+import { nearest } from '../../../../../packages/client/src/terrain-handles';
+import type { TerrainStrokeEvent } from '@owf/viewport';
 import { StreetPresets } from './StreetPresets';
 type Props = Pick<
   TerrainPanelProps,
@@ -66,49 +68,60 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
     edit.district?.preset ?? 'victorian_harbor',
   );
   const [move, setMove] = useState(false);
+  const [vertex, setVertex] = useState(false);
   const [error, setError] = useState('');
   const old = actual && draft.id === actual.id ? actual : undefined;
   const java = !['bedrock', 'project_bedrock'].includes(data!.source);
+  function proposal(path: StreetPoint[]): DistrictRequest {
+    return {
+      trigger: 'manual_ui',
+      order: 'forward',
+      budget: 8192,
+      project: edit.revision,
+      dependencies: edit.revision + 1,
+      preset,
+      street: { ...draft, path },
+    };
+  }
   useLayoutEffect(() => {
     if (!capture) return;
+    const pathFor = (s: TerrainStrokeEvent): StreetPoint[] => {
+      if (vertex) {
+        const selected = nearest(draft.path, s.start);
+        return draft.path.map((p, i) => (i === selected ? s.end : p));
+      }
+      if (!move) return streetAnchors(s.samples);
+      const dx = Math.round(s.end[0] - s.start[0]),
+        dz = Math.round(s.end[1] - s.start[1]);
+      return draft.path.map(([x, z]) => [x + dx, z + dz]);
+    };
     capture.current = (s) => {
       if (disabled) return true;
       setError('');
-      if (move) {
-        const dx = Math.round(s.end[0] - s.start[0]),
-          dz = Math.round(s.end[1] - s.start[1]);
-        setDraft((prev) => ({
-          ...prev,
-          path: prev.path.map(([x, z]) => [x + dx, z + dz] as StreetPoint),
-        }));
-        setMove(false);
-      } else {
-        const path = streetAnchors(s.samples);
-        if (path.length < 2 || path.length > 16)
-          setError('需要 2 至 16 个锚点，请缩短路径或减少弯道。');
-        else setDraft((prev) => ({ ...prev, path }));
-      }
+      const path = pathFor(s);
+      if (path.length < 2 || path.length > 16)
+        setError('需要 2 至 16 个锚点，请缩短路径或减少弯道。');
+      else setDraft((prev) => ({ ...prev, path }));
+      setMove(false);
+      setVertex(false);
       return true;
     };
-    Object.assign(capture.current, { openPath: true });
+    Object.assign(capture.current, {
+      openPath: true,
+      handles: draft.path,
+      brushRadius: draft.width / 2,
+      streetIntent: (s: TerrainStrokeEvent) => {
+        const path = pathFor(s);
+        return disabled || path.length < 2 || path.length > 16 ? null : proposal(path);
+      },
+    });
     return () => {
       capture.current = null;
     };
-  }, [capture, move, disabled]);
+  }, [capture, move, vertex, draft, edit.revision, preset, disabled]);
   function preview() {
     if (!run || disabled) return;
-    run({
-      action: 'district',
-      op: {
-        trigger: 'manual_ui',
-        order: 'forward',
-        budget: 8192,
-        project: edit.revision,
-        dependencies: edit.revision + 1,
-        preset,
-        street: draft,
-      },
-    });
+    run({ action: 'district', op: proposal(draft.path) });
   }
   function useBox() {
     if (!box) return;
@@ -135,9 +148,11 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
     <>
       <Foldout label={old ? '调整当前街道' : '新建街道'}>
         <p className="terrain-hint">
-          {move
-            ? '拖动平移全线，待核对后再应用。'
-            : '拖动绘制街道走向。按实际地表顺坡选路，避开建筑、保护区和水面。'}
+          {vertex
+            ? '按住要修改的拐点拖到新位置。拖动显示预计改动，松手后可继续调整。'
+            : move
+              ? '拖动平移全线，待核对后再应用。'
+              : '拖动绘制街道走向。按实际地表顺坡选路，避开建筑、保护区和水面。'}
         </p>
         <div className="terrain-btn-row">
           <button className="terrain-mini-btn" disabled={disabled || !box} onClick={useBox}>
@@ -147,9 +162,23 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
             className="terrain-tool-chip"
             aria-pressed={move}
             disabled={disabled || draft.path.length < 2}
-            onClick={() => setMove(!move)}
+            onClick={() => {
+              setVertex(false);
+              setMove(!move);
+            }}
           >
             平移街道
+          </button>
+          <button
+            className="terrain-tool-chip"
+            disabled={disabled || draft.path.length < 2}
+            aria-pressed={vertex}
+            onClick={() => {
+              setMove(false);
+              setVertex(!vertex);
+            }}
+          >
+            拖动拐点
           </button>
           {old && (
             <button

@@ -64,6 +64,31 @@ fn road_only(style: &str, width: u16) -> Value {
     s["width"] = json!(width);
     op
 }
+
+#[test]
+fn dragging_a_bend_previews_the_exact_candidate_without_mutating_or_stealing_an_existing_preview() {
+    let mut e = open(ground());
+    let mut op = road_only("hillside", 3);
+    op["op"]["street"]["path"] = json!([[0, -9], [-6, 5], [0, 20]]);
+    let token = e.token();
+    let before = e.export(token).unwrap();
+    let request = || serde_json::from_value(op["op"].clone()).unwrap();
+    let ghost = e.street_feedback(token, request()).unwrap();
+    assert!(ghost.warning.is_none());
+    assert!(!ghost.columns.is_empty());
+    assert_eq!(before, e.export(token).unwrap());
+    let preview = run(&mut e, op.clone());
+    assert_eq!(
+        preview["pending"].as_u64().unwrap() as usize,
+        ghost.columns.len()
+    );
+    assert!(e.street_feedback(e.token(), request()).is_err());
+    let done = run(&mut e, json!({"action":"commit"}));
+    assert!(e.street_feedback(token, request()).is_err());
+    for [x, z, _, y] in ghost.columns {
+        assert!(at(&done, [x, y, z]).is_some());
+    }
+}
 #[test]
 fn bedrock_paving_and_lighting_are_native_and_a_java_shop_is_never_silently_substituted() {
     let mut v = ground();

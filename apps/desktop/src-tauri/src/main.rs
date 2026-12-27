@@ -186,6 +186,21 @@ async fn bridge_probe(
     .map_err(|_| "接驳检查中断".to_owned())?
 }
 #[tauri::command]
+async fn street_feedback(
+    workspace: tauri::State<'_, Workspace>,
+    token: u64,
+    op: owf_session::editing::district::Request,
+) -> Result<owf_session::editing::terrain::Feedback, String> {
+    let handle = workspace.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut guard = handle.lock().map_err(|_| "工作区不可用")?;
+        let editor = guard.as_mut().ok_or("请先打开方块场景")?;
+        editor.street_feedback(token, op)
+    })
+    .await
+    .map_err(|_| "街道反馈中断".to_owned())?
+}
+#[tauri::command]
 async fn terrain_feedback(
     workspace: tauri::State<'_, Workspace>,
     token: u64,
@@ -573,6 +588,7 @@ fn main() {
             read_recent_project,
             voxel_edit,
             terrain_feedback,
+            street_feedback,
             block_snapshot,
             block_capabilities,
             block_probe,

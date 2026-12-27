@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState } from 'react';
+import { nearest } from '../../../packages/client/src/terrain-handles';
 import { TreePicker } from './world-planning/terrain-tools/TreePicker';
 import type { TreeAsset, AssetLibraryStore } from '@owf/client';
 import { Eye, Plus, Trash2, Trees } from 'lucide-react';
@@ -117,6 +118,7 @@ function AreaControls({
   const [created, setCreated] = useState<number>();
   const [point, setPoint] = useState<Point>();
   const [moving, setMoving] = useState(false);
+  const [handle, setHandle] = useState<'vertex' | 'height' | 'foot'>();
   const areas = doc.areas ?? [],
     pins = doc.pins ?? [];
   const active = areas.find((a) => a.id === id);
@@ -133,6 +135,7 @@ function AreaControls({
     }
   }, [created, areas]);
   function choose(a?: TerrainArea) {
+    setHandle(undefined);
     setTree(a?.tree);
     setCreated(undefined);
     setOffset([0, 0]);
@@ -156,7 +159,41 @@ function AreaControls({
   }
   useLayoutEffect(() => {
     if (!capture) return;
-    const brushing = kind === 'forest' && mode !== 'outline' && !moving;
+    const brushing = kind === 'forest' && mode !== 'outline' && !moving && !handle;
+    const change = (s: TerrainStrokeEvent) => {
+      const dx = Math.round(s.end[0] - s.start[0]),
+        dz = Math.round(s.end[1] - s.start[1]);
+      const i = nearest(ring, s.start);
+      const outline = ring.map(([x, z], n): Point =>
+        moving ? [x + dx, z + dz] : handle === 'vertex' && n === i ? s.end : [x, z],
+      );
+      const p = { ...params };
+      if (handle === 'height')
+        p.height = Math.max(1, Math.min(80, params.height + Math.round((s.dragY ?? 0) / 8)));
+      if (handle === 'foot') {
+        const [x, z] = ring[i] ?? s.start;
+        p.feather = Math.min(24, Math.round(Math.hypot(x - s.end[0], z - s.end[1])));
+      }
+      return { outline, p, dx, dz };
+    };
+    const reshape = (s: TerrainStrokeEvent): TerrainAction => {
+      const { outline, p, dx, dz } = change(s);
+      return {
+        op: 'putArea',
+        area: {
+          id,
+          outline,
+          tree: kind === 'forest' || kind === 'wooded' ? tree : undefined,
+          painted: moving ? painted?.map(([x, z, on]) => [x + dx, z + dz, on]) : painted,
+          name: name.trim() || titles[kind],
+          recipe: recipe(kind, p),
+          reeds: kind === 'lake' ? p.reeds : 0,
+          understory: kind === 'wooded' || kind === 'forest' ? p.understory : 0,
+          seed: p.seed,
+          feather: p.feather,
+        },
+      };
+    };
     const intent = (stroke: TerrainStrokeEvent): TerrainAction => ({
       op: 'forestBrush',
       radius,
@@ -182,14 +219,15 @@ function AreaControls({
           return true;
         }
         const points = outlineOf(stroke.samples);
-        if (points.length === 1) setPoint(points[0]);
-        else if (moving) {
-          const dx = Math.round(stroke.end[0] - stroke.start[0]);
-          const dz = Math.round(stroke.end[1] - stroke.start[1]);
-          setRing((prev) => prev.map(([x, z]) => [x + dx, z + dz]));
-          setOffset(([x, z]) => [x + dx, z + dz]);
+        if (moving || handle) {
+          const { outline, p, dx, dz } = change(stroke);
+          setRing(outline);
+          setParams(p);
+          if (moving) setOffset(([x, z]) => [x + dx, z + dz]);
           setMoving(false);
-        } else {
+          setHandle(undefined);
+        } else if (points.length === 1) setPoint(points[0]);
+        else {
           if (!id && ring.length === 0 && kind === 'lake')
             setParams((p) => ({ ...p, level: stroke.hitY }));
           setRing(points);
@@ -199,9 +237,10 @@ function AreaControls({
       return true;
     };
     Object.assign(capture.current, {
-      openPath: brushing,
-      terrainIntent: brushing ? intent : undefined,
-      brushRadius: brushing ? radius : undefined,
+      openPath: brushing || moving || !!handle,
+      handles: handle || moving ? ring : undefined,
+      terrainIntent: brushing ? intent : moving || handle ? reshape : undefined,
+      brushRadius: brushing ? radius : moving || handle ? 0.5 : undefined,
     });
     return () => {
       capture.current = null;
@@ -210,6 +249,7 @@ function AreaControls({
     capture,
     disabled,
     moving,
+    handle,
     id,
     ring,
     kind,
@@ -295,18 +335,28 @@ function AreaControls({
               className="terrain-tool-chip"
               disabled={disabled}
               aria-pressed={k === kind}
-              onClick={() => setKind(k)}
+              onClick={() => {
+                setKind(k);
+                setHandle(undefined);
+                setMoving(false);
+              }}
             >
               {titles[k]}
             </button>
           ))}
         </div>
         <div className="terrain-hint">
-          {kind === 'forest' && mode !== 'outline' && !moving
-            ? '拖动刷林区或擦出留白。松手应用一笔，空地在改变密度后仍会保留。'
-            : moving
-              ? '拖动平移整个区域，松手后核对新位置。'
-              : '拖动圈地，松手自动闭合。单击选取手种树位置。'}
+          {handle
+            ? handle === 'height'
+              ? '向上拉动山峰，每 8 像素调整一格。'
+              : handle === 'foot'
+                ? '从一个边界拐点向内拖动，调整山脚的过渡宽度。'
+                : '拖动最近的拐点改变轮廓，核对后再应用。'
+            : kind === 'forest' && mode !== 'outline' && !moving
+              ? '拖动刷林区或擦出留白。松手应用一笔，空地在改变密度后仍会保留。'
+              : moving
+                ? '拖动平移整个区域，松手后核对新位置。'
+                : '拖动圈地，松手自动闭合。单击选取手种树位置。'}
           {kind === 'wooded'
             ? '山势与树位共用轮廓和种子。'
             : kind === 'reserve'
@@ -340,10 +390,31 @@ function AreaControls({
             className="terrain-tool-chip"
             disabled={disabled || !usable}
             aria-pressed={moving}
-            onClick={() => setMoving(!moving)}
+            onClick={() => {
+              setHandle(undefined);
+              setMoving(!moving);
+            }}
           >
             拖动平移
           </button>
+          {usable &&
+            ring.length >= 3 &&
+            (['vertex', 'height', 'foot'] as const).map((k) =>
+              k === 'vertex' || kind === 'mountain' || kind === 'wooded' ? (
+                <button
+                  key={k}
+                  className="terrain-tool-chip"
+                  aria-pressed={handle === k}
+                  disabled={disabled}
+                  onClick={() => {
+                    setMoving(false);
+                    setHandle(handle === k ? undefined : k);
+                  }}
+                >
+                  {k === 'vertex' ? '拖动拐点' : k === 'height' ? '拉动山峰' : '拖动山脚'}
+                </button>
+              ) : null,
+            )}
         </div>
         <p className="terrain-hint" role="status">
           {painted?.length
