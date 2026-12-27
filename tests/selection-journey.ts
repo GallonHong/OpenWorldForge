@@ -279,6 +279,29 @@ export async function verifyWorldSelection(page: Page, root: string, known = tru
   await expect(groups.getByLabel('操作对象')).toHaveValue('0');
   await b('重做').click();
   await expect(groups.getByLabel('操作对象')).toHaveValue('1');
+  if (!known) {
+    // Ownership edits do not erase the selected roof cell. It can be
+    // rejoined immediately without placing a new block.
+    const zone = page.locator('section[aria-label="智能选择"]');
+    await zone.getByRole('button', { name: '单选', exact: true }).click();
+    await zone.getByRole('button', { name: '替换选区', exact: true }).click();
+    await f('方块世界视口').click();
+    await expect(status).toContainText('1 格 · 替换选区');
+    const picker = groups.getByLabel('操作对象');
+    if (await picker.isEnabled()) await picker.selectOption('1');
+    const chosen = picker.locator('option:checked');
+    await expect(chosen).toContainText('1104 格');
+    await groups.getByRole('button', { name: '移出组', exact: true }).click();
+    await expect(chosen).toContainText('1103 格');
+    await expect(status).toContainText('1 格 · 已更新分组归属');
+    await b('撤销').click();
+    await expect(chosen).toContainText('1104 格');
+    await b('重做').click();
+    await expect(chosen).toContainText('1103 格');
+    await groups.getByRole('button', { name: '加入组', exact: true }).click();
+    await expect(chosen).toContainText('1104 格');
+    await expect(status).toContainText('1 格 · 已更新分组归属');
+  }
   expect(await original()).toBe(hash);
   expect(errors).toEqual([]);
 }

@@ -14,6 +14,8 @@ import React,{useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {EditorSelectionPanel,SelectionDetail,useEditorSelection} from './extraction/EditorSelection';
 import {pos,volume} from '../../../packages/client/src/extraction';
+import {flushSelectionJournal} from './extraction/selection-journal';
+window.flushSelection=flushSelectionJournal;
 window.events=[];
 window.saved=[];
 window.__TAURI_INTERNALS__={invoke:async(cmd,payload)=>{
@@ -177,12 +179,28 @@ try {
     ];
   const verifyCells = async (expected) =>
     assert.deepEqual(await page.evaluate(() => window.s.selectedCells), expected);
-  await page.evaluate(() => window.s.trackFirstGroup());
+  const requestMove = () =>
+    page.evaluate(async () => {
+      const cells = window.s.selectedCells;
+      let sent = false;
+      await window.s.dispatchGroup(
+        {
+          action: 'group',
+          op: { kind: 'transform', cells, delta: [1, 0, 0], rotation: 0, copy: false },
+        },
+        cells,
+        () => {
+          sent = true;
+        },
+      );
+      if (!sent) throw Error('未提交分组预览');
+    });
+  await requestMove();
   await move(0, [], 2);
   assert.equal(await page.evaluate(() => window.s.colors.size), 0);
   await move(0);
   await verifyCells(first);
-  await page.evaluate(() => window.s.trackFirstGroup());
+  await requestMove();
   await move(0, [], 2);
   await move(1, second);
   await verifyCells(second);
@@ -210,6 +228,46 @@ try {
   await move(0);
   await verifyCells(first);
   assert.equal(await page.evaluate(() => window.events.length), 0);
+  // Corrupt only this isolated Chromium profile. Stale metadata and
+  // forged point coordinates must never revive the genuine import receipt.
+  for (const stale of [false, true]) {
+    await page.evaluate(async (stale) => {
+      await window.flushSelection();
+      await new Promise((resolve, reject) => {
+        const open = indexedDB.open('owf-extraction-checkpoints');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          const tx = db.transaction('jobs', 'readwrite');
+          const request = tx.objectStore('jobs').openCursor();
+          request.onsuccess = () => {
+            const row = request.result;
+            if (!row) {
+              tx.abort();
+              return;
+            }
+            if (!String(row.key).startsWith('editor-selection.v2.project.')) {
+              row.continue();
+              return;
+            }
+            const entry = row.value;
+            if (stale) entry.mark.version = 1;
+            else entry.mark.draft.positive = [[0, 0, 0]];
+            row.update(entry);
+          };
+          tx.oncomplete = () => {
+            db.close();
+            resolve();
+          };
+          tx.onabort = () => reject(tx.error ?? Error('selection checkpoint missing'));
+        };
+      });
+    }, stale);
+    await page.reload();
+    await page.waitForFunction(() => window.s?.notice.includes('草稿版本或内容已变化'));
+    assert.equal(await page.evaluate(() => window.s.count), 0);
+    assert.equal(await page.evaluate(() => !!window.s.receipt), false);
+  }
   assert.deepEqual(errors, []);
   console.log(
     'selection UI, detail, marker history, cancel, schematic receipt and recovery passed',
