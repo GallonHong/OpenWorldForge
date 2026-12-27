@@ -1,4 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { verifyWindowFlow } from './window-flow';
+test('detached panel and keyboard main menus', async ({ page }) => verifyWindowFlow(page));
 import { createSchematic, encodeSchematic } from '../packages/client/src/archivox';
 import { encodeExtra } from '../packages/client/src/archivox/extra';
 import { textureArchive } from './material-inputs';
@@ -678,26 +680,23 @@ test('terrain mode supports brush drag preview, Esc cancel, apply/undo/redo, lay
   await expect(panel).toContainText('网页模拟地形');
   await expect(panel).toContainText('r0');
 
-  // Perform a real pointer drag on the 3D canvas to produce ONE pending candidate.
+  // Escape cancels the in-flight gesture. Releasing afterwards must not apply it.
   const canvas = page.locator('canvas');
   const box = (await canvas.boundingBox())!;
   await page.mouse.move(box.x + box.width * 0.48, box.y + box.height * 0.52);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width * 0.56, box.y + box.height * 0.48, { steps: 6 });
-  await page.mouse.up();
-
-  await expect(panel.getByRole('region', { name: '地形候选预览' })).toBeVisible();
-  // Esc cancels preview without bumping revision.
   await page.keyboard.press('Escape');
+  await page.mouse.up();
   await expect(panel.getByRole('region', { name: '地形候选预览' })).toHaveCount(0);
   await expect(panel).toContainText('r0');
 
-  // Drag again and commit via Apply button, then Undo & Redo.
+  // A completed gesture is one undoable edit, with no confirmation.
   await page.mouse.move(box.x + box.width * 0.48, box.y + box.height * 0.52);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width * 0.54, box.y + box.height * 0.5, { steps: 5 });
   await page.mouse.up();
-  await panel.getByRole('button', { name: '应用', exact: true }).click();
+  await expect(panel.getByRole('region', { name: '地形候选预览' })).toHaveCount(0);
   await expect(panel).toContainText('r1');
   await expect(panel.getByRole('list', { name: '地形图层列表' }).locator('li')).toHaveCount(1);
 

@@ -13,7 +13,7 @@ export async function verifyNatureFlow(page: Page, output: string) {
   const ready = async () => expect(button('三维预览')).toBeEnabled({ timeout: 30000 });
   const metric = async (name: string) => Number(await report.getAttribute('data-nature-' + name));
   const open = async () => {
-    await page.getByRole('button', { name: '场景', exact: true }).click();
+    await page.getByRole('button', { name: '编辑', exact: true }).click();
     await page.getByRole('menuitem', { name: '世界规划…' }).click();
     await ready();
   };

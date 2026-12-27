@@ -174,7 +174,11 @@ export function WorldPanel({
           <b title={input.name}>{input.name}</b>
         </div>
         <Property label="来源">
-          {sourceNames[data.source]}
+          {data.edit?.worldProject
+            ? data.edit.worldProject.source.bedrock
+              ? '基岩版 · 世界工程'
+              : 'Java · 世界工程'
+            : sourceNames[data.source]}
           {data.chunks > 0 && ' · ' + data.chunks + ' 区块'}
         </Property>
         {data.edit?.project && (

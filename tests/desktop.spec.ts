@@ -17,6 +17,44 @@ import { verifyTownFlow } from './town-flow';
 import { verifyPlanMcpFlow } from './plan-mcp-flow';
 import { verifyNatureFlow } from './nature-flow';
 import { writeExtractionFixture } from './world-extraction-fixture';
+import { verifyLiveWorld } from './editor-world-flow';
+import { verifyEditorLodFlow } from './editor-lod-flow';
+import { verifySelectionJourney } from './selection-journey';
+import { verifyEditorLandscapeFlow } from './editor-landscape-flow';
+
+test('editor productization · smart and manual selection with detached details', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(150000);
+  await withDesktop(info.outputPath('profile'), (page) =>
+    verifySelectionJourney(page, info.outputPath('selection')),
+  );
+});
+test('editor productization · terrain, forest and existing streets', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(175000);
+  await withDesktop(info.outputPath('profile'), (page) =>
+    verifyEditorLandscapeFlow(page, info.outputPath('landscape')),
+  );
+});
+test('editor productization · four LOD scenes and repeated jumps', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(300000);
+  await withDesktop(info.outputPath('lod-profile'), (page) =>
+    verifyEditorLodFlow(page, info.outputPath('lod-scenes')),
+  );
+});
+
+for (const bedrock of [false, true])
+  test(
+    'editor productization · live ' + (bedrock ? 'Bedrock' : 'Java') + ' journey',
+    async ({}, info) => {
+      test.skip(process.platform !== 'win32', 'Windows desktop only');
+      test.setTimeout(125000);
+      await withDesktop(info.outputPath('profile'), (page) =>
+        verifyLiveWorld(page, info.outputPath('editable'), bedrock),
+      );
+    },
+  );
 
 // Select a fresh loopback port per launch. WebView2 does not consistently
 // publish DevToolsActivePort on hosted Windows runners.
@@ -243,7 +281,7 @@ test('Tauri IPC and dock restore', async ({}, testInfo) => {
     await canvas.click();
     await expect(details).toContainText('minecraft:stone');
     await expect(details).toContainText('-13');
-    await page.getByRole('button', { name: '场景', exact: true }).click();
+    await page.getByRole('button', { name: '帮助', exact: true }).click();
     await page.getByRole('menuitem', { name: '体素示例 · 石门遗址' }).click();
     await expect(page.getByText('260 个方块', { exact: true })).toBeVisible();
     await page.getByLabel('结束高度').fill('62');
@@ -283,11 +321,11 @@ test('draw a box, preview, cancel, commit, undo, redo and reopen an independent 
     page.on('console', (e) => {
       if (e.type() === 'error') errors.push(e.text().slice(0, 240));
     });
-    await button('场景').click();
+    await button('帮助').click();
     await page.getByRole('menuitem', { name: '体素示例 · 石门遗址' }).click();
     await expect(button('框选')).toBeVisible();
     await page.getByLabel('切换视角').selectOption('top');
-    await button('框选').click();
+    await button('坐标框选').click();
     const canvas = page.locator('canvas');
     const rect = (await canvas.boundingBox())!;
     const x = rect.x + rect.width / 2,
@@ -344,7 +382,7 @@ test('draw a box, preview, cancel, commit, undo, redo and reopen an independent 
 test('edit imported Bedrock and negative Y Java cells, enforce protection and known bounds', async ({}, info) => {
   test.skip(process.platform !== 'win32', 'Windows desktop only');
   test.setTimeout(100000);
-  await withDesktop(info.outputPath('native-edits'), async (page, requestClose) => {
+  await withDesktop(info.outputPath('native-edits'), async (page) => {
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     const input = page.locator('input[aria-label="选择世界文件"]');
     const open = (name: string, buffer: Buffer) =>
@@ -377,11 +415,7 @@ test('edit imported Bedrock and negative Y Java cells, enforce protection and kn
     await expect(page.locator('.state-title')).toContainText('minecraft:light_blue_stained_glass');
     await page.getByLabel('切换视角').selectOption('perspective');
     await page.screenshot({ path: info.outputPath('glass.png') });
-    const closing = page.waitForEvent('dialog');
-    requestClose();
-    const prompt = await closing;
-    expect(prompt.message()).toContain('放弃修改并关闭');
-    await prompt.dismiss();
+    await expect(page.getByText('已保留本机草稿', { exact: true })).toBeVisible();
     await expect(page.getByText('未保存 · r3')).toBeVisible();
     page.once('dialog', async (d) => {
       await d.accept();
@@ -427,7 +461,7 @@ test('selection tools preserve the clipboard, transform, array and flood as undo
     };
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    await button('场景').click();
+    await button('帮助').click();
     await page.getByRole('menuitem', { name: '体素示例 · 石门遗址' }).click();
     await expect(button('框选')).toBeVisible();
     await field('切换视角').selectOption('top');
@@ -775,7 +809,7 @@ test('bridge placement preserves water and skipped cells through OWE1 and both e
     const btn = (name: string) => page.getByRole('button', { name, exact: true });
     const world = page.getByLabel('选择世界文件');
     const asset = page.getByLabel('选择蓝图素材文件');
-    const panel = page.getByLabel('素材导入与放置');
+    const panel = page.getByLabel('素材导入与放置', { exact: true });
     const saved = async (label: string) => {
       await btn(label).click();
       const file = await page.locator('.saved-path').innerText();
@@ -986,7 +1020,7 @@ test('block entity migration preserves chest items and sign text and blocks unsa
     const btn = (name: string) => page.getByRole('button', { name, exact: true });
     const world = page.getByLabel('选择世界文件');
     const asset = page.getByLabel('选择蓝图素材文件');
-    const panel = page.getByLabel('素材导入与放置');
+    const panel = page.getByLabel('素材导入与放置', { exact: true });
     const saved = async (label: string) => {
       await btn(label).click();
       const file = await page.locator('.saved-path').innerText();
@@ -1137,7 +1171,7 @@ test('local asset library persists across desktop restarts in one profile and pl
     await expect(btn('应用修改')).toBeVisible();
     await btn('取消预览').click();
     for (const axis of 'XYZ') await expect(page.getByLabel('放置目标' + axis)).toHaveValue('1');
-    const panel = page.getByLabel('素材导入与放置');
+    const panel = page.getByLabel('素材导入与放置', { exact: true });
     await expect(panel).toContainText('1 / 16');
     await expect(panel.getByLabel('仅填空位')).toBeChecked();
     await btn('预览放置').click();
@@ -1373,13 +1407,15 @@ test.describe('P1-16 terrain acceptance', () => {
     await button(page, '地形').click();
     await expect(panel(page)).toBeVisible();
   }
-  async function drag(page: Page) {
+  async function drag(page: Page, cancel = false) {
     const b = (await page.locator('canvas').boundingBox())!;
     await page.mouse.move(b.x + b.width * 0.48, b.y + b.height * 0.52);
     await page.mouse.down();
     await page.mouse.move(b.x + b.width * 0.54, b.y + b.height * 0.5, { steps: 6 });
+    if (cancel) await page.keyboard.press('Escape');
     await page.mouse.up();
-    await expect(panel(page).getByRole('region', { name: '地形候选预览' })).toBeVisible();
+    await expect(panel(page)).toContainText(cancel ? 'r0' : 'r1');
+    await expect(panel(page).getByRole('region', { name: '地形候选预览' })).toHaveCount(0);
   }
   async function save(page: Page, name: string) {
     await button(page, name).click();
@@ -1395,13 +1431,11 @@ test.describe('P1-16 terrain acceptance', () => {
       const world = page.getByLabel('选择世界文件');
       await world.setInputFiles(await makeField(25, 25, -12, -12));
       await openTerrain(page);
-      await drag(page);
-      await page.keyboard.press('Escape');
-      // The revision stays r0 during a preview. Wait for its actual cancellation.
+      await drag(page, true);
+      // Cancelling before mouse-up must leave no terrain stroke in history.
       await expect(panel(page).getByRole('region', { name: '地形候选预览' })).toHaveCount(0);
       await expect(panel(page)).toContainText('r0');
       await drag(page);
-      await op(page, '应用').click();
       await expect(panel(page)).toContainText('r1');
       await op(page, '撤销').click();
       await expect(panel(page)).toContainText('r2');
@@ -1433,7 +1467,6 @@ test.describe('P1-16 terrain acceptance', () => {
       await page.getByLabel('选择世界文件').setInputFiles(await makeField(25, 25, -12, -12));
       await openTerrain(page);
       await drag(page);
-      await op(page, '应用').click();
       await expect(panel(page)).toContainText('r1');
       await op(page, '锁定 抬高笔触').click();
       await expect(panel(page)).toContainText('r2');
@@ -1696,7 +1729,7 @@ test('P1-20 Riverbend reconciles manual and node changes, preserves inventories 
       await b('关闭').click();
       return { file, bytes: await readFile(file) };
     };
-    await b('场景').click();
+    await b('帮助').click();
     await page.getByRole('menuitem', { name: '街区示例 · 河湾镇' }).click();
     await b('街区联动').click();
     const before = await save('导出蓝图');
@@ -1768,11 +1801,11 @@ test('P1-21 stone gate additive selection, subtraction, drag cancel and sparse h
     const f = (name: string) => page.getByLabel(name, { exact: true });
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    await b('场景').click();
+    await b('帮助').click();
     await page.getByRole('menuitem', { name: '体素示例 · 石门遗址' }).click();
     await expect(b('框选')).toBeVisible();
     await f('切换视角').selectOption('front');
-    await b('框选').click();
+    await b('坐标框选').click();
     await f('仅非空气').check();
     const canvas = page.locator('canvas');
     const rect = (await canvas.boundingBox())!;
@@ -1873,7 +1906,7 @@ test('P1-22 offline catalog and typed slots survive project reload and resamplin
     const cards = page.locator('.bc-card');
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    await b('场景').click();
+    await b('帮助').click();
     await page.getByRole('menuitem', { name: '体素示例 · 石门遗址' }).click();
     await expect(b('方块库')).toBeEnabled();
     await b('方块库').click();
@@ -2006,7 +2039,7 @@ test('P1-22 pack changes refresh thumbnails without changing the active material
     const b = (name: string) => page.getByRole('button', { name, exact: true });
     const f = (name: string) => page.getByLabel(name, { exact: true });
     await page.setViewportSize({ width: 1280, height: 800 });
-    await b('场景').click();
+    await b('帮助').click();
     await page.getByRole('menuitem', { name: '体素示例 · 石门遗址' }).click();
     await expect(b('方块库')).toBeEnabled();
     await b('资源包').click();
@@ -2235,7 +2268,7 @@ test('P1-24 a repeated stroke is one edit and verified construction export keeps
     await expect(page.getByText('Java · 自建工程')).toBeVisible();
     await selectTop();
     await b('建造').click();
-    await expect(page.getByLabel('自由建造')).toBeVisible();
+    await expect(page.getByLabel('自由建造', { exact: true })).toBeVisible();
     const rect = (await canvas.boundingBox())!;
     const step = Math.min(
       rect.height / ((26.8 * Math.sqrt(2049)) / 23),
@@ -2286,9 +2319,12 @@ test('P1-24 a repeated stroke is one edit and verified construction export keeps
     await page.keyboard.up('Shift');
     await expect(page.getByText('0 个方块', { exact: true })).toBeVisible();
     await page.keyboard.press('b');
-    await expect(page.getByRole('group', { name: '选区布尔模式' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '可见面框选', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
     await page.keyboard.press('q');
-    await expect(page.getByLabel('自由建造')).toHaveCount(0);
+    await expect(page.getByLabel('自由建造', { exact: true })).toHaveCount(0);
     await leave();
     expect(problems).toEqual([]);
   });
@@ -2317,6 +2353,7 @@ test('P1-25 read-only region jumps and corrupt archives leave the project unchan
     await b('创建工程').click();
     await expect(page.getByText('未保存 · r0')).toBeVisible();
     await b('浏览完整世界').click();
+    await page.getByLabel('仅浏览和提取，保留当前工程').check();
     await page.locator('[data-world-folder]').setInputFiles(root);
     await expect(f('主世界地图')).toBeVisible({ timeout: 15000 });
     await f('世界 X').fill('-1');
@@ -2338,7 +2375,7 @@ test('P1-25 read-only region jumps and corrupt archives leave the project unchan
       mimeType: 'application/octet-stream',
       buffer: Buffer.from('broken'),
     });
-    await expect(page.getByRole('dialog').getByRole('alert')).toBeVisible();
+    await expect(page.locator('.wb-intro').getByRole('alert')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByText('未保存 · r0')).toBeVisible();
     expect((await readFile(path)).equals(before)).toBe(true);
@@ -2441,7 +2478,7 @@ test('P1-28 an actual district replans, restores old ownership and reopens', asy
       await b('返回小屋').click();
       await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
     };
-    await b('场景').click();
+    await b('帮助').click();
     await page.getByRole('menuitem', { name: '街区示例 · 河湾街区' }).click();
     const d = page.getByRole('dialog');
     await expect(b('运行生成图')).toBeEnabled({ timeout: 15000 });
@@ -2519,7 +2556,7 @@ test('P1-29 region sketch, native surfaces, LOD and separate Java copy', async (
     page.on('pageerror', (error) => errors.push(error.message));
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     const open = async () => {
-      await button('场景').click();
+      await button('编辑').click();
       await page.getByRole('menuitem', { name: '世界规划…' }).click();
       await expect(button('三维预览')).toBeEnabled();
     };
@@ -2671,7 +2708,7 @@ test('P1-33B/F review C7, isolate both buildings and archive four matched views 
     const box = page.getByRole('dialog', { name: '单栋提取工作台' });
     const problems: string[] = [];
     page.on('pageerror', (e) => problems.push(e.message));
-    await b('场景').click();
+    await b('帮助').click();
     await page.getByRole('menuitem', { name: '共墙双店 · 分栋示例' }).click();
     await expect(box).toBeVisible();
     const summary = page.locator('.ex-summary');
@@ -2730,7 +2767,7 @@ test('P1-33B/F review C7, isolate both buildings and archive four matched views 
     await page.getByLabel('切换视角').selectOption('top');
     await page.locator('canvas').click();
     await expect(page.locator('.state-title')).toContainText('minecraft:');
-    await b('场景').click();
+    await b('编辑').click();
     await page.getByRole('menuitem', { name: '提取当前选区…' }).click();
     await expect(box.locator('.ex-head')).toContainText('1 × 1 × 1');
     await box.getByRole('button', { name: '关闭', exact: true }).click();
@@ -2751,6 +2788,7 @@ test('P1-33A/G four region files to detached warehouse and source revalidation',
     const before = await readFile(source);
     const open = async () => {
       await b('浏览完整世界').click();
+      await page.getByLabel('仅浏览和提取，保留当前工程').check();
       await page.locator('[data-world-folder]').setInputFiles(root);
       await expect(f('主世界地图')).toBeVisible();
       await b('提取建筑').click();
@@ -2825,7 +2863,7 @@ test('P1-34 six-shop desktop MCP discovery, execution, replay, restart and batch
   test.setTimeout(110_000);
   const profile = info.outputPath('recognition');
   const open = async (page: Page) => {
-    await page.getByRole('button', { name: '场景', exact: true }).click();
+    await page.getByRole('button', { name: '帮助', exact: true }).click();
     await page.getByRole('menuitem', { name: '智能识别 · 连排商街' }).click();
     const studio = page.locator('.smart-studio');
     await expect(studio.locator('.smart-item[data-kind=unit]')).toHaveCount(6);
@@ -2934,7 +2972,7 @@ test('P1-34 select an ornament, expand and shrink a furniture group without coll
   test.skip(process.platform !== 'win32', 'Windows desktop only');
   await withDesktop(info.outputPath('furniture'), async (page) => {
     const btn = (name: string) => page.getByRole('button', { name, exact: true });
-    await btn('场景').click();
+    await btn('帮助').click();
     await page.getByRole('menuitem', { name: '智能识别 · 靠墙书桌' }).click();
     const studio = page.locator('.smart-studio');
     await expect(studio).toHaveAttribute('data-busy', 'false');
@@ -2982,6 +3020,7 @@ test('P1-34 browser reads beyond the active 3x3 window and reopens a sparse sele
     await writeWorldFixture(root, 1024);
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     await button('浏览完整世界').click();
+    await page.getByLabel('仅浏览和提取，保留当前工程').check();
     await page.locator('[data-world-folder]').setInputFiles(root);
     await expect(page.getByLabel('主世界地图', { exact: true })).toBeVisible();
     await button('提取建筑').click();
@@ -3016,6 +3055,7 @@ test('P0 surface resume, revision invalidation and manual layers use the same re
     const surface = page.locator('[data-surface-done]');
     const open = async (path: string, restored: number) => {
       await button('浏览完整世界').click();
+      await page.getByLabel('仅浏览和提取，保留当前工程').check();
       await page.locator('[data-world-folder]').setInputFiles(path);
       await expect(surface).toHaveAttribute('data-surface-done', '4', { timeout: 15000 });
       await expect(surface).toHaveAttribute('data-surface-restored', String(restored));
@@ -3074,6 +3114,7 @@ for (const [platform, key] of [
         const button = (name: string) => page.getByRole('button', { name, exact: true });
         const surface = page.locator('[data-surface-done]');
         await button('浏览完整世界').click();
+        await page.getByLabel('仅浏览和提取，保留当前工程').check();
         const started = Date.now();
         await page
           .locator(platform === 'Java' ? '[data-world-folder]' : '[data-mcworld]')
@@ -3148,6 +3189,7 @@ for (const [platform, key] of [
           const done = await surface.getAttribute('data-surface-done');
           await button('退出浏览').click();
           await button('浏览完整世界').click();
+          await page.getByLabel('仅浏览和提取，保留当前工程').check();
           await page
             .locator(platform === 'Java' ? '[data-world-folder]' : '[data-mcworld]')
             .setInputFiles(path);
@@ -3170,6 +3212,7 @@ if (process.env.OWF_P0_LOCAL_PART && process.env.OWF_P0_BEDROCK_FILE)
       const button = (name: string) => page.getByRole('button', { name, exact: true });
       const field = (name: string) => page.getByLabel(name, { exact: true });
       await button('浏览完整世界').click();
+      await page.getByLabel('仅浏览和提取，保留当前工程').check();
       await page.locator('[data-mcworld]').setInputFiles(process.env.OWF_P0_BEDROCK_FILE!);
       await expect(field('主世界地图')).toBeVisible({ timeout: 30000 });
       await field('世界 X').fill(String(seed[0]));
@@ -3229,6 +3272,7 @@ test('P0 roof probe separates a blocked margin and strictly rechecks the new box
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     const label = (name: string) => page.getByLabel(name, { exact: true });
     await button('浏览完整世界').click();
+    await page.getByLabel('仅浏览和提取，保留当前工程').check();
     await page.locator('[data-world-folder]').setInputFiles(root);
     await button('提取建筑').click();
     await button('点屋顶选楼').click();
@@ -3271,6 +3315,7 @@ if (trialRoofs)
           const button = (name: string) => page.getByRole('button', { name, exact: true });
           const label = (name: string) => page.getByLabel(name, { exact: true });
           await button('浏览完整世界').click();
+          await page.getByLabel('仅浏览和提取，保留当前工程').check();
           await page
             .locator(platform === 'Java' ? '[data-world-folder]' : '[data-mcworld]')
             .setInputFiles(path);
@@ -3332,7 +3377,7 @@ if (trialRoofs)
   }
 
 async function openGuidedShops(page: Page) {
-  await page.getByRole('button', { name: '场景', exact: true }).click();
+  await page.getByRole('button', { name: '帮助', exact: true }).click();
   await page.getByRole('menuitem', { name: '智能识别 · 连排商街' }).click();
   const studio = page.locator('.smart-studio');
   await expect(studio.locator('.smart-item[data-kind=unit][data-guided=false]')).toHaveCount(6);
@@ -3554,6 +3599,7 @@ if (process.env.OWF_P0_LOCAL_GUIDES) {
         const button = (name: string) => page.getByRole('button', { name, exact: true });
         const field = (name: string) => page.getByLabel(name, { exact: true });
         await button('浏览完整世界').click();
+        await page.getByLabel('仅浏览和提取，保留当前工程').check();
         await page
           .locator(c.platform === 'Java' ? '[data-world-folder]' : '[data-mcworld]')
           .setInputFiles(path);
@@ -3638,6 +3684,7 @@ async function enterTopologyWindow(
   const btn = (name: string) => page.getByRole('button', { name, exact: true });
   const field = (name: string) => page.getByLabel(name, { exact: true });
   await btn('浏览完整世界').click();
+  await page.getByLabel('仅浏览和提取，保留当前工程').check();
   const bedrock = trial ? trial.platform === 'Bedrock' : !!mode && !javaGeometry;
   await page.locator(bedrock ? '[data-mcworld]' : '[data-world-folder]').setInputFiles(input);
   await expect(field('主世界地图')).toBeVisible({ timeout: 35000 });
@@ -3696,6 +3743,7 @@ if (process.env.OWF_LEGACY_VIEW && process.env.OWF_P0_JAVA_ROOT) {
       const b = (name: string) => page.getByRole('button', { name, exact: true });
       const f = (name: string) => page.getByLabel(name, { exact: true });
       await b('浏览完整世界').click();
+      await page.getByLabel('仅浏览和提取，保留当前工程').check();
       await page.locator('[data-world-folder]').setInputFiles(root);
       await expect(f('主世界地图')).toBeVisible({ timeout: 30000 });
       await f('世界 X').fill(String(x));
@@ -3925,6 +3973,7 @@ test('P0 Java geometry preserves a verified building beside an unsupported chest
   await withDesktop(info.outputPath('p'), async (page) => {
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     await button('浏览完整世界').click();
+    await page.getByLabel('仅浏览和提取，保留当前工程').check();
     await page.locator('[data-world-folder]').setInputFiles(root);
     await button('提取建筑').click();
     await button('点屋顶选楼').click();
@@ -4004,6 +4053,7 @@ async function analyzeStreet(page: Page, source: string, platform: string, bound
   const btn = (name: string) => page.getByRole('button', { name, exact: true });
   const field = (name: string) => page.getByLabel(name, { exact: true });
   await btn('浏览完整世界').click();
+  await page.getByLabel('仅浏览和提取，保留当前工程').check();
   await page
     .locator(platform === 'Java' ? '[data-world-folder]' : '[data-mcworld]')
     .setInputFiles(source);
@@ -4106,6 +4156,7 @@ test('P0 blind benchmark records independent marks and reloads a manual referenc
     const btn = (name: string) => page.getByRole('button', { name, exact: true });
     const label = (name: string) => page.getByLabel(name, { exact: true });
     await btn('浏览完整世界').click();
+    await page.getByLabel('仅浏览和提取，保留当前工程').check();
     await page.locator('[data-world-folder]').setInputFiles(folder);
     await btn('提取建筑').click();
     await btn('点屋顶选楼').click();
@@ -4349,6 +4400,7 @@ test('P0 automatically rereads a clipped wall before opening a new recognition s
     const btn = (name: string) => page.getByRole('button', { name, exact: true });
     const label = (name: string) => page.getByLabel(name, { exact: true });
     await btn('浏览完整世界').click();
+    await page.getByLabel('仅浏览和提取，保留当前工程').check();
     await page.locator('[data-world-folder]').setInputFiles(root);
     await btn('提取建筑').click();
     for (const [prefix, box] of [

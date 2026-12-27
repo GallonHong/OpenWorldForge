@@ -50,9 +50,21 @@ export async function connect(): Promise<Connection> {
   return { source: 'desktop', info: parseBootstrap(await invoke('bootstrap')) };
 }
 
-export function guardDesktopClose(canClose: () => boolean) {
-  return getCurrentWindow().onCloseRequested((event) => {
-    if (!canClose()) event.preventDefault();
+export function guardDesktopClose(canClose: () => boolean | Promise<boolean>) {
+  let closing = false;
+  return getCurrentWindow().onCloseRequested(async (event) => {
+    if (closing) {
+      event.preventDefault();
+      return;
+    }
+    closing = true;
+    try {
+      if (!(await canClose())) event.preventDefault();
+    } catch {
+      event.preventDefault();
+    } finally {
+      closing = false;
+    }
   });
 }
 export async function exportSchematic(token: number, info: import('./blueprints').BlueprintInfo) {

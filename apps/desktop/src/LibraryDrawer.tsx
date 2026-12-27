@@ -60,6 +60,7 @@ function ThumbnailImage({ entry, thumbs }: { entry: LibraryAssetEntry; thumbs: T
 }
 
 export interface LibraryDrawerProps {
+  focusAsset?: LibraryVersionRef & { name: string };
   open: boolean;
   store: AssetLibraryStore;
   thumbs: ThumbnailQueue;
@@ -72,6 +73,7 @@ export interface LibraryDrawerProps {
 }
 
 export function LibraryDrawer({
+  focusAsset,
   open,
   store,
   thumbs,
@@ -123,6 +125,17 @@ export function LibraryDrawer({
   }, [open]);
 
   const selected = items.find((i) => i.assetId === selectedId);
+  useEffect(() => {
+    if (!focusAsset) return;
+    setView('all');
+    setFormat('');
+    setActiveTag('');
+    setPage(0);
+    setSearch(focusAsset.name);
+    setSelectedId(focusAsset.assetId);
+    setSelectedVersion(focusAsset.version);
+    setRefresh((v) => v + 1);
+  }, [focusAsset]);
   const effectiveVersion =
     selected && selectedVersion && selected.versions.includes(selectedVersion)
       ? selectedVersion

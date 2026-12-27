@@ -1,4 +1,5 @@
 import type { AssetMeta, PlacementStats } from './assets';
+import { validGroups, type EditGroup, type GroupAction } from './groups';
 import type { MaterialSelectionRecord } from './block-catalog';
 import { isMaterial } from './materials';
 import { validateProjectCreate, type ProjectCreateIntent } from './project-templates';
@@ -45,7 +46,19 @@ export type InstanceOp =
   | { kind: 'lock'; id: number; part_id: string; locked: boolean }
   | { kind: 'move'; id: number; previous: number; target: XYZ; keep_manual: boolean }
   | { kind: 'detach'; id: number };
+export async function openEditorWindow(request: {
+  token?: number;
+  windowKey?: [number, number];
+  center: [number, number];
+  source: WorldProjectStatus['source'];
+  resume: boolean;
+}) {
+  return parsePreview(await invoke('edit_world_window', request));
+}
 export type EditStatus = {
+  worldProject?: WorldProjectStatus;
+  groups?: EditGroup[];
+  activeGroup?: number;
   project?: ProjectCreateIntent;
   built?: number;
   graphSettings?: import('./district-graph').DistrictSettings;
@@ -70,6 +83,7 @@ export type EditStatus = {
   terrain?: TerrainDocument;
   token: number;
   revision: number;
+  cursor?: number;
   undo: boolean;
   redo: boolean;
   pending: number;
@@ -119,6 +133,7 @@ type PaintStroke = Selection & {
   pattern?: 'fill' | 'walls' | 'shell' | 'outline' | 'line';
 };
 export type EditAction =
+  | GroupAction
   | import('./placement-review').PlacementPreviewAction
   | import('./district-graph').DistrictGraphPreviewAction
   | {
@@ -172,9 +187,11 @@ export function workplaneFor(
 }
 export const exportStructure = (token: number) =>
   invoke<[string, number]>('export_structure', { token });
-export const saveCopy = (token: number, folder?: string) =>
-  invoke<string>('save_copy', { token, folder });
+export const saveCopy = (token: number, folder?: string, name?: string) =>
+  invoke<string>('save_copy', { token, folder, name });
 export type VoxelPreview = {
+  /** Lowest open-air Y by x + z * 48, relative to the active 3×3 window. */
+  skyline?: number[];
   edit?: EditStatus;
   version: 1;
   source:
@@ -199,6 +216,10 @@ export type VoxelPreview = {
 };
 export type Region = { file: File; slots: number[]; loc: DataView; base: [number, number] };
 export type VoxelInput = {
+  /** Present only when explicitly reopening this local working draft. */
+  draftKey?: string;
+  draftStamp?: number;
+  projectName?: string;
   projectFolder?: string;
   blueprint?: BlueprintInfo;
   name: string;
@@ -206,6 +227,15 @@ export type VoxelInput = {
   region?: Region;
   slot?: number;
 };
+export interface WorldProjectStatus {
+  source: { sourceId: string; name: string; dataVersion: number; bedrock: boolean };
+  center: [number, number];
+  height: [number, number];
+  backups: [number, number][];
+  changed: [XYZ, string][];
+  overrides: [XYZ, number][];
+  palette: Brush[];
+}
 export type Slice = [number, number];
 const limit = 16 * 1024 * 1024;
 
@@ -246,7 +276,10 @@ export async function fileInput(file: File): Promise<VoxelInput> {
     return schematicInput(file.name, new Uint8Array(await file.arrayBuffer()));
   }
   if (/\.owfedit$/i.test(file.name)) {
-    if (file.size > 18 * 1024 * 1024 + 8 || file.size < 10) throw new Error('工程副本大小无效');
+    const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+    const worldArchive = new TextDecoder().decode(head.subarray(8, 12)) === 'OWM1';
+    if (file.size > (worldArchive ? 66 : 18) * 1024 * 1024 + 8 || file.size < 10)
+      throw new Error('工程副本大小无效');
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (new TextDecoder().decode(bytes.subarray(0, 4)) !== 'OWE1')
       throw new Error('无法识别工程副本');
@@ -287,6 +320,40 @@ export function parsePreview(raw: unknown): VoxelPreview {
     a.length === 3 &&
     a.every((n) => Number.isInteger(n) && n >= -2147483648 && n <= 2147483647);
   const status = v?.edit;
+  const stream = status?.worldProject;
+  if (stream !== undefined) {
+    const chunk = (p: unknown) =>
+      Array.isArray(p) &&
+      p.length === 2 &&
+      p.every((x) => Number.isInteger(x) && Math.abs(x) <= 1875000);
+    if (
+      !stream ||
+      !stream.source ||
+      !/^[a-f0-9]{64}$/i.test(stream.source.sourceId) ||
+      typeof stream.source.name !== 'string' ||
+      !Number.isInteger(stream.source.dataVersion) ||
+      typeof stream.source.bedrock !== 'boolean' ||
+      stream.source.bedrock !== (v.source === 'bedrock') ||
+      !Array.isArray(stream.height) ||
+      stream.height.length !== 2 ||
+      !stream.height.every(Number.isInteger) ||
+      stream.height[0] > stream.height[1] ||
+      !Array.isArray(v.skyline) ||
+      v.skyline.length !== 2304 ||
+      !v.skyline.every(Number.isInteger) ||
+      !chunk(stream.center) ||
+      !Array.isArray(stream.backups) ||
+      !stream.backups.every(chunk) ||
+      !Array.isArray(stream.changed) ||
+      stream.changed.some((p) => !Array.isArray(p) || !xyz(p[0]) || typeof p[1] !== 'string') ||
+      !Array.isArray(stream.palette) ||
+      !stream.palette.every((b) => b && typeof b.id === 'string') ||
+      !Array.isArray(stream.overrides) ||
+      stream.overrides.length !== stream.changed.length ||
+      stream.overrides.some(([at, id]) => !xyz(at) || !Number.isInteger(id) || !stream.palette[id])
+    )
+      fail();
+  }
   const p = status?.project;
   if (p !== undefined) {
     if (
@@ -302,6 +369,7 @@ export function parsePreview(raw: unknown): VoxelPreview {
   if (
     status !== undefined &&
     (!status ||
+      !validGroups(status.groups, status.activeGroup) ||
       (status.graphSettings !== undefined && !validGraphSettings(status.graphSettings)) ||
       (status.built !== undefined &&
         (!Number.isSafeInteger(status.built) || status.built < 1 || status.built > 65536)) ||

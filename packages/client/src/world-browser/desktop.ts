@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { parsePreview, type VoxelPreview } from '../voxels';
 import { chunkKey, locateWorldCoord } from './coords';
+import { WorldMetrics } from './world-metrics';
 import { WorldTileCoordinator } from './tile-coordinator';
 import {
   outsideWindow,
@@ -13,7 +14,7 @@ import {
   type WorldExtraction,
   type WindowBookmark,
 } from './extraction';
-import { digest, openWorldSource, type WorldSource } from './source';
+import { digest, openWorldSource, sourceLimits, type WorldSource } from './source';
 import type { ChunkTileStatus } from './types';
 import type { SurfaceRegion } from './source-java';
 export type { SurfaceRegion } from './source-java';
@@ -28,6 +29,7 @@ interface WireTile {
   top: number[];
   openY?: number[];
   ids: number[];
+  bands?: number[];
 }
 interface Reply {
   token: number;
@@ -47,6 +49,8 @@ export interface BrowserTile {
   top: number[];
   openY?: number[];
   blocks: string[];
+  bands?: Int32Array;
+  profilePalette?: readonly string[];
 }
 export interface BrowserView {
   center: Coord;
@@ -138,18 +142,20 @@ export class DesktopWorld {
     readonly source: WorldSource,
     private opened: Opened,
     private files: readonly File[],
+    readonly metrics: WorldMetrics,
   ) {
     this.cache = new WorldTileCoordinator(source.descriptor, tileBudget);
   }
   static async open(files: readonly File[], signal: AbortSignal, progress: (text: string) => void) {
+    const metrics = new WorldMetrics();
     if (!isTauri()) throw new Error('读取完整世界需要桌面版，网页预览不会打开存档');
     const generation = nextGeneration();
     let staged = false;
-    const send = (name: string, data?: Uint8Array) =>
+    const send = (name: string, data?: Uint8Array, range?: [number, number]) =>
       request<Opened | null>(
         'world_db_stage',
         generation,
-        frame([generation, name], data ? [data] : []),
+        frame([generation, name, ...(range ?? [])], data ? [data] : []),
         signal,
       );
     try {
@@ -158,7 +164,15 @@ export class DesktopWorld {
           staged = true;
           await send('!begin');
         }
-        await send(name, data);
+        if (data.length <= sourceLimits.dbPart) await send(name, data);
+        else
+          for (let start = 0; start < data.length; start += sourceLimits.dbPart) {
+            signal.throwIfAborted();
+            await send(name, data.subarray(start, start + sourceLimits.dbPart), [
+              start,
+              data.length,
+            ]);
+          }
       });
       const db = source.dbFiles;
       const entries = [...(db ?? [])];
@@ -182,7 +196,8 @@ export class DesktopWorld {
         ];
         db.clear(); // Rust now owns a bounded, immutable index.
       }
-      return new DesktopWorld(source, opened, Array.from(files));
+      metrics.opened();
+      return new DesktopWorld(source, opened, Array.from(files), metrics);
     } finally {
       if (staged)
         await invoke('world_db_stage', frame([generation, '!discard'], [])).catch(() => {});
@@ -204,6 +219,15 @@ export class DesktopWorld {
       tileEvictions: this.cache.getEvictionCount(),
       indexBytes: this.opened.indexBytes,
     };
+  }
+  /** Only the exact, foreground window can become an editor source. */
+  editorKey(view: BrowserView): [number, number] {
+    if (this.closed || this.published?.view !== view)
+      throw new Error('定位已改变，请重新读取当前位置');
+    return [this.opened.token, this.published.generation];
+  }
+  get sourceFiles(): readonly File[] {
+    return this.files;
   }
   async surfaceIndex(
     signal: AbortSignal,
@@ -257,10 +281,15 @@ export class DesktopWorld {
     return fingerprint === region.fingerprint;
   }
 
-  async scanWindow(x: number, z: number, signal: AbortSignal): Promise<BrowserTile[]> {
+  async scanWindow(
+    x: number,
+    z: number,
+    signal: AbortSignal,
+    profile = false,
+  ): Promise<BrowserTile[]> {
     const s = AbortSignal.any([signal, this.closing.signal]);
     s.throwIfAborted();
-    const { tiles } = await this.readTiles(x, z, false, s, true);
+    const { tiles } = await this.readTiles(x, z, false, s, true, undefined, false, profile);
     return tiles;
   }
 
@@ -272,6 +301,7 @@ export class DesktopWorld {
     background: boolean,
     meshY?: number,
     keepOnEmpty = false,
+    profile = false,
   ) {
     if (this.closed) throw new Error('只读浏览已结束');
     if (
@@ -307,6 +337,7 @@ export class DesktopWorld {
         mesh,
         meshY,
         keepOnEmpty: keepOnEmpty || undefined,
+        profile: profile || undefined,
         records: present.map((r) => [r.chunk, r.record?.length ?? 0]),
       },
       present.map((r) => r.record ?? new Uint8Array()),
@@ -339,6 +370,37 @@ export class DesktopWorld {
         ids.some((id) => !Number.isInteger(id) || typeof reply.palette[id] !== 'string')
       )
         throw new Error('只读区块返回数据无效');
+      let bands: Int32Array | undefined;
+      if (tile.bands !== undefined) {
+        const runs = tile.bands;
+        if (
+          !profile ||
+          status !== 'loaded' ||
+          !Array.isArray(runs) ||
+          runs.length > 8192 * 4 ||
+          runs.length % 4 ||
+          runs.some((n) => n !== (n | 0))
+        )
+          throw new Error('只读分层数据无效');
+        const last = new Map<number, number>();
+        for (let j = 0; j < runs.length; j += 4) {
+          const column = runs[j]!,
+            lo = runs[j + 1]!,
+            hi = runs[j + 2]!,
+            id = runs[j + 3]!;
+          if (
+            column < 0 ||
+            column > 255 ||
+            lo > hi ||
+            lo <= (last.get(column) ?? -Infinity) ||
+            id <= 0 ||
+            typeof reply.palette[id] !== 'string'
+          )
+            throw new Error('只读分层范围无效');
+          last.set(column, hi);
+        }
+        bands = Int32Array.from(runs);
+      }
       return {
         chunkX: cx,
         chunkZ: cz,
@@ -346,6 +408,7 @@ export class DesktopWorld {
         top,
         openY: tile.openY,
         blocks: ids.map((id) => reply.palette[id]!),
+        ...(bands && { bands, profilePalette: reply.palette }),
         diagnostic: chunks[i]?.diagnostic ?? tile.diagnostic ?? undefined,
       };
     });
@@ -360,6 +423,7 @@ export class DesktopWorld {
     meshY?: number,
     keepOnEmpty = false,
   ): Promise<BrowserView> {
+    const start = performance.now();
     const {
       tiles: next,
       reply,
@@ -397,6 +461,7 @@ export class DesktopWorld {
       meshError: reply.meshError,
     };
     this.published = { view, generation };
+    this.metrics.ready(start, !!preview);
     return view;
   }
 

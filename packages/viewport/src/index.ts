@@ -2,6 +2,7 @@ import * as T from 'three';
 import type { LodStats } from './lod';
 import { smartMask, selectionTool, visibleCells, type SmartSelection } from './smart-selection';
 import { TerrainTrail } from './terrain-trail';
+import { terrainOverlay, terrainQueue } from './terrain-feedback';
 export type { SmartSelection } from './smart-selection';
 import { horizonPoint, horizonMesh, type HorizonTile } from './horizon';
 export type { HorizonTile } from './horizon';
@@ -42,6 +43,9 @@ export type CameraFrame = { view: View; eye: XYZ; target: XYZ; zoom: number; fov
 export type Mode = 'select' | 'pan' | 'zoom';
 export type Display = 'lit' | 'unlit' | 'wire';
 export type TerrainBrushConfig = {
+  area?: boolean;
+  openPath?: () => boolean;
+  flattenTarget?: number;
   tool: 'raise' | 'lower' | 'flatten' | 'smooth';
   radius: number;
   strength: number;
@@ -67,6 +71,9 @@ type Options = BuildEvents & {
   onFlight: (active: boolean) => void;
   onSpeed: (index: number) => void;
   onTerrainStroke?: (stroke: TerrainStrokeEvent) => void;
+  onTerrainFeedback?: (
+    stroke: TerrainStrokeEvent,
+  ) => Promise<import('@owf/client').TerrainFeedback | null>;
   onTerrainError?: (message: string) => void;
   onCameraChange?: (frame: CameraFrame) => void;
   onViewChange?: (view: View) => void;
@@ -203,7 +210,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   const outerRing = makeRing(0x4ade80);
   const innerRing = makeRing(0xffffff);
   const dragLineGeo = new T.BufferGeometry();
-  const trailVertices = new T.BufferAttribute(new Float32Array(4097 * 3), 3);
+  const trailVertices = new T.BufferAttribute(new Float32Array(4098 * 3), 3);
   dragLineGeo.setAttribute('position', trailVertices);
   let trail: TerrainTrail | undefined;
   let trailLength = 0;
@@ -226,6 +233,20 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     flatten: 0x38bdf8,
     smooth: 0xc084fc,
   };
+  const earthwork = terrainOverlay(scene);
+  let brushConflict = false;
+  const feedback = terrainQueue(
+    (stroke) => options.onTerrainFeedback?.(stroke) ?? Promise.resolve(null),
+    (result) => {
+      if (!terrainBrush || !voxels || !trail || terrainBrush.area) return;
+      brushConflict = !!result.warning;
+      dragLineMat.color.setHex(brushConflict ? 0xef4444 : 0xfacc15);
+      outerRing.material.color.setHex(brushConflict ? 0xef4444 : brushColors[terrainBrush.tool]);
+      if (brushConflict) earthwork.hide();
+      else earthwork.draw(result.columns, voxels.anchor);
+      render();
+    },
+  );
   const fallbackPlane = new T.Plane(new T.Vector3(0, 1, 0), 0);
   const planeHit = new T.Vector3();
   function pickTerrainPoint(
@@ -257,13 +278,24 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     if (!terrainBrush) return;
     terrainGizmo.visible = true;
     terrainGizmo.position.copy(pos);
-    outerRing.scale.setScalar(Math.max(0.5, terrainBrush.radius));
+    outerRing.scale.setScalar(terrainBrush.area ? 0.5 : Math.max(0.5, terrainBrush.radius));
+    innerRing.visible = !terrainBrush.area;
     innerRing.scale.setScalar(
       Math.max(0.25, terrainBrush.radius * Math.max(0.25, 1 - terrainBrush.strength * 0.55)),
     );
-    (outerRing.material as T.LineBasicMaterial).color.setHex(brushColors[terrainBrush.tool]);
+    outerRing.material.color.setHex(
+      terrainBrush.area ? 0x43cfbe : brushConflict ? 0xef4444 : brushColors[terrainBrush.tool],
+    );
   }
   function cancelTerrain() {
+    feedback.cancel();
+    earthwork.hide();
+    brushConflict = false;
+    dragLineMat.color.setHex(0xfacc15);
+    if (terrainBrush)
+      outerRing.material.color.setHex(
+        terrainBrush.area ? 0x43cfbe : brushColors[terrainBrush.tool],
+      );
     const id = brushDragging;
     brushDragging = undefined;
     brushStartWorld = brushStartScene = null;
@@ -292,8 +324,27 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       );
     }
     trailVertices.setXYZ(trailLength, pt.scene.x, pt.scene.y, pt.scene.z);
+    const closed = terrainBrush?.area && !terrainBrush.openPath?.();
+    if (closed && brushStartScene) {
+      trailVertices.setXYZ(
+        trailLength + 1,
+        brushStartScene.x,
+        brushStartScene.y,
+        brushStartScene.z,
+      );
+    } else if (!terrainBrush?.area && options.onTerrainFeedback) {
+      const path = trail,
+        end = pt.world,
+        hitY = brushStartY;
+      feedback.push(() => {
+        const samples = path.samples.slice();
+        const last = samples.at(-1)!;
+        if (last[0] !== end[0] || last[1] !== end[1]) samples.push(end);
+        return { samples, start: samples[0]!, end, hitY };
+      });
+    }
     trailVertices.needsUpdate = true;
-    dragLineGeo.setDrawRange(0, trailLength + 1);
+    dragLineGeo.setDrawRange(0, trailLength + (closed ? 2 : 1));
     dragLine.visible = true;
   }
   function terrainHover(e: PointerEvent) {
@@ -338,9 +389,10 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     brushStartWorld = pt.world;
     brushStartScene = pt.scene.clone();
     brushStartY = pt.hitY;
-    if (document.pointerLockElement !== canvas) canvas.setPointerCapture(e.pointerId);
+    if ((canvas.ownerDocument ?? document).pointerLockElement !== canvas)
+      canvas.setPointerCapture(e.pointerId);
     updateBrushGizmo(pt.scene);
-    trail = new TerrainTrail(pt.world, terrainBrush.radius);
+    trail = new TerrainTrail(pt.world, terrainBrush.area ? 2 : terrainBrush.radius);
     trailLength = 0;
     trace(pt);
     render();
@@ -508,7 +560,8 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     dragHit = target.hit;
     start = gesture === 'adjust' && previous ? previous : target.at;
     dragging = e.pointerId;
-    if (document.pointerLockElement !== canvas) canvas.setPointerCapture(dragging);
+    if ((canvas.ownerDocument ?? document).pointerLockElement !== canvas)
+      canvas.setPointerCapture(dragging);
     extend(e);
   }
   function extend(e: PointerEvent) {
@@ -765,8 +818,15 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   }
   const inputLifetime = new AbortController();
   const capture = { capture: true, signal: inputLifetime.signal };
-  window.addEventListener('blur', interrupt, capture);
-  document.addEventListener('visibilitychange', interrupt, capture);
+
+  canvas.addEventListener(
+    'owf-owner-change',
+    () => {
+      renderer.setPixelRatio(Math.min(canvas.ownerDocument.defaultView?.devicePixelRatio ?? 1, 2));
+      resize();
+    },
+    capture,
+  );
   canvas.addEventListener('blur', interrupt, capture);
   canvas.addEventListener('pointerdown', navigation, capture);
   canvas.addEventListener('pointerdown', smart.down, capture);
@@ -790,10 +850,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       down = null;
       boxing = false;
       terrainBrush = null;
-      if (brushDragging !== undefined && canvas.hasPointerCapture(brushDragging))
-        canvas.releasePointerCapture(brushDragging);
-      brushDragging = undefined;
-      brushStartScene = brushStartWorld = null;
+      cancelTerrain();
       terrainGizmo.visible = dragLine.visible = false;
       syncLeftButton();
     }
@@ -899,6 +956,13 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
         return horizonPoint(horizon, raycaster, voxels.anchor);
     },
     cancelBuildStroke: build.cancel,
+    cancelGesture: interrupt,
+    selectAt(clientX: number, clientY: number) {
+      if (!voxels || !cast({ clientX, clientY })) return null;
+      const hit = voxels.pick(raycaster);
+      if (hit) selectBlock(hit);
+      return hit ?? null;
+    },
     setBoxMode(value: boolean, mode: SelectionGesture = 'replace') {
       if (value) setBuildMode(false);
       if (!value) cancelSelectionDrag();
@@ -906,6 +970,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       boxing = value;
     },
     setTerrainBrush(config: TerrainBrushConfig | null) {
+      if (brushDragging !== undefined) cancelTerrain();
       if (config) setBuildMode(false);
       terrainBrush = config;
       if (!config) {
@@ -1181,6 +1246,8 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       innerRing.material.dispose();
       dragLineGeo.dispose();
       dragLineMat.dispose();
+      feedback.cancel();
+      earthwork.dispose();
       window.removeEventListener('blur', cancelSelectionDrag);
       canvas.removeEventListener('pointercancel', finish, true);
       mask.dispose();

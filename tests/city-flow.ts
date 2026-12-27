@@ -50,7 +50,7 @@ export async function verifyCityFlow(page: Page, output: string) {
     await expect(summary).toHaveAttribute('data-valid', 'true');
   };
   const open = async () => {
-    await page.getByRole('button', { name: '场景', exact: true }).click();
+    await page.getByRole('button', { name: '编辑', exact: true }).click();
     await page.getByRole('menuitem', { name: '世界规划…' }).click();
     await click('城市生成');
   };

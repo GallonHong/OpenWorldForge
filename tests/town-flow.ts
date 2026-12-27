@@ -133,7 +133,7 @@ export async function verifyTownFlow(page: Page, output: string) {
     await scene.getByRole('button', { name: '返回圈选' }).click();
     await expect(scene).toHaveCount(0);
   }
-  await page.getByRole('button', { name: '场景', exact: true }).click();
+  await page.getByRole('button', { name: '编辑', exact: true }).click();
   await page.getByRole('menuitem', { name: '世界规划…' }).click();
   await click('城市生成');
   await inspect('渔港小镇', 'waterfront', 'fishMarket', '鱼市', '');

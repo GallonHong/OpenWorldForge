@@ -1,9 +1,36 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  InputSettingsDialog,
+  ViewportMenu,
+  type ViewportMenuProps,
+} from './input/InputSettingsDialog';
+import { useProjectDrafts, RecentDrafts } from './drafts/ProjectDrafts';
+import { ContextBar } from './editor/ContextBar';
+import { useWorldFloor } from './world-browser/WorldFloor';
+import { EditorHistory } from './editor/history';
+import {
+  useEditorSelection,
+  EditorSelectionPanel,
+  SelectionActions,
+  SelectionDetail,
+  type SelectionMode,
+} from './extraction/EditorSelection';
+import { GroupPanel, groupAt } from './extraction/GroupPanel';
+import {
+  type LiveWorldHost,
+  type LiveWindow,
+  type WorldMode,
+  frameEntry,
+  readLiveSelection,
+  restoreWindow,
+} from './world-browser/live';
 import { createRoot } from 'react-dom/client';
 import {
   Box,
   Boxes,
   BoxSelect,
+  Trees,
+  ScanLine,
   Undo2,
   Redo2,
   Save,
@@ -45,6 +72,7 @@ import {
   fileInput,
   assetInput,
   buildBrushTerrainAction,
+  terrainFeedbackFor,
   computeDefaultTerrainPlacement,
   createDefaultTerrainDocument,
   WebTerrainSession,
@@ -80,6 +108,11 @@ import {
 } from '@owf/client';
 import {
   createViewport,
+  getInputSettings,
+  subscribeInputSettings,
+  flightHint,
+  buildHint,
+  keyLabel,
   type BlockHit,
   type TerrainStrokeEvent,
   partIds,
@@ -98,7 +131,9 @@ import { Outliner, Inspector } from './ScenePanels';
 import { RoadPanel } from './RoadPanel';
 import { DistrictPanel } from './DistrictPanel';
 import { BlockPanel, WorldPanel, type LoadedWorld } from './WorldPanels';
-import { Workspace, useWorkspace } from './Workspace';
+import { Workspace, useWorkspace, Detachable } from './Workspace';
+import { ProjectSave, type SaveLocation } from './editor/ProjectSave';
+import { exportWorldCopy, type WorldCopy } from '../../../packages/client/src/world-export';
 import { EditPanel, ConfirmEdit, targetBox, adjacentBlock, type EditCommands } from './EditPanel';
 import { AssetPanel } from './AssetPanel';
 import { ProjectTemplatesWorkbench } from './project-templates';
@@ -140,7 +175,9 @@ type DialogName =
   | '方块库'
   | '新建工程'
   | '导出新结构'
-  | '浏览完整世界'
+  | '视口与按键'
+  | '最近工程'
+  | '保存世界工程'
   | '世界规划'
   | '单栋提取'
   | '选址与智能放置'
@@ -186,6 +223,32 @@ function App() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const files = useRef<HTMLInputElement>(null);
   const [world, setWorld] = useState<LoadedWorld>();
+  const pointerStart = useRef<[number, number] | undefined>(undefined);
+  const [sourceKey, setSourceKey] = useState('');
+  const [browser, setBrowser] = useState<{
+    mode: WorldMode;
+    title?: string;
+    files?: File[];
+    readOnly?: boolean;
+    key: string;
+    intent: LiveWorldHost['intent'];
+  }>();
+  const live = useRef<LiveWindow | undefined>(undefined);
+  const showMap = useRef<(() => void) | undefined>(undefined);
+  const clickEpoch = useRef(0);
+  const navigation = useRef<LiveWorldHost['navigation']['current']>(undefined);
+  const locate = useRef<LiveWorldHost['locate']['current']>(undefined);
+  const [streaming, setStreaming] = useState(false);
+  const overlay = !!browser && (browser.mode !== '3d' || !!browser.readOnly);
+  const [annotation, setAnnotation] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [context, setContext] = useState<Omit<ViewportMenuProps, 'items' | 'onClose'>>();
+  const [spectator, setSpectator] = useState({ active: false, released: false });
+  const [buildAction, setBuildAction] = useState<'place' | 'erase'>('place');
+  const inputSettings = useSyncExternalStore(subscribeInputSettings, getInputSettings);
+  const history = useRef(new EditorHistory());
+  const [savingBeforeClose, lockClose] = useState(false);
+  const [planSection, setPlanSection] = useState<'地形' | '生态' | '程序化'>('地形');
   const [block, setBlock] = useState<BlockHit | null>(null);
   const [range, setRange] = useState<Selection | null>(null);
   const editCommands = useRef<EditCommands>(null);
@@ -199,6 +262,9 @@ function App() {
   const [exported, setExported] = useState<number>();
   const [exporting, setExporting] = useState(false);
   const [saved, setSaved] = useState('');
+  const [worldCopy, setWorldCopy] = useState<WorldCopy>();
+  const [exportProgress, describeExport] = useState('');
+  const exportController = useRef<AbortController | undefined>(undefined);
   const edit = world?.data.edit;
   const blank =
     world && (world.data.source === 'bedrock' || world.input.blueprint) && !world.data.pages.length
@@ -207,7 +273,8 @@ function App() {
   const boxTarget = targetBox(block, range ?? blank);
   const [sessionKey, newSession] = useState(0);
   const pending = edit?.pending ?? 0;
-  const [busy, setBusy] = useState(false);
+  const [running, setBusy] = useState(false);
+  const busy = running || streaming || savingBeforeClose;
   const [loadError, setLoadError] = useState('');
   const compass = useRef<CompassHandle>(null);
   const viewer = useRef<ReturnType<typeof createViewport> | null>(null);
@@ -233,6 +300,7 @@ function App() {
   const [notice, setNotice] = useState('');
   const [mode, setMode] = useState<Mode>('select');
   const [terrainMode, setTerrainMode] = useState(false);
+  const [focusGroups, focusGroupIds] = useState<number[]>([]);
   const [terrainTool, setTerrainTool] = useState<TerrainBrushTool>('raise');
   const [terrainRadius, setTerrainRadius] = useState(3);
   const [terrainStrength, setTerrainStrength] = useState(0.75);
@@ -251,6 +319,7 @@ function App() {
   const [extracted, setExtracted] = useState<Snapshot>();
   const [smart, setSmart] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryFocus, focusAsset] = useState<LibraryVersionRef & { name: string }>();
   const [librarySelection, setLibrarySelection] = useState<{ id: number; target: XYZ }>();
   const masters = useRef(new Map<number, LinkedSource>());
   const libraryImports = useRef(new Map<string, number>());
@@ -263,22 +332,35 @@ function App() {
   const display: Display = wire ? 'wire' : lighting;
   const ready = !!connection && !error;
   const desktop = connection?.source === 'desktop';
-  const closeGuard = useRef({ busy, changed: false });
-  closeGuard.current = {
-    busy,
-    changed: !!edit?.dirty || !!pending || (dialog === '世界规划' && planDirty),
-  };
+  const drafts = useProjectDrafts({
+    sourceKey,
+    name: world?.input.name ?? '',
+    draftStamp: world?.input.draftStamp,
+    edit,
+  });
+  const closeGuard = useRef({ busy, planDirty: false });
+  closeGuard.current = { busy, planDirty: dialog === '世界规划' && planDirty };
   useEffect(() => {
     if (!desktop) return;
-    const listen = guardDesktopClose(() => {
+    const listen = guardDesktopClose(async () => {
       if (closeGuard.current.busy) {
         setNotice('请等待当前操作完成');
         return false;
       }
-      return (
-        !closeGuard.current.changed ||
-        window.confirm('当前工程有未保存的修改、草稿或预览。放弃修改并关闭？')
-      );
+      if (
+        closeGuard.current.planDirty &&
+        !window.confirm(
+          '当前规划尚未保存。关闭将放弃本次规划，工程修改会保留在本机草稿中。继续关闭？',
+        )
+      )
+        return false;
+      lockClose(true);
+      const ok = await drafts.flush().catch(() => false);
+      if (!ok) {
+        lockClose(false);
+        setLoadError('草稿保存失败，已保留窗口。请重试或另存工程。');
+      }
+      return ok;
     });
     void listen.catch(() => setLoadError('无法开启关闭提醒，请及时另存工程。'));
     return () => {
@@ -287,7 +369,7 @@ function App() {
         () => {},
       );
     };
-  }, [desktop]);
+  }, [desktop, drafts.flush]);
   const resources = useResources(
     world?.data,
     viewer,
@@ -299,7 +381,7 @@ function App() {
     viewer,
     edit,
     materials,
-    !!(busy || pending || dialog || saved || libraryOpen || selection.checking),
+    !!(busy || pending || dialog || saved || overlay || libraryOpen || selection.checking),
     run,
     setLoadError,
     setNotice,
@@ -317,13 +399,194 @@ function App() {
       selectedSummary.totalCells !==
         activeBox.min.reduce((p, v, i) => p * (activeBox.max[i]! - v + 1), 1));
   const [libraryNote, setLibraryNote] = useState('');
+  const finite = !!world && !edit?.worldProject && !world.input.region;
+  const picked = useEditorSelection({
+    sourceKey: edit ? sourceKey : '',
+    revision: edit?.revision ?? 0,
+    enabled: !!(
+      annotation &&
+      edit &&
+      !pending &&
+      !busy &&
+      !overlay &&
+      !dialog &&
+      !terrainMode &&
+      !build.active &&
+      mode === 'select'
+    ),
+    limits: finite ? (projectBounds ?? world?.data) : undefined,
+    finiteBlueprint: finite,
+    async observe(bounds, signal) {
+      if (live.current && edit?.worldProject)
+        return readLiveSelection(live.current, edit.worldProject, bounds, signal);
+      const [min, max] = bounds;
+      return currentSnapshot(selectionStep(undefined, null, { min, max }, 'replace', false));
+    },
+    library: libraryStore.current ?? undefined,
+    onHistory: (event) => history.current.push(event),
+    onSaved: (r) => setNotice('已加入素材库 · ' + r.name + ' v' + r.version),
+    onViewAsset: (r) => {
+      focusAsset({ ...r });
+      setLibraryOpen(true);
+    },
+    onUndo: () => void run({ action: 'undo' }),
+    onRedo: () => void run({ action: 'redo' }),
+    onLocate: (at) => {
+      const go = () => {
+        const v = viewer.current;
+        if (!v) return;
+        const pose = v.capture(),
+          origin = v.worldFrame().origin;
+        const target = at.map((n, i) => n + 0.5 - origin[i]!) as XYZ;
+        v.restore({ ...pose, target, position: [target[0] + 5, target[1] + 5, target[2] + 7] });
+        setNotice('已定位到需核对的方块 · ' + at.join(', '));
+      };
+      const current = edit?.worldProject;
+      if (
+        current &&
+        locate.current &&
+        [at[0], at[2]].some((n, i) => Math.abs(Math.floor(n / 16) - current.center[i]!) > 1)
+      )
+        locate.current(at, go);
+      else go();
+    },
+  });
+  const inGroup = useMemo(
+    () => (block ? groupAt(edit, block.at) : undefined),
+    [edit?.groups, block],
+  );
+  const canUndo = history.current.can('undo', edit) && !picked.busy;
+  const canRedo = history.current.can('redo', edit) && !picked.busy;
+  const buildRef = useRef(build);
+  buildRef.current = build;
+  useLayoutEffect(() => {
+    viewer.current?.setSmartSelection(picked.config);
+  }, [picked.config, ready]);
+  useLayoutEffect(() => {
+    const highlighted = new Map<string, number>();
+    if (terrainMode && planSection === '程序化')
+      for (const group of edit?.groups ?? []) {
+        if (focusGroups.includes(group.id))
+          for (const p of group.cells) highlighted.set(p.join(','), 0x5bb7ff);
+      }
+    viewer.current?.setSmartMask(
+      annotation ? picked.colors : highlighted.size ? highlighted : null,
+    );
+  }, [picked.colors, annotation, ready, edit?.token, focusGroups, terrainMode, planSection]);
+  useLayoutEffect(() => {
+    viewer.current?.setBuildAction(buildAction);
+  }, [buildAction, build.active, ready]);
+  function startSelection(next: SelectionMode = 'building') {
+    if (!edit || pending || busy || overlay) return;
+    tool('select');
+    selection.reset();
+    setBlock(null);
+    setAnnotation(true);
+    picked.setMode(next);
+    if (!sidebar) toggleSidebar();
+  }
+  function openBrowser(files?: File[], intent: LiveWorldHost['intent'] = 'open') {
+    if (busy || pending || selection.checking) return;
+    viewer.current?.cancelBuildStroke();
+    viewer.current?.setSpectator(false);
+    setLoadError('');
+    setLibraryOpen(false);
+    setDialog(undefined);
+    if (browser && !files && intent === 'open') {
+      if (browser.mode === '3d') showMap.current?.();
+      return;
+    }
+    if (browser) live.current = undefined;
+    setBrowser({ mode: 'open', files, key: crypto.randomUUID(), intent });
+  }
+  function closeBrowser() {
+    live.current = undefined;
+    setBrowser(undefined);
+    if (edit?.worldProject) setNotice('已断开原存档，仍可编辑当前区域并保存工程。');
+  }
+  const activePacks = useMemo(
+    () => resources.layers.filter((l) => l.enabled).map((l) => l.pack),
+    [resources.layers],
+  );
+  const floor = useWorldFloor({
+    data: world?.data,
+    viewer: viewer.current,
+    slice: world?.slice,
+    disabled: !!(busy || pending || dialog || overlay || picked.busy || selection.checking),
+    session: sessionKey,
+    onSlice: (slice) =>
+      void run({ action: 'slice', low: slice?.[0] ?? -2147483648, high: slice?.[1] ?? 2147483647 }),
+  });
+  const floorRef = useRef(floor);
+  floorRef.current = floor;
+  const host: LiveWorldHost = {
+    viewer: viewer.current,
+    edit,
+    packs: activePacks,
+    autoLod,
+    setAutoLod,
+    canvas: canvas.current,
+    intent: browser?.intent ?? 'open',
+    blocked: !!(
+      running ||
+      pending ||
+      dialog ||
+      selection.checking ||
+      picked.busy ||
+      savingBeforeClose
+    ),
+    travel: flying || spectator.active || floor.travel.current,
+    navigation,
+    locate,
+    showMap,
+    pinned: floor.pin,
+    cut: !!world?.slice,
+    startFiles: browser?.files,
+    setLoading: setStreaming,
+    beforeReplace: mayLeave,
+    changeMode: (mode, title, readOnly) =>
+      setBrowser((prev) => (prev ? { ...prev, mode, title, readOnly, files: undefined } : prev)),
+    install(next, data, entry, continuing, fork = false) {
+      const project = data.edit!.worldProject!;
+      if (!fork && edit?.worldProject?.source.sourceId === project.source.sourceId && world) {
+        viewer.current?.loadWorld(data, 'rebase');
+        setWorld({ ...world, data });
+        setBlock(null);
+      } else {
+        switchWorld({ input: { name: project.source.name, bytes: new Uint8Array() }, data }, true);
+      }
+      live.current = next;
+      if (!continuing && viewer.current) {
+        floor.travel.current = false;
+        setView(frameEntry(viewer.current, next.view, entry));
+      }
+    },
+  };
+  async function restoreAt(at: [number, number]) {
+    if (!world || !edit?.worldProject || busy || pending) return;
+    setBusy(true);
+    setLoadError('');
+    try {
+      const data = await restoreWindow(edit, at);
+      viewer.current?.loadWorld(data);
+      setWorld({ ...world, data });
+      setView('iso');
+      setBlock(null);
+    } catch (e) {
+      setLoadError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function openStudio(
     name: '浏览完整世界' | '世界规划' | '选址与智能放置' | '导出新结构' | '街区生成图',
   ) {
     if (busy || pending || selection.checking) return;
     viewer.current?.cancelBuildStroke();
     setLoadError('');
-    setDialog(name);
+    if (name === '浏览完整世界') openBrowser();
+    else setDialog(name);
   }
   function inspectBuilding(src: Snapshot, automatic = false) {
     setSmart(automatic);
@@ -386,7 +649,7 @@ function App() {
     setExtracted(undefined);
   }
   async function openExtractedCopy(file: File) {
-    if (busy || pending || !mayLeave()) return;
+    if (busy || pending || !(await mayLeave())) return;
     setBusy(true);
     try {
       const input = await fileInput(file);
@@ -410,12 +673,9 @@ function App() {
     setLoadError('');
     setBlock(null);
     selection.reset();
+    setAnnotation(false);
     build.start();
   }
-  const activePacks = useMemo(
-    () => resources.layers.filter((l) => l.enabled).map((l) => l.pack),
-    [resources.layers],
-  );
   function openMaterials() {
     setLoadError('');
     setDialog('方块库');
@@ -448,6 +708,7 @@ function App() {
     build.stop();
     setTerrainMode(false);
     setBoxing(box);
+    setAnnotation(false);
     setMode(next);
   }
   const activeTerrainPending = edit ? pending : webTerrainSnap.pending;
@@ -461,7 +722,10 @@ function App() {
       return;
     }
     try {
-      setWebTerrainSnap(webTerrain.current!.apply(op));
+      const result = webTerrain.current!.apply(op);
+      setWebTerrainSnap(
+        op.op === 'brush' && result.pending ? webTerrain.current!.commit() : result,
+      );
     } catch (reason) {
       setTerrainError(reason instanceof Error ? reason.message : String(reason));
     }
@@ -510,14 +774,13 @@ function App() {
       setTerrainError(reason instanceof Error ? reason.message : String(reason));
     }
   }
-  const terrainStrokeHandler = useRef<(stroke: TerrainStrokeEvent) => void>(() => {});
-  terrainStrokeHandler.current = (stroke) => {
-    if (!world || activeTerrainPending > 0 || busy) return;
+  const terrainCapture = useRef<((stroke: TerrainStrokeEvent) => boolean) | null>(null);
+  function strokeIntent(stroke: TerrainStrokeEvent) {
     const anchor =
       terrainSpace.kind === 'object'
         ? activeTerrainDoc.objects.find((o) => o.id === terrainSpace.object_id)?.start
         : undefined;
-    const op = buildBrushTerrainAction(terrainTool, stroke, {
+    return buildBrushTerrainAction(terrainTool, stroke, {
       radius: terrainRadius,
       strength: terrainStrength,
       falloff: terrainFalloff,
@@ -525,7 +788,23 @@ function App() {
       space: terrainSpace,
       anchor,
     });
-    handleTerrainAction(op);
+  }
+  const terrainFeedback = useRef<
+    (s: TerrainStrokeEvent) => Promise<Awaited<ReturnType<typeof terrainFeedbackFor>> | null>
+  >(async () => null);
+  terrainFeedback.current = async (stroke) => {
+    if (!edit || !desktop || busy || activeTerrainPending || planSection !== '地形') return null;
+    return terrainFeedbackFor(edit.token, strokeIntent(stroke));
+  };
+  const terrainStrokeHandler = useRef<(stroke: TerrainStrokeEvent) => void>(() => {});
+  terrainStrokeHandler.current = (stroke) => {
+    if (!world || activeTerrainPending > 0 || busy) return;
+    try {
+      if (terrainCapture.current?.(stroke) || planSection !== '地形') return;
+      handleTerrainAction(strokeIntent(stroke));
+    } catch (reason) {
+      setTerrainError(reason instanceof Error ? reason.message : String(reason));
+    }
   };
   function setCorners(value: Selection | null) {
     selection.show(value);
@@ -645,6 +924,13 @@ function App() {
         setNotice('选区正在计算，请稍后重试');
         return;
       }
+      if (action.action === 'undo' || action.action === 'redo') {
+        const what = await history.current.move(action.action, edit, (command) =>
+          performEdit({ action: command }),
+        );
+        if (what) setNotice((action.action === 'undo' ? '已撤销' : '已重做') + ' · ' + what);
+        return;
+      }
       await performEdit(
         selection.selected ? maskAction(action, selection.selected.spec) : action,
         material,
@@ -658,6 +944,8 @@ function App() {
   async function performEdit(action: EditAction, material?: MaterialSelectionRecord) {
     if (!edit || !world) return;
     const data = await editWorld(edit.token, action, material);
+    if (data.edit && action.action !== 'undo' && action.action !== 'redo')
+      history.current.recorded(edit, data.edit);
     if (action.action === 'hotbar') {
       setWorld({ ...world, data: { ...world.data, edit: data.edit! } });
       setNotice('槽 ' + (action.index + 1) + (action.record ? ' 已更新' : ' 已清空'));
@@ -679,7 +967,11 @@ function App() {
         ? undefined
         : [action.low, action.high]
       : world.slice;
-    viewer.current?.loadWorld(data, !slice, workplaneFor(data, range));
+    viewer.current?.loadWorld(
+      data,
+      edit.worldProject ? 'rebase' : !slice,
+      workplaneFor(data, range),
+    );
     setWorld({ ...world, data, slice: range });
     setBlock(null);
     if (
@@ -724,7 +1016,7 @@ function App() {
     if (!data.edit?.pending) restoreSelection.current = null;
     if (action.action === 'protect') setCorners({ min: action.min, max: action.max });
     if (action.action === 'preview') setCorners({ min: action.stroke.min, max: action.stroke.max });
-    if (slice) {
+    if (slice && !edit.worldProject) {
       selection.reset();
       setView('iso');
       setPoses({});
@@ -801,15 +1093,58 @@ function App() {
       setExporting(false);
     }
   }
-  async function save() {
+  async function deliverWorld() {
+    if (!edit?.worldProject || busy || pending || exportController.current) return;
+    const session = live.current?.session;
+    if (!session) {
+      setLoadError('导出整张地图需要完整来源，请先关联打开工程时的原存档。');
+      return;
+    }
+    const controller = new AbortController();
+    exportController.current = controller;
+    setBusy(true);
+    setLoadError('');
+    describeExport('核对存档版本…');
+    try {
+      const result = await exportWorldCopy(
+        session.sourceFiles,
+        edit,
+        controller.signal,
+        describeExport,
+      );
+      setWorldCopy(result);
+      setSaved(result.path);
+      setExported(result.changed);
+    } catch (reason) {
+      if (controller.signal.aborted) setNotice('已停止导出，工程修改仍保留');
+      else setLoadError(String(reason));
+    } finally {
+      exportController.current = undefined;
+      setBusy(false);
+      describeExport('');
+    }
+  }
+  async function save(where?: SaveLocation) {
     if (!edit || !world || busy || pending) return;
+    if (edit.worldProject && !where && !world.input.projectName) {
+      setLoadError('');
+      setDialog('保存世界工程');
+      return;
+    }
     setBusy(true);
     setLoadError('');
     try {
-      const path = await saveCopy(edit.token, world.input.projectFolder);
-      if (edit.project) rememberProject(edit.project.displayName, path, world.input.projectFolder);
+      const folder = where?.folder ?? world.input.projectFolder;
+      const name = where?.name ?? world.input.projectName ?? edit.project?.displayName;
+      const path = await saveCopy(edit.token, folder, name);
+      if (name) rememberProject(name, path, folder);
       setExported(undefined);
-      setWorld({ ...world, data: { ...world.data, edit: { ...edit, dirty: false } } });
+      setDialog(undefined);
+      setWorld({
+        ...world,
+        input: { ...world.input, projectName: name, projectFolder: folder },
+        data: { ...world.data, edit: { ...edit, dirty: false } },
+      });
       setSaved(path);
     } catch (e) {
       setLoadError(String(e));
@@ -817,10 +1152,14 @@ function App() {
       setBusy(false);
     }
   }
-  function mayLeave() {
-    return (
-      (!edit?.dirty && !pending) || window.confirm('当前工程有未保存的修改或预览。放弃并切换场景？')
-    );
+  async function mayLeave() {
+    if (pending) {
+      setLoadError('请先应用或取消这次预览');
+      return false;
+    }
+    if (await drafts.flush()) return true;
+    setLoadError('无法保留草稿，请重试或先另存工程。');
+    return false;
   }
   function newDialog() {
     if (!desktop || busy || pending) return;
@@ -828,7 +1167,7 @@ function App() {
     setDialog('新建工程');
   }
   async function startProject(intent: ProjectCreateIntent, folder: string) {
-    if (busy || pending || !mayLeave()) return;
+    if (busy || pending || !(await mayLeave())) return;
     setBusy(true);
     setLoadError('');
     try {
@@ -850,10 +1189,19 @@ function App() {
       setBusy(false);
     }
   }
-  function returnHome() {
-    if (mayLeave()) switchWorld();
+  async function returnHome() {
+    if (!busy && (await mayLeave())) switchWorld();
   }
-  function switchWorld(next?: LoadedWorld) {
+  function switchWorld(next?: LoadedWorld, keepBrowser = false) {
+    if (!keepBrowser) {
+      setBrowser(undefined);
+      live.current = undefined;
+    }
+    history.current = new EditorHistory();
+    focusGroupIds([]);
+    setSourceKey(next?.input.draftKey ?? (next?.data.edit ? crypto.randomUUID() : ''));
+    setDetailOpen(false);
+    viewer.current?.setSpectator(false);
     libraryImports.current.clear();
     masters.current.clear();
     setLibrarySelection(undefined);
@@ -894,7 +1242,7 @@ function App() {
     );
   }
   async function openPlanCopy(doc: PlanDocument) {
-    if (busy || pending || !mayLeave()) return;
+    if (busy || pending || !(await mayLeave())) return;
     setBusy(true);
     try {
       const input = await worldPlanInput(doc);
@@ -913,7 +1261,7 @@ function App() {
     slice?: Slice,
     showGraph = false,
   ) {
-    if (!mayLeave()) {
+    if (busy || !(await mayLeave())) {
       void Promise.resolve(request).catch(() => {});
       return;
     }
@@ -928,7 +1276,7 @@ function App() {
         slice,
       });
       if (showGraph) setDialog('街区生成图');
-      else if (dialog === '新建工程') setDialog(undefined);
+      else if (dialog === '新建工程' || dialog === '最近工程') setDialog(undefined);
     } catch (reason) {
       setLoadError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -971,10 +1319,30 @@ function App() {
           onBlock: setBlock,
           onSelection: (...args) => selection.events.current.apply(...args),
           onSelectionDrag: (...args) => selection.events.current.drag(...args),
-          onFlight: setFlying,
+          onFlight: (active) => {
+            if (active) floorRef.current.travel.current = true;
+            setFlying(active);
+          },
+          onSpectator: (active, released) => setSpectator({ active, released }),
+          onViewChange: setView,
+          onCameraChange: (frame) => {
+            navigation.current?.(frame);
+            const target = floorRef.current;
+            if (!navigation.current || target.pin) target.follow(frame);
+            else if (live.current) {
+              const [x, , z] = frame.eye,
+                [cx, cz] = live.current.view.center;
+              if (Math.max(Math.abs(x - cx), Math.abs(z - cz)) < 14) target.follow(frame);
+            }
+          },
+          onContextMenu: (x, y, hit, at) => setContext({ x, y, hit, at }),
+          onBuildSlot: (index) => buildRef.current.slot(index),
+          onBuildRotate: () => void buildRef.current.rotate(),
+          onTerrainError: setTerrainError,
           onSpeed: setSpeed,
           onRotate: (dirs) => compass.current?.rotate(dirs),
           onTerrainStroke: (stroke) => terrainStrokeHandler.current(stroke),
+          onTerrainFeedback: (stroke) => terrainFeedback.current(stroke),
         });
         setConnection(result);
       } catch (err) {
@@ -1013,6 +1381,9 @@ function App() {
       terrainMode && world && !activeTerrainPending && !busy
         ? {
             tool: terrainTool,
+            area: planSection !== '地形',
+            flattenTarget: terrainFlattenTarget,
+            openPath: () => !!(terrainCapture.current as { openPath?: boolean } | null)?.openPath,
             radius: terrainRadius,
             strength: terrainStrength,
             falloff: terrainFalloff,
@@ -1025,6 +1396,8 @@ function App() {
     activeTerrainPending,
     busy,
     terrainTool,
+    terrainFlattenTarget,
+    planSection,
     terrainRadius,
     terrainStrength,
     terrainFalloff,
@@ -1037,14 +1410,19 @@ function App() {
   // state. A passive effect can still be handling the previous frame on slow WebView2.
   useLayoutEffect(() => {
     function keydown(e: KeyboardEvent) {
-      if (!ready || dialog || saved || e.isComposing || e.repeat || e.defaultPrevented) return;
+      if (!ready || dialog || saved || context || e.isComposing || e.repeat || e.defaultPrevented)
+        return;
+      if (overlay) {
+        if (e.code === 'Escape' && !busy) {
+          e.preventDefault();
+          closeBrowser();
+        }
+        return;
+      }
       // A native modal can temporarily lose focus when its submit button is disabled.
       if (document.querySelector('dialog:modal')) return;
       // Esc must work while Ctrl/Cmd or Alt is still held by a captured pointer.
-      if (
-        e.code === 'Escape' &&
-        (viewer.current?.cancelBuildStroke() || viewer.current?.cancelSelectionDrag())
-      ) {
+      if (e.code === 'Escape' && viewer.current?.cancelGesture()) {
         e.preventDefault();
         return;
       }
@@ -1092,18 +1470,11 @@ function App() {
         if (e.code === 'KeyZ' || e.code === 'KeyY') {
           e.preventDefault();
           const redo = e.code === 'KeyY' || e.shiftKey;
-          if (redo ? edit.redo : edit.undo) void run({ action: redo ? 'redo' : 'undo' });
+          if (redo ? canRedo : canUndo) void run({ action: redo ? 'redo' : 'undo' });
         }
         return;
       }
-      if (build.active && (/^Digit[1-9]$/.test(e.code) || e.code === 'KeyR')) {
-        e.preventDefault();
-        if (!e.shiftKey) {
-          if (e.code === 'KeyR') void build.rotate();
-          else build.slot(Number(e.code.slice(-1)) - 1);
-        }
-        return;
-      }
+      if (build.active && /^Digit[1-9]$/.test(e.code)) return;
       if (/^Digit[123]$/.test(e.code)) {
         e.preventDefault();
         bookmark(Number(e.code.slice(-1)), e.shiftKey);
@@ -1117,14 +1488,16 @@ function App() {
       if (e.shiftKey) return;
       switch (e.code) {
         case 'KeyB':
-          if (edit && !pending) tool('select', true);
+          if (edit && !pending) startSelection('visible');
           break;
         case 'KeyT':
           if (world && !activeTerrainPending) {
             build.stop();
             setBoxing(false);
             setMode('select');
-            setTerrainMode((v) => !v);
+            setAnnotation(false);
+            setPlanSection('地形');
+            setTerrainMode(!terrainMode || planSection !== '地形');
           }
           break;
         case 'Enter':
@@ -1162,6 +1535,10 @@ function App() {
           else if (terrainMode && !edit && webTerrainSnap.pending > 0) handleTerrainCancel();
           else if (loadError) setLoadError('');
           else if (libraryOpen) setLibraryOpen(false);
+          else if (detailOpen) setDetailOpen(false);
+          else if (picked.busy) picked.cancel();
+          else if (annotation) tool('select');
+          else if (edit?.activeGroup) void run({ action: 'group', op: { kind: 'leave' } });
           else clearSelection();
           break;
         default:
@@ -1173,6 +1550,23 @@ function App() {
     return () => window.removeEventListener('keydown', keydown);
   });
 
+  function enterGroup(hit: BlockHit | null) {
+    if (!edit || !hit || pending || busy) return;
+    const group = groupAt(edit, hit.at);
+    if (!group) return;
+    void run({ action: 'group', op: { kind: 'enter', id: group.id } });
+  }
+  function planTool(section: '生态' | '程序化') {
+    if (busy || pending || overlay) return;
+    setPlanSection(section);
+    if (!world) {
+      openStudio('世界规划');
+      return;
+    }
+    tool('select');
+    setTerrainMode(true);
+    if (!sidebar) toggleSidebar();
+  }
   const inspection = ready &&
     viewer.current && {
       selected,
@@ -1191,17 +1585,147 @@ function App() {
         <Separator />
         <nav aria-label="主菜单">
           <CommandMenu
-            label="场景"
+            label="文件"
             items={[
               ...(desktop
                 ? [
-                    { label: '新建工程…', run: newDialog, disabled: busy || !!pending },
                     {
-                      label: '世界规划…',
-                      run: () => openStudio('世界规划'),
+                      label: '打开存档目录或压缩包…',
+                      run: () => openBrowser(),
                       disabled: busy || !!pending,
                     },
-                    { label: '打开世界或结构…', run: () => files.current?.click(), disabled: busy },
+                    {
+                      label: '打开工程、结构或区域…',
+                      run: () => files.current?.click(),
+                      disabled: busy || !!pending,
+                    },
+                    {
+                      label: '新建工程…',
+                      shortcut: 'Ctrl+N',
+                      run: newDialog,
+                      disabled: busy || !!pending,
+                    },
+                    {
+                      label: '最近工程与草稿…',
+                      run: () => setDialog('最近工程'),
+                      disabled: busy || !!pending,
+                    },
+                    ...recentProjects().map((r) => ({
+                      label: '最近工程 · ' + (r.folder ? r.folder + '/' : '') + r.name,
+                      run: () => void openWorld(recentInput(r)),
+                      disabled: busy || !!pending,
+                    })),
+                    {
+                      label: '保存工程副本',
+                      shortcut: 'Ctrl+S',
+                      run: () => void save(),
+                      disabled: !edit || busy || !!pending || overlay,
+                    },
+                    ...(edit?.worldProject
+                      ? [
+                          {
+                            label: '另存世界工程…',
+                            run: () => setDialog('保存世界工程'),
+                            disabled: busy || !!pending || overlay,
+                          },
+                          {
+                            label: '导出新世界',
+                            run: () => void deliverWorld(),
+                            disabled: busy || !!pending || overlay,
+                          },
+                        ]
+                      : []),
+                    ...(edit?.project
+                      ? [
+                          {
+                            label: '导出新结构…',
+                            run: () => openStudio('导出新结构'),
+                            disabled: busy || !!pending,
+                          },
+                        ]
+                      : []),
+                    ...(world?.input.blueprint ||
+                    (world?.data.source === 'bedrock' && !edit?.worldProject)
+                      ? [
+                          {
+                            label: world?.input.blueprint ? '导出蓝图' : '导出结构',
+                            run: () => void saveStructure(),
+                            disabled: busy || !!pending,
+                          },
+                        ]
+                      : []),
+                  ]
+                : []),
+              { label: '关闭工程', run: returnHome, disabled: !world || busy || !!pending },
+            ]}
+          />
+          <CommandMenu
+            label="编辑"
+            items={[
+              {
+                label: '撤销' + (canUndo ? ' · ' + history.current.next('undo') : ''),
+                shortcut: 'Ctrl+Z',
+                disabled: !canUndo || busy || !!pending || overlay,
+                run: () => void run({ action: 'undo' }),
+              },
+              {
+                label: '重做' + (canRedo ? ' · ' + history.current.next('redo') : ''),
+                shortcut: 'Ctrl+Y',
+                disabled: !canRedo || busy || !!pending || overlay,
+                run: () => void run({ action: 'redo' }),
+              },
+              {
+                label: '复制选区',
+                shortcut: 'Ctrl+C',
+                disabled: !boxTarget || !edit || busy || !!pending || overlay,
+                run: () => {
+                  if (boxTarget) void run({ action: 'copy', source: boxTarget });
+                },
+              },
+              {
+                label: '粘贴到选中位置',
+                shortcut: 'Ctrl+V',
+                disabled:
+                  !boxTarget ||
+                  !edit?.clipboard ||
+                  busy ||
+                  !!pending ||
+                  !editCommands.current ||
+                  overlay,
+                run: () => editCommands.current?.paste(),
+              },
+              {
+                label: '单选方块',
+                shortcut: 'Q',
+                disabled: !ready || overlay,
+                run: () => tool('select'),
+              },
+              {
+                label: '框选可见面',
+                shortcut: 'B',
+                disabled: !edit || busy || !!pending || overlay,
+                run: () => startSelection('visible'),
+              },
+              {
+                label: '三维框选',
+                disabled: !edit || busy || !!pending || overlay,
+                run: () => startSelection('volume'),
+              },
+              {
+                label: '按坐标选择范围',
+                disabled: !edit || busy || !!pending || overlay,
+                run: () => tool('select', true),
+              },
+              {
+                label: '清除选择',
+                shortcut: 'Esc',
+                run: () => {
+                  if (annotation) picked.clear();
+                  else clearSelection();
+                },
+              },
+              ...(desktop
+                ? [
                     {
                       label: '提取当前选区…',
                       run: () => void extractActive(),
@@ -1224,26 +1748,6 @@ function App() {
                         selection.checking,
                     },
                     {
-                      label: '智能识别 · 连排商街',
-                      run: () => inspectBuilding(recognitionSample('shops'), true),
-                      disabled: busy || !!pending,
-                    },
-                    {
-                      label: '智能识别 · 靠墙书桌',
-                      run: () => inspectBuilding(recognitionSample('desk'), true),
-                      disabled: busy || !!pending,
-                    },
-                    {
-                      label: '共墙双店 · 分栋示例',
-                      run: () => inspectBuilding(exampleShops(true)),
-                      disabled: busy || !!pending,
-                    },
-                    {
-                      label: '浏览完整世界…',
-                      run: () => openStudio('浏览完整世界'),
-                      disabled: busy || !!pending,
-                    },
-                    {
                       label: '选址与智能放置…',
                       run: () => openStudio('选址与智能放置'),
                       disabled: !edit || busy || !!pending,
@@ -1254,37 +1758,13 @@ function App() {
                       disabled: busy || !edit || !!pending,
                     },
                     {
-                      label: '街区示例 · 河湾街区',
-                      run: districtExample,
+                      label: '世界规划…',
+                      run: () => openStudio('世界规划'),
                       disabled: busy || !!pending,
-                    },
-                    ...recentProjects().map((r) => ({
-                      label: '最近工程 · ' + (r.folder ? r.folder + '/' : '') + r.name,
-                      run: () => void openWorld(recentInput(r)),
-                      disabled: busy || !!pending,
-                    })),
-                  ]
-                : []),
-              { label: '体素示例 · 石门遗址', run: demo, disabled: !ready || busy },
-              ...(desktop
-                ? [
-                    {
-                      label: '街区示例 · 河湾镇',
-                      run: () =>
-                        void openWorld(
-                          import('../../../packages/client/src/riverbend').then((m) =>
-                            m.riverbendInput(),
-                          ),
-                        ),
-                      disabled: busy || !ready || !!pending,
                     },
                   ]
                 : []),
-              { label: '返回松林小屋', run: returnHome, disabled: !world || busy },
-              { label: '聚焦所选', shortcut: 'F', run: () => focus(selected), disabled: !canFocus },
-              { label: '仅显示所选', run: isolate, disabled: selected === 'scene' },
-              { label: '显示全部部件', run: showAll, disabled: !hidden.size },
-              { label: '清除选择', shortcut: 'Esc', run: clearSelection },
+              { label: '键盘与鼠标…', run: () => setDialog('视口与按键') },
             ]}
           />
           <CommandMenu
@@ -1309,6 +1789,17 @@ function App() {
                 checked: autoLod,
                 run: () => setAutoLod((value) => !value),
                 disabled: !ready || wire,
+              },
+              { label: '视口与按键…', run: () => setDialog('视口与按键') },
+              { label: '聚焦所选', shortcut: 'F', run: () => focus(selected), disabled: !canFocus },
+              { label: '仅显示所选', run: isolate, disabled: selected === 'scene' },
+              { label: '显示全部部件', run: showAll, disabled: !hidden.size },
+              {
+                label: '旁观飞行',
+                shortcut: keyLabel(inputSettings.keys.spectator),
+                checked: spectator.active,
+                run: () => viewer.current?.setSpectator(!spectator.active),
+                disabled: !ready || overlay,
               },
               { label: '复位视角', shortcut: 'Home', run: () => orient('iso'), disabled: !ready },
               {
@@ -1338,13 +1829,48 @@ function App() {
             label="帮助"
             items={[
               { label: '操作指南', run: () => setDialog('操作指南') },
+              { label: '体素示例 · 石门遗址', run: demo, disabled: !ready || busy },
+              ...(desktop
+                ? [
+                    {
+                      label: '智能识别 · 连排商街',
+                      run: () => inspectBuilding(recognitionSample('shops'), true),
+                      disabled: busy || !!pending,
+                    },
+                    {
+                      label: '智能识别 · 靠墙书桌',
+                      run: () => inspectBuilding(recognitionSample('desk'), true),
+                      disabled: busy || !!pending,
+                    },
+                    {
+                      label: '共墙双店 · 分栋示例',
+                      run: () => inspectBuilding(exampleShops(true)),
+                      disabled: busy || !!pending,
+                    },
+                    {
+                      label: '街区示例 · 河湾街区',
+                      run: districtExample,
+                      disabled: busy || !!pending,
+                    },
+                    {
+                      label: '街区示例 · 河湾镇',
+                      run: () =>
+                        void openWorld(
+                          import('../../../packages/client/src/riverbend').then((m) =>
+                            m.riverbendInput(),
+                          ),
+                        ),
+                      disabled: busy || !!pending,
+                    },
+                  ]
+                : []),
               { label: '关于 OpenWorldForge', run: () => setDialog('运行信息') },
             ]}
           />
         </nav>
         <span className="doc-title">
           <Layers />
-          <span>{world?.input.name ?? '松林小屋'}</span>
+          <span>{browser?.title ?? world?.input.name ?? '松林小屋'}</span>
         </span>
         <span className={edit ? 'readonly working' : 'readonly'}>
           {edit ? <Pencil /> : <LockKeyhole />}
@@ -1363,12 +1889,13 @@ function App() {
           ref={files}
           hidden
           disabled={busy || !desktop}
-          accept=".mca,.mcstructure,.schem,.nbt,.litematic,.owfedit"
+          accept=".mca,.mcstructure,.schem,.nbt,.litematic,.owfedit,.mcworld,.zip"
           aria-label="选择世界文件"
           onChange={(e) => {
             const file = e.currentTarget.files?.[0];
             e.currentTarget.value = '';
-            if (file) void openWorld(fileInput(file));
+            if (file && /\.(zip|mcworld)$/i.test(file.name)) openBrowser([file]);
+            else if (file) void openWorld(fileInput(file));
           }}
         />
         {desktop && (
@@ -1396,7 +1923,7 @@ function App() {
           <ToolButton
             icon={MapIcon}
             label="浏览完整世界"
-            title="只读浏览 Java、基岩版目录或 .mcworld"
+            title="打开存档目录、.mcworld 或 ZIP，在主视口编辑"
             onClick={() => openStudio('浏览完整世界')}
             compact={!!world}
             disabled={busy || !!pending}
@@ -1440,54 +1967,93 @@ function App() {
           />
         )}
         <Separator />
-        <div className="mode-group">
-          {modes.map(([id, label, icon, shortcut]) => (
+        <div className="mode-group" aria-label="创作工具">
+          <ToolButton
+            label="选择"
+            icon={MousePointer2}
+            shortcut="Q"
+            active={!build.active && !terrainMode && mode === 'select' && !boxing && !annotation}
+            disabled={!ready || overlay}
+            onClick={() => tool('select')}
+          />
+          <ToolButton
+            label="建造"
+            title={buildHint(inputSettings)}
+            icon={Blocks}
+            active={build.active}
+            disabled={!edit || busy || !!pending || selection.checking || overlay}
+            onClick={toggleBuild}
+          />
+          <ToolButton
+            label="地形"
+            icon={Mountain}
+            active={terrainMode && planSection === '地形'}
+            shortcut="T"
+            disabled={!world || busy || !!activeTerrainPending || overlay}
+            onClick={() => {
+              tool('select');
+              setPlanSection('地形');
+              setTerrainMode(!terrainMode || planSection !== '地形');
+              if (!sidebar) toggleSidebar();
+            }}
+          />
+          <ToolButton
+            label="生态"
+            icon={Trees}
+            active={terrainMode && planSection === '生态'}
+            disabled={!desktop || busy || !!pending || overlay}
+            onClick={() => planTool('生态')}
+          />
+          <ToolButton
+            label="程序化"
+            icon={Workflow}
+            active={terrainMode && planSection === '程序化'}
+            disabled={!desktop || busy || !!pending || overlay}
+            onClick={() => planTool('程序化')}
+          />
+        </div>
+        <Separator />
+        {edit && !terrainMode && !build.active && (
+          <>
             <ToolButton
-              key={id}
-              label={label}
-              icon={icon}
-              shortcut={shortcut}
-              active={!build.active && !boxing && !terrainMode && mode === id}
-              disabled={!ready}
-              onClick={() => tool(id)}
+              label="智能选择"
+              icon={ScanLine}
+              active={annotation}
+              disabled={busy || !!pending || overlay}
+              onClick={() => (annotation ? tool('select') : startSelection())}
             />
-          ))}
-          {edit && (
-            <ToolButton
-              label="建造"
-              title="左键放置或拖铺，Shift 擦除，R 旋转"
-              icon={Blocks}
-              active={build.active}
-              disabled={busy || !!pending || selection.checking}
-              onClick={toggleBuild}
-            />
-          )}
-          {edit && (
             <ToolButton
               label="框选"
               icon={BoxSelect}
-              active={boxing && !terrainMode}
+              active={annotation && picked.mode === 'visible'}
               shortcut="B"
-              disabled={!!pending}
+              disabled={!!pending || busy || overlay}
+              title="拖框选中当前可见方块，侧栏可切换三维框选"
+              onClick={() => startSelection('visible')}
+            />
+            <ToolButton
+              label="坐标框选"
+              title="按两个角的坐标框选，包含空气"
+              icon={Box}
+              compact
+              active={boxing}
+              disabled={!!pending || busy || overlay}
               onClick={() => tool('select', !boxing)}
             />
-          )}
-          {world && (
-            <ToolButton
-              label="地形"
-              icon={Mountain}
-              active={terrainMode}
-              shortcut="T"
-              disabled={busy || !!activeTerrainPending}
-              onClick={() => {
-                build.stop();
-                setBoxing(false);
-                setMode('select');
-                setTerrainMode((v) => !v);
-              }}
-            />
-          )}
-        </div>
+          </>
+        )}
+        {modes.slice(1).map(([id, label, icon, shortcut]) => (
+          <ToolButton
+            key={id}
+            label={label}
+            icon={icon}
+            compact
+            shortcut={shortcut}
+            active={mode === id}
+            disabled={!ready || overlay}
+            onClick={() => tool(id)}
+          />
+        ))}
         {edit && (
           <>
             <Separator />
@@ -1507,17 +2073,19 @@ function App() {
             <ToolButton
               icon={Undo2}
               label="撤销"
+              title={canUndo ? '撤销 · ' + history.current.next('undo') : '没有可撤销的操作'}
               shortcut="Ctrl+Z"
               compact
-              disabled={busy || !!pending || !edit.undo}
+              disabled={busy || !!pending || !canUndo}
               onClick={() => void run({ action: 'undo' })}
             />
             <ToolButton
               icon={Redo2}
               label="重做"
+              title={canRedo ? '重做 · ' + history.current.next('redo') : '没有可重做的操作'}
               shortcut="Ctrl+Y"
               compact
-              disabled={busy || !!pending || !edit.redo}
+              disabled={busy || !!pending || !canRedo}
               onClick={() => void run({ action: 'redo' })}
             />
             <ToolButton
@@ -1544,7 +2112,15 @@ function App() {
                 onClick={() => void saveStructure()}
               />
             )}
-            {world?.data.source === 'bedrock' && (
+            {edit.worldProject && (
+              <ToolButton
+                icon={FileOutput}
+                label="导出新世界"
+                disabled={busy || !!pending || overlay}
+                onClick={() => void deliverWorld()}
+              />
+            )}
+            {!edit.worldProject && world?.data.source === 'bedrock' && (
               <ToolButton
                 icon={FileOutput}
                 label="导出结构"
@@ -1627,13 +2203,7 @@ function App() {
               busy={busy || !!pending}
               desktop={desktop}
               chooseChunk={(slot) => void openWorld(regionInput(world.input.region!, slot))}
-              clip={(slice) =>
-                void run({
-                  action: 'slice',
-                  low: slice?.[0] ?? -2147483648,
-                  high: slice?.[1] ?? 2147483647,
-                })
-              }
+              clip={floor.clip}
             />
           ) : (
             inspection && <Outliner {...inspection} />
@@ -1643,6 +2213,20 @@ function App() {
           world ? (
             terrainMode ? (
               <TerrainPanel
+                capture={terrainCapture}
+                focusGroups={focusGroupIds}
+                run={run}
+                library={libraryStore.current ?? undefined}
+                data={world.data}
+                box={activeBox ?? undefined}
+                hit={block?.at}
+                initialPage={
+                  planSection === '地形'
+                    ? 'sculpt'
+                    : planSection === '生态'
+                      ? 'ecology'
+                      : 'procedural'
+                }
                 sourceLabel={edit ? '桌面 Rust 地形会话' : '网页模拟地形（非 IPC）'}
                 doc={activeTerrainDoc}
                 tool={terrainTool}
@@ -1653,8 +2237,9 @@ function App() {
                 space={terrainSpace}
                 revision={edit ? edit.revision : webTerrainSnap.revision}
                 pending={activeTerrainPending}
-                canUndo={edit ? edit.undo : webTerrainSnap.undo}
-                canRedo={edit ? edit.redo : webTerrainSnap.redo}
+                canUndo={edit ? canUndo : webTerrainSnap.undo}
+                canRedo={edit ? canRedo : webTerrainSnap.redo}
+                conflict={edit?.warning ?? undefined}
                 busy={busy}
                 error={terrainError || loadError}
                 worldBounds={{ min: world.data.min, max: world.data.max }}
@@ -1676,6 +2261,67 @@ function App() {
                 editor={
                   edit && (
                     <>
+                      {annotation && (
+                        <EditorSelectionPanel
+                          selection={picked}
+                          hideActions
+                          onDetails={() => setDetailOpen(true)}
+                        />
+                      )}
+                      <GroupPanel
+                        edit={edit}
+                        selection={picked}
+                        disabled={busy || !!pending || overlay}
+                        run={run}
+                      />
+                      {edit.worldProject && (
+                        <section className="world-recovery">
+                          <strong>{live.current ? '原存档已关联' : '工程备份区域'}</strong>
+                          <small>
+                            {edit.worldProject.changed.length} 格改动 ·{' '}
+                            {edit.worldProject.backups.length} 个备份位置
+                          </small>
+                          <button
+                            type="button"
+                            disabled={busy || !!pending}
+                            onClick={() => openBrowser(undefined, 'sync')}
+                          >
+                            同步新版存档…
+                          </button>
+                          {!live.current && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busy || !!pending}
+                                onClick={() => openBrowser(undefined, 'attach')}
+                              >
+                                关联原存档
+                              </button>
+                              {edit.worldProject.backups.length > 0 && (
+                                <select
+                                  aria-label="前往备份位置"
+                                  value=""
+                                  disabled={busy || !!pending}
+                                  onChange={(e) => {
+                                    const next =
+                                      edit.worldProject?.backups[Number(e.currentTarget.value)];
+                                    if (next) void restoreAt(next);
+                                  }}
+                                >
+                                  <option disabled value="">
+                                    前往备份位置…
+                                  </option>
+                                  {edit.worldProject.backups.map(([x, z], i) => (
+                                    <option key={i} value={i}>
+                                      X {x * 16 + 8} · Z {z * 16 + 8}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </>
+                          )}
+                        </section>
+                      )}
                       {desktop && (
                         <RoadPanel
                           key={`road-${sessionKey}`}
@@ -1756,6 +2402,10 @@ function App() {
           className="viewport"
           aria-label="三维视口"
           data-mode={mode}
+          data-overlay={overlay}
+          data-smart={annotation}
+          data-live={!!browser && !overlay}
+          data-spectator={spectator.active && !spectator.released}
           data-flight={flying}
           data-box={boxing}
           data-build={build.active}
@@ -1788,12 +2438,200 @@ function App() {
         >
           <canvas
             ref={canvas}
-            tabIndex={-1}
+            onDoubleClick={(e) => {
+              if (!annotation && !build.active && !terrainMode && !boxing)
+                enterGroup(viewer.current?.pickBlockAt(e.clientX, e.clientY) ?? null);
+            }}
+            onPointerDown={(e) => {
+              clickEpoch.current++;
+              if (e.button !== 2 && !spectator.active) floor.travel.current = false;
+              pointerStart.current = e.button === 0 ? [e.clientX, e.clientY] : undefined;
+            }}
+            onPointerMove={(e) => {
+              const start = pointerStart.current;
+              if (start && Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 4)
+                pointerStart.current = undefined;
+            }}
+            onPointerCancel={() => {
+              pointerStart.current = undefined;
+              clickEpoch.current++;
+            }}
+            onPointerUp={(e) => {
+              const start = pointerStart.current;
+              pointerStart.current = undefined;
+              const v = viewer.current;
+              if (
+                !start ||
+                !live.current ||
+                !v ||
+                !locate.current ||
+                e.button !== 0 ||
+                busy ||
+                pending ||
+                overlay ||
+                flying ||
+                Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 4 ||
+                v.pickBlockAt(e.clientX, e.clientY)
+              )
+                return;
+              const point = v.horizonPointAt(e.clientX, e.clientY);
+              if (point) {
+                if (floor.pin) {
+                  setNotice('当前已固定区域，点击“恢复跟随”后再定位远处');
+                  return;
+                }
+                const startPose = JSON.stringify(v.cameraFrame()),
+                  expected = clickEpoch.current,
+                  source = live.current.session;
+                const x = e.clientX,
+                  y = e.clientY;
+                setNotice('正在读取目标附近的实际方块…');
+                locate.current(point, () => {
+                  if (
+                    source !== live.current?.session ||
+                    expected !== clickEpoch.current ||
+                    v !== viewer.current
+                  )
+                    return;
+                  const pose = v.cameraFrame();
+                  const initial = JSON.parse(startPose) as typeof pose;
+                  if (
+                    pose.view !== initial.view ||
+                    pose.zoom !== initial.zoom ||
+                    [...pose.eye, ...pose.target].some(
+                      (n, i) => Math.abs(n - [...initial.eye, ...initial.target][i]!) > 0.0001,
+                    )
+                  ) {
+                    setNotice('机位已变化，请重新点选');
+                    return;
+                  }
+                  const hit = v.pickBlockAt(x, y);
+                  if (!hit) {
+                    setNotice('这里没有可选方块，请移近或转动视角');
+                    return;
+                  }
+                  if (build.active || terrainMode || boxing) {
+                    setNotice('已读到 ' + hit.at.join(', ') + '，请重新按下后落笔');
+                    return;
+                  }
+                  if (annotation) void picked.pick(hit.at, e.altKey);
+                  else v.selectAt(x, y);
+                  setNotice('已定位 · ' + hit.at.join(', '));
+                });
+              }
+            }}
+            tabIndex={0}
             aria-label={world ? '方块世界视口' : '松林小屋三维示例'}
           />
-          {busy && (
+          {browser && (
+            <WorldBrowser
+              key={browser.key}
+              host={host}
+              onExtract={inspectBuilding}
+              onClose={closeBrowser}
+            />
+          )}
+          {edit?.worldProject && !overlay && floor.controls}
+          {spectator.active && !spectator.released && (
+            <span className="editor-crosshair" aria-hidden />
+          )}
+          {edit &&
+            !overlay &&
+            !pending &&
+            !terrainMode &&
+            !build.active &&
+            (annotation || block || edit.activeGroup) && (
+              <ContextBar>
+                {annotation ? (
+                  <>
+                    <SelectionActions selection={picked} />
+                    <button disabled={!picked.count} onClick={() => setDetailOpen(true)}>
+                      选区详情
+                    </button>
+                    <button onClick={() => tool('select')}>返回单选</button>
+                  </>
+                ) : (
+                  <>
+                    {block && (
+                      <span>
+                        {world?.data.palette[block.state]?.id?.replace('minecraft:', '')} ·{' '}
+                        {block.at.join(', ')}
+                      </span>
+                    )}
+                    {inGroup && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          startSelection('single');
+                          void picked.selectGroup(inGroup.cells);
+                        }}
+                      >
+                        选中整栋
+                      </button>
+                    )}
+                    {inGroup && !edit.activeGroup && (
+                      <button type="button" disabled={busy} onClick={() => enterGroup(block)}>
+                        编辑此组
+                      </button>
+                    )}
+                    {edit.activeGroup && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void run({ action: 'group', op: { kind: 'leave' } })}
+                      >
+                        退出组编辑
+                      </button>
+                    )}
+                    {block && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          startSelection('single');
+                          void picked.selectGroup([block.at]);
+                        }}
+                      >
+                        补选方块
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => startSelection('positive')}
+                    >
+                      打点
+                    </button>
+                    <button type="button" disabled={busy} onClick={() => startSelection('visible')}>
+                      框选
+                    </button>
+                  </>
+                )}
+              </ContextBar>
+            )}
+          {detailOpen && edit && !overlay && (
+            <Detachable id="selection-detail" title="选区详情" width={620} height={740}>
+              <aside className="editor-detail">
+                <header>
+                  选区详情<button onClick={() => setDetailOpen(false)}>收起详情</button>
+                </header>
+                <SelectionDetail selection={picked} />
+              </aside>
+            </Detachable>
+          )}
+          {busy && !streaming && (
             <div className="notice" role="status">
-              {exporting ? '正在核对原始结构并回读导出结果…' : '正在读取方块并生成网格…'}
+              {exportProgress ? (
+                <>
+                  {exportProgress}
+                  <button onClick={() => exportController.current?.abort()}>停止导出</button>
+                </>
+              ) : exporting ? (
+                '正在核对原始结构并回读导出结果…'
+              ) : (
+                '正在读取方块并生成网格…'
+              )}
             </div>
           )}
           {loadError && (
@@ -1805,6 +2643,8 @@ function App() {
           )}
           {edit && build.active && !pending && (
             <FreeBuildWorkbench
+              action={buildAction}
+              onAction={setBuildAction}
               current={build.current}
               slots={build.slots}
               activeSlot={build.activeSlot}
@@ -1825,7 +2665,7 @@ function App() {
               count={edit?.instance_preview?.changed ?? pending}
               busy={busy}
               run={run}
-              warning={edit?.warning}
+              warning={edit?.warning?.startsWith('圈地预览 · ') ? undefined : edit?.warning}
             />
           )}
           {error ? (
@@ -1913,16 +2753,22 @@ function App() {
               <div className="hint">
                 <Mouse />
                 {flying
-                  ? 'WASD 移动 · Q 降 E 升'
-                  : boxing
-                    ? 'Ctrl 添加 · Alt 减去 · Shift 调整'
-                    : mode === 'select'
-                      ? '单击选择 · 拖动旋转'
-                      : mode === 'pan'
-                        ? '拖动平移'
-                        : '上下拖动缩放'}
+                  ? flightHint(inputSettings)
+                  : spectator.active
+                    ? '鼠标已释放 · ' + keyLabel(inputSettings.keys.release) + ' 返回准星'
+                    : annotation
+                      ? '在模型上选择 · 右键拖动观察'
+                      : terrainMode
+                        ? '拖动雕刻 · 每笔可撤销'
+                        : boxing
+                          ? 'Ctrl 添加 · Alt 减去 · Shift 调整'
+                          : mode === 'select'
+                            ? '单击选择 · 拖动旋转'
+                            : mode === 'pan'
+                              ? '拖动平移'
+                              : '上下拖动缩放'}
                 <Separator />
-                {flying ? 'Shift 加速' : view === 'perspective' ? '按住右键飞行' : '右键平移'}
+                {flying ? '松开右键或退出旁观返回工具' : '按住右键飞行'}
                 <Separator />
                 {flying ? '滚轮调速' : '滚轮缩放'}
               </div>
@@ -1931,17 +2777,20 @@ function App() {
         </section>
       </Workspace>
       <ArtworkPacks.Provider value={activePacks}>
-        <LibraryDrawer
-          open={libraryOpen}
-          store={libraryStore.current!}
-          thumbs={libraryThumbs.current!}
-          canPlace={!!edit && desktop}
-          busy={busy || !!pending}
-          onClose={() => setLibraryOpen(false)}
-          onPlace={(ref) => void handlePlaceFromLibrary(ref)}
-          onMaster={(ref) => void handlePlaceFromLibrary(ref, undefined, true)}
-          onNotice={setNotice}
-        />
+        <Detachable id="library" title="素材库" width={960} height={660} active={libraryOpen}>
+          <LibraryDrawer
+            open={libraryOpen}
+            focusAsset={libraryFocus}
+            store={libraryStore.current!}
+            thumbs={libraryThumbs.current!}
+            canPlace={!!edit && desktop}
+            busy={busy || !!pending}
+            onClose={() => setLibraryOpen(false)}
+            onPlace={(ref) => void handlePlaceFromLibrary(ref)}
+            onMaster={(ref) => void handlePlaceFromLibrary(ref, undefined, true)}
+            onNotice={setNotice}
+          />
+        </Detachable>
       </ArtworkPacks.Provider>
       <footer>
         <ToolButton
@@ -1979,6 +2828,15 @@ function App() {
             onClick={() => setDialog('资源包管理')}
           />
         )}
+        {(drafts.status || drafts.error) && (
+          <button
+            className="draft-status"
+            title={drafts.error || drafts.status}
+            onClick={() => setDialog('最近工程')}
+          >
+            {drafts.error ? '草稿未保存 · 重试' : drafts.status}
+          </button>
+        )}
         {workspace.unsaved && (
           <span className="layout-warning" role="alert">
             布局仅本次有效
@@ -2006,18 +2864,26 @@ function App() {
       {saved && (
         <Dialog
           title={
-            exported === undefined
-              ? '工程副本已保存'
-              : world?.input.blueprint || edit?.project?.platform === 'java'
-                ? 'Java 蓝图已导出'
-                : '基岩版结构已导出'
+            worldCopy
+              ? '新世界已导出'
+              : exported === undefined
+                ? '工程副本已保存'
+                : world?.input.blueprint || edit?.project?.platform === 'java'
+                  ? 'Java 蓝图已导出'
+                  : '基岩版结构已导出'
           }
           onClose={() => {
             setSaved('');
+            setWorldCopy(undefined);
             setLibraryNote('');
           }}
         >
-          {exported === undefined ? (
+          {worldCopy ? (
+            <p>
+              {worldCopy.bedrock ? '基岩版 .mcworld' : 'Java 存档目录'} · 已复制 {worldCopy.files}{' '}
+              个文件，回读核对 {worldCopy.changed} 格修改。原存档保持不变。
+            </p>
+          ) : exported === undefined ? (
             <p>用“打开世界”重新打开此文件，可继续撤销和重做。原始游戏文件保持不变。</p>
           ) : edit?.project ? (
             <>
@@ -2032,6 +2898,47 @@ function App() {
           )}
           <code className="saved-path">{saved}</code>
         </Dialog>
+      )}
+      {context && !dialog && !overlay && (
+        <ViewportMenu
+          {...context}
+          onClose={() => setContext(undefined)}
+          items={[
+            ...(edit && context.hit
+              ? [
+                  {
+                    label: '选择方块',
+                    run: () => {
+                      tool('select');
+                      selection.show(
+                        { min: context.hit!.at, max: context.hit!.at },
+                        undefined,
+                        context.hit!,
+                      );
+                      setBlock(context.hit);
+                    },
+                  },
+                  {
+                    label: '智能选择建筑',
+                    disabled: busy || !!pending,
+                    run: () => {
+                      startSelection('building');
+                      void picked.pick(context.hit!.at, false, 'building');
+                    },
+                  },
+                  ...(groupAt(edit, context.hit.at)
+                    ? [{ label: '编辑此组', run: () => enterGroup(context.hit) }]
+                    : []),
+                ]
+              : []),
+            {
+              label: spectator.active ? '退出旁观' : '进入旁观',
+              run: () => viewer.current?.setSpectator(!spectator.active),
+            },
+            { label: '复位视角', run: () => orient('iso') },
+            { label: '视口与按键…', run: () => setDialog('视口与按键') },
+          ]}
+        />
       )}
       {dialog === '单栋提取' && extracted ? (
         <ExtractionStudio
@@ -2057,11 +2964,24 @@ function App() {
             onDirty={setPlanDirty}
           />
         </ArtworkPacks.Provider>
-      ) : dialog === '浏览完整世界' ? (
-        <Dialog title={dialog} onClose={() => setDialog(undefined)}>
-          <div className="world-window">
-            <WorldBrowser onExtract={inspectBuilding} onClose={() => setDialog(undefined)} />
-          </div>
+      ) : dialog === '保存世界工程' && edit?.worldProject && world ? (
+        <ProjectSave
+          input={world.input}
+          source={edit.worldProject.source.name}
+          busy={busy}
+          error={loadError}
+          onSave={(where) => void save(where)}
+          onClose={() => setDialog(undefined)}
+        />
+      ) : dialog === '视口与按键' ? (
+        <InputSettingsDialog onClose={() => setDialog(undefined)} />
+      ) : dialog === '最近工程' ? (
+        <Dialog title="最近工程与草稿" onClose={() => setDialog(undefined)}>
+          <RecentDrafts
+            drafts={drafts}
+            onOpen={(input) => openWorld(input)}
+            disabled={busy || !!pending}
+          />
         </Dialog>
       ) : dialog === '街区生成图' && world && edit ? (
         <Dialog

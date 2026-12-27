@@ -12,7 +12,7 @@ export async function verifyPlanMcpFlow(page: Page, output: string) {
   const authButton = (name: string) => grant.getByRole('button', { name, exact: true });
   const allow = grant.getByLabel(/允许应用通过检查的预览/);
   const style = plan.getByLabel('街区风格', { exact: true });
-  await page.getByRole('button', { name: '场景', exact: true }).click();
+  await page.getByRole('button', { name: '编辑', exact: true }).click();
   await page.getByRole('menuitem', { name: '世界规划…' }).click();
   await ready();
   await click('城市生成');

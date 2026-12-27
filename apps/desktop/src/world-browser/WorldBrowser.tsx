@@ -19,6 +19,17 @@ import {
 import { sourceLimits, type WorldExtraction } from '../../../../packages/client/src/world-browser';
 import { WorldBrowserWorkbench } from './WorldBrowserWorkbench';
 import { WorldScene } from './WorldScene';
+import { type LiveWorldHost, editWindow, windowIdentity } from './live';
+import { WorldSyncPanel } from './WorldSyncPanel';
+import {
+  compareVersions,
+  applyComparison,
+  cancelComparison,
+  type ComparedWorld,
+  type VersionChoice,
+} from '../../../../packages/client/src/world-browser/sync';
+import { needsWindow } from './scene-navigation';
+import { HorizonControls, useWorldHorizon } from './WorldHorizon';
 import { useSurfaceSurvey } from './SurfaceSurvey';
 import type { MapEntry } from './WorldBrowserWorkbench';
 import { legend, clamp, type MapTile } from './overview';
@@ -70,37 +81,134 @@ function BrowserStats({ session }: { session: DesktopWorld }) {
 export function WorldBrowser({
   onClose,
   onExtract,
+  host,
 }: {
   onClose: () => void;
   onExtract?: (payload: WorldExtraction) => void;
+  host?: LiveWorldHost;
 }) {
   const folder = useRef<HTMLInputElement>(null),
     archive = useRef<HTMLInputElement>(null);
   const active = useRef<DesktopWorld | null>(null);
   const pending = useRef<AbortController | null>(null);
   const [loaded, setLoaded] = useState<Loaded>();
+  const [comparison, showComparison] = useState<ComparedWorld>();
+  const staged = useRef<ComparedWorld | undefined>(undefined);
   const history = useRef<{ at: [number, number]; mode: Mode }[]>([]);
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
   const tiles = useMemo(() => loaded?.view.tiles.map(mapTile) ?? [], [loaded?.view]);
-  const survey = useSurfaceSurvey(loaded?.session, loaded?.view.center, !!progress);
+  const [readOnly, setReadOnly] = useState(!host);
+  const editMode = host && !readOnly;
+  const activeEdit = editMode && loaded?.mode === '3d';
+  const matching =
+    host?.edit?.worldProject?.source.sourceId === loaded?.session.source.descriptor.sourceId;
+  const survey = useSurfaceSurvey(loaded?.session, loaded?.view.center, !!progress, {
+    changed: matching ? host?.edit?.worldProject?.changed : undefined,
+    revision: matching ? host?.edit?.revision : undefined,
+    packs: host?.packs,
+  });
+  const horizon = useWorldHorizon(
+    host?.viewer,
+    loaded?.view,
+    survey?.atlas,
+    !!activeEdit && !host?.cut,
+    host,
+  );
+  const opening = useRef(false);
+  const lastMiss = useRef('');
+  const firstFiles = useRef(host?.startFiles);
+  useEffect(() => {
+    if (firstFiles.current?.length) void load(firstFiles.current);
+  }, []);
+  useEffect(() => {
+    if (!host || !loaded || loaded.mode !== '3d') return;
+    const showMap = host.showMap;
+    showMap.current = () => {
+      if (host.blocked || opening.current) return;
+      cancel();
+      setError('');
+      setLoaded({ ...loaded, mode: 'map' });
+      host.changeMode('map', loaded.session.source.descriptor.displayName, readOnly);
+    };
+    return () => {
+      showMap.current = undefined;
+    };
+  }, [host, loaded, readOnly]);
+  useEffect(() => {
+    if (!host || !activeEdit || !loaded) return;
+    const navigation = host.navigation;
+    const locate = host.locate;
+    locate.current = ([x, , z], retry) => {
+      if (pending.current || host.blocked || opening.current) return;
+      void load(null, x, z, '3d', undefined, { retry });
+    };
+    navigation.current = (frame) => {
+      if (pending.current || host.blocked || host.pinned || opening.current) return;
+      const [px, , pz] = frame.view === 'perspective' && host.travel ? frame.eye : frame.target;
+      const point: [number, number] = [clamp(px), clamp(pz)];
+      const key = point.map((n) => Math.floor(n / 16)).join(',');
+      if (!needsWindow(point, loaded.view.center)) {
+        lastMiss.current = '';
+        return;
+      }
+      if (key !== lastMiss.current) void load(null, ...point, '3d', undefined, {});
+    };
+    return () => {
+      navigation.current = undefined;
+      locate.current = undefined;
+    };
+  }, [host, loaded, activeEdit]);
+  useEffect(() => {
+    if (activeEdit) horizon.refresh();
+  }, [host?.edit?.token, activeEdit]);
   useEffect(
     () => () => {
       pending.current?.abort();
+      if (staged.current) void cancelComparison(staged.current).catch(() => {});
       active.current?.close();
     },
     [],
   );
   function cancel() {
+    if (opening.current) return;
     pending.current?.abort();
     pending.current = null;
     setProgress('');
   }
   function exit() {
+    if (opening.current || host?.blocked) return;
     cancel();
     active.current?.close();
     active.current = null;
     onClose();
+  }
+  async function finishComparison(choices: VersionChoice[]) {
+    if (!comparison || !host || opening.current || host.blocked) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    opening.current = true;
+    host.setLoading(true);
+    const { session, view } = comparison;
+    setProgress('检查已处理的冲突并生成独立工程…');
+    try {
+      if (!(await host.beforeReplace())) throw Error('请先保存旧工程或重试保留草稿。');
+      controller.signal.throwIfAborted();
+      const data = await applyComparison(comparison, choices, controller.signal);
+      staged.current = undefined;
+      host.install({ session, view }, data, undefined, false, true);
+      setLoaded({ session, view, mode: '3d' });
+      showComparison(undefined);
+      setError('');
+      host.changeMode('3d', session.source.descriptor.displayName);
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      pending.current = null;
+      opening.current = false;
+      host.setLoading(false);
+      setProgress('');
+    }
   }
   async function load(
     files: File[] | null,
@@ -108,9 +216,10 @@ export function WorldBrowser({
     z = 0,
     mode: Mode = 'map',
     entry?: MapEntry,
-    nav?: { meshY?: number },
+    nav?: { meshY?: number; retry?: () => void },
     returning = false,
   ) {
+    if (opening.current || host?.blocked) return;
     cancel();
     const controller = new AbortController();
     const signal = controller.signal;
@@ -124,11 +233,42 @@ export function WorldBrowser({
         });
         signal.throwIfAborted();
         [x, z] = opened.source.spawn.map(clamp) as [number, number];
+        if (host?.intent === 'sync' && host.edit?.worldProject) {
+          const job = await compareVersions(
+            opened,
+            windowIdentity(opened),
+            host.edit,
+            signal,
+            setProgress,
+          );
+          signal.throwIfAborted();
+          active.current = opened;
+          opened = undefined;
+          staged.current = job;
+          showComparison(job);
+          return;
+        }
+        if (host?.intent === 'attach' && host.edit?.worldProject) {
+          const p = host.edit.worldProject;
+          if (opened.source.descriptor.sourceId !== p.source.sourceId)
+            throw Error(
+              '原存档已变化，当前工程已保留。请重新选择原版本，或返回工程后选择“同步新版存档”。',
+            );
+          [x, z] = p.center.map((n) => n * 16 + 8) as [number, number];
+          mode = '3d';
+        }
       }
       const session = opened ?? active.current;
       if (!session) throw new Error('请选择一个世界目录或世界归档');
       setProgress(`读取 X ${x} · Z ${z} 附近的 3 × 3 区块…`);
-      const view = await session.jump(x, z, mode === '3d', signal, nav?.meshY, !!nav);
+      const view = await session.jump(
+        x,
+        z,
+        mode === '3d' && !editMode,
+        signal,
+        editMode ? undefined : nav?.meshY,
+        !!nav && !editMode,
+      );
       signal.throwIfAborted();
       if (opened) {
         active.current = opened;
@@ -137,7 +277,38 @@ export function WorldBrowser({
       const tile = view.tiles.find(
         (t) => t.chunkX === Math.floor(x / 16) && t.chunkZ === Math.floor(z / 16),
       );
-      if (mode === '3d' && !view.preview) {
+      if (mode === '3d' && editMode) {
+        if (
+          !view.tiles.some(
+            (t) =>
+              t.status === 'loaded' &&
+              Math.abs(t.chunkX - Math.floor(x / 16)) <= 1 &&
+              Math.abs(t.chunkZ - Math.floor(z / 16)) <= 1,
+          )
+        ) {
+          throw Error(tile?.diagnostic ?? '此处尚无可编辑区块，请在地图选择已生成的区域');
+        }
+        opening.current = true;
+        host.setLoading(true);
+        setProgress('正在载入附近的可编辑方块…');
+        try {
+          if (
+            host.edit?.worldProject?.source.sourceId !== session.source.descriptor.sourceId &&
+            !(await host.beforeReplace())
+          ) {
+            throw Error('无法保留当前工程，已取消切换。请先保存工程或重试草稿。');
+          }
+          signal.throwIfAborted();
+          const data = await editWindow(host.edit, { session, view });
+          signal.throwIfAborted();
+          host.install({ session, view }, data, entry, !!nav);
+          if (nav?.retry) requestAnimationFrame(nav.retry);
+          lastMiss.current = '';
+        } finally {
+          opening.current = false;
+          host.setLoading(false);
+        }
+      } else if (mode === '3d' && !view.preview) {
         setError(
           view.meshError ??
             tile?.diagnostic ??
@@ -159,8 +330,10 @@ export function WorldBrowser({
         if (history.current.length > 32) history.current.shift();
       }
       setLoaded({ session, view, mode, entry });
+      host?.changeMode(mode, session.source.descriptor.displayName, readOnly);
     } catch (e) {
       opened?.close();
+      if (nav) lastMiss.current = [x, z].map((n) => Math.floor(n / 16)).join(',');
       if (!signal.aborted) setError(e instanceof Error ? e.message : String(e));
     } finally {
       if (pending.current === controller) {
@@ -267,12 +440,31 @@ export function WorldBrowser({
         }
       : undefined,
   );
+  if (comparison)
+    return (
+      <WorldSyncPanel
+        job={comparison}
+        busy={!!progress}
+        error={error}
+        onApply={(answers) => void finishComparison(answers)}
+        onClose={exit}
+      />
+    );
   if (!loaded)
     return (
       <section className="wb-host wb-start" aria-label="打开完整世界">
         <div className="wb-intro">
           <MapIcon size={32} aria-hidden="true" />
-          <h2>打开世界</h2>
+          <h2>
+            {host?.intent === 'sync'
+              ? '选择新版存档'
+              : host?.intent === 'attach'
+                ? '重新关联原存档'
+                : '打开世界'}
+          </h2>
+          {host?.intent === 'sync' && (
+            <p>对照原版、工程修改和新版存档。处理完冲突后生成独立工程，旧工程与原始文件保留。</p>
+          )}
           <p>
             选择含 level.dat 的 Java 或基岩存档目录，也可直接打开 .zip 或 .mcworld。
             请先关闭游戏，避免读取到正在写入的区块。
@@ -317,6 +509,17 @@ export function WorldBrowser({
               {progress ? '取消加载' : '返回'}
             </button>
           </div>
+          {host?.intent === 'open' && (
+            <label className="wb-readonly-choice">
+              <input
+                type="checkbox"
+                checked={readOnly}
+                onChange={(e) => setReadOnly(e.target.checked)}
+                disabled={!!progress}
+              />{' '}
+              仅浏览和提取，保留当前工程
+            </label>
+          )}
           <p className="wb-limit">
             读取主世界，原存档保持不变。ZIP 按区域读取，基岩数据库支持分段读取至 256 MiB。
           </p>
@@ -343,9 +546,9 @@ export function WorldBrowser({
       Math.abs(t.chunkZ - Math.floor(view.center[1] / 16)) <= 1,
   );
   return (
-    <div className="wb-host">
+    <div className={activeEdit ? 'wb-host wb-editing' : 'wb-host'}>
       <div className="wb-content">
-        {mode === '3d' && (
+        {mode === '3d' && !activeEdit && (
           <WorldScene
             view={view}
             atlas={survey?.atlas}
@@ -358,6 +561,7 @@ export function WorldBrowser({
           />
         )}
         <WorldBrowserWorkbench
+          editable={!!editMode}
           survey={survey}
           onBack={
             history.current.length
@@ -367,7 +571,7 @@ export function WorldBrowser({
                 }
               : undefined
           }
-          extraction={onExtract ? extraction : undefined}
+          extraction={onExtract && !activeEdit ? extraction : undefined}
           source={descriptor}
           regions={regions}
           dimensions={dimensions}
@@ -388,14 +592,26 @@ export function WorldBrowser({
           onJump={(x, z, next, entry) => void load(null, x, z, next, entry)}
           onMode={(next) => {
             if (next === 'map') {
+              if (host?.showMap.current) {
+                host.showMap.current();
+                return;
+              }
+              if (host?.blocked || opening.current) return;
               cancel();
               setError('');
               setLoaded({ ...loaded, mode: 'map' });
-            } else void load(null, ...view.center, '3d');
+              host?.changeMode('map', descriptor.displayName);
+            } else if (mode !== '3d') void load(null, ...view.center, '3d');
           }}
         />
+        {activeEdit && (
+          <details className="world-lod-panel">
+            <summary>远景与视距</summary>
+            <HorizonControls horizon={horizon} />
+          </details>
+        )}
       </div>
-      <BrowserStats session={session} />
+      {!activeEdit && <BrowserStats session={session} />}
     </div>
   );
 }
