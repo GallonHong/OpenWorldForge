@@ -15,6 +15,7 @@ mod bridge;
 mod landmarks;
 mod lots;
 pub(super) use lots::FitCache;
+pub(crate) use lots::parse as street_state;
 mod network;
 mod profile;
 /// Existing town templates, relative to the front threshold facing +Z.

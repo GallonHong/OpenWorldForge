@@ -34,7 +34,7 @@ pub(super) struct Shop {
     indices: Vec<usize>,
 }
 
-fn parse(s: &str) -> Result<BlockState, String> {
+pub(crate) fn parse(s: &str) -> Result<BlockState, String> {
     if s.len() > 1024 || !s.starts_with("minecraft:") {
         return Err("商铺方块状态无效".into());
     }

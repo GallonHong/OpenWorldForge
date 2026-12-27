@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, sync::Arc};
 
 mod city;
-pub(crate) use city::street_template;
+pub(crate) use city::{street_state, street_template};
 mod graph;
 mod nature;
 use graph::Graph;
