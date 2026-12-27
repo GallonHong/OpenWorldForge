@@ -4,6 +4,10 @@ export const sourceLimits = {
   entries: 65_536,
   archive: 128 * MiB,
   expanded: 256 * MiB,
+  // A .zip world is opened by member. A large region set is never inflated at once.
+  zip: 16 * 1024 * MiB,
+  zipExpanded: 64 * 1024 * MiB,
+  regionBytes: 128 * MiB,
   level: 4 * MiB,
   db: 64 * MiB,
   stagedDb: 256 * MiB,
@@ -19,6 +23,7 @@ export interface Input {
   size: number;
   stamp: number;
   file?: File;
+  openRegion?(signal: AbortSignal): Promise<File>;
   read(signal: AbortSignal): Promise<Uint8Array>;
 }
 export class SourceChanged extends Error {
@@ -104,9 +109,9 @@ async function extract(entry: FileEntry, signal: AbortSignal) {
 export async function indexSource(files: readonly File[], signal: AbortSignal, progress: Progress) {
   signal.throwIfAborted();
   if (!files.length || files.length > sourceLimits.entries)
-    throw new Error('请在 65,536 个文件以内选择一个世界目录或一个 .mcworld');
+    throw new Error('请选择一个世界目录、.zip 或 .mcworld，最多 65,536 个文件');
   const index = paths();
-  const archive = files.length === 1 && /\.mcworld$/i.test(files[0]!.name);
+  const archive = files.length === 1 && /\.(mcworld|zip)$/i.test(files[0]!.name);
   if (!archive) {
     for (const [i, file] of files.entries()) {
       if (i > 0 && i % 1024 === 0) {
@@ -126,13 +131,46 @@ export async function indexSource(files: readonly File[], signal: AbortSignal, p
     return { archive, files: index.files, close: async () => {} };
   }
   const file = files[0]!;
-  if (file.size > sourceLimits.archive) throw new Error('世界归档超过 128 MiB');
+  const large = /\.zip$/i.test(file.name);
+  if (file.size > (large ? sourceLimits.zip : sourceLimits.archive))
+    throw new Error(large ? 'ZIP 存档超过 16 GiB' : '世界归档超过 128 MiB');
   const { ZipReader, BlobReader } = await import('@zip.js/zip.js/lib/zip-core-native.js');
   const zip = new ZipReader(new BlobReader(file), {
     useWebWorkers: false,
     useCompressionStream: true,
   });
   try {
+    // Map survey and foreground editing use the same cache, but cancelling a
+    // survey must never cancel a new foreground request.
+    const regions = new Map<FileEntry, File>();
+    let regionBytes = 0;
+    async function region(entry: FileEntry, s: AbortSignal) {
+      s.throwIfAborted();
+      if (entry.uncompressedSize > sourceLimits.regionBytes)
+        throw new Error('单个压缩区域展开超过 128 MiB，请改用世界目录');
+      const old = regions.get(entry);
+      if (old) {
+        regions.delete(entry);
+        regions.set(entry, old);
+        return old;
+      }
+      const bytes = await extract(entry, s);
+      s.throwIfAborted();
+      const existing = regions.get(entry);
+      if (existing) return existing;
+      while (
+        regions.size &&
+        (regionBytes + bytes.length > sourceLimits.regionBytes || regions.size >= 8)
+      ) {
+        const first = regions.keys().next().value!;
+        regionBytes -= regions.get(first)!.size;
+        regions.delete(first);
+      }
+      const result = new File([bytes], entry.filename, { lastModified: entry.signature ?? 0 });
+      regions.set(entry, result);
+      regionBytes += result.size;
+      return result;
+    }
     let count = 0,
       expanded = 0;
     for await (const entry of zip.getEntriesGenerator()) {
@@ -153,16 +191,17 @@ export async function indexSource(files: readonly File[], signal: AbortSignal, p
       expanded += entry.uncompressedSize;
       if (
         !Number.isSafeInteger(expanded) ||
-        expanded > sourceLimits.expanded ||
+        expanded > (large ? sourceLimits.zipExpanded : sourceLimits.expanded) ||
         entry.uncompressedSize < 0
       )
-        throw new Error('归档展开超过 256 MiB');
+        throw new Error(large ? 'ZIP 存档展开超过 64 GiB' : '归档展开超过 256 MiB');
       if (entry.directory) index.add(entry.filename.replace(/\/$/, ''));
       else
         index.add(entry.filename, {
           size: entry.uncompressedSize,
           stamp: entry.signature ?? 0,
           read: (s) => extract(entry, s),
+          openRegion: (s) => region(entry, s),
         });
       if (count % 256 === 0) {
         progress(`核对归档清单，已检查 ${count} 项`);

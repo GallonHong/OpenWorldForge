@@ -23,7 +23,7 @@ export async function inspectJavaRegion(
   digest: (bytes: Uint8Array) => Promise<string>,
   signal: AbortSignal,
 ): Promise<SurfaceRegion> {
-  const file = input?.file;
+  const file = input?.file ?? (await input?.openRegion?.(signal));
   if (!input || !file || input.size !== file.size || input.stamp !== file.lastModified)
     throw new SourceChanged(file?.name ?? 'region');
   const chunks: [number, number][] = [];
@@ -132,14 +132,14 @@ export function javaReader(regions: Map<string, Input>) {
         const chunk: [number, number] = [cx, cz];
         const { regionFile, regionX, regionZ } = locateWorldCoord(cx * 16, cz * 16);
         const entry = regions.get(regionFile);
-        if (!entry?.file) {
+        if (!entry) {
           out.push({ chunk, status: 'ungenerated' });
           continue;
         }
-        const { file } = entry;
-        if (entry.size !== file.size || entry.stamp !== file.lastModified)
-          throw new SourceChanged(file.name);
         try {
+          const file = entry.file ?? (await entry.openRegion?.(signal));
+          if (!file || entry.size !== file.size || entry.stamp !== file.lastModified)
+            throw new SourceChanged(regionFile);
           if (file.size < 8192) throw new Error('区域表头不足 8 KiB');
           let header = touch(headers, regionFile);
           if (!header) {
@@ -175,7 +175,7 @@ export function javaReader(regions: Map<string, Input>) {
         } catch (error) {
           signal.throwIfAborted();
           if (error instanceof SourceChanged || error instanceof DOMException)
-            throw new SourceChanged(file.name);
+            throw new SourceChanged(regionFile);
           out.push({
             chunk,
             status: 'corrupted',

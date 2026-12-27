@@ -185,6 +185,51 @@ async function archive(rows: Map<string, Uint8Array>, symlink = false) {
     });
   return file('world.mcworld', await zip.close());
 }
+it('streams nested Java ZIP members through the same foreground and background readers', async () => {
+  const rows = new Map<string, Uint8Array>();
+  for (const input of [
+    await javaLevel(),
+    mca('r.-1.0.mca', [[31, 37]]),
+    mca('r.0.0.mca', [[0, 61]]),
+  ]) {
+    rows.set(input.webkitRelativePath, new Uint8Array(await input.arrayBuffer()));
+  }
+  const zipped = new File([await archive(rows)], '两岸.ZIP');
+  const world = await openWorldSource([zipped], signal);
+  expect(world.descriptor.platform).toBe('java');
+  expect(world.regions).toEqual([
+    [-1, 0],
+    [0, 0],
+  ]);
+  expect((await world.inspectRegion([-1, 0], signal)).chunks).toEqual([[-1, 0]]);
+  expect((await world.readWindow(0, 0, signal)).slice(3, 5).map((t) => t.record?.[5])).toEqual([
+    37, 61,
+  ]);
+  expect((await world.scanRecords(-1, 0, signal))[4]?.record?.[5]).toBe(37);
+  const canceled = new AbortController();
+  canceled.abort();
+  await expect(world.readWindow(0, 0, canceled.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect((await world.readWindow(0, 0, signal))[4]?.record?.[5]).toBe(61);
+});
+
+it('validates ZIP roots and paths before decoding any world data', async () => {
+  const zip = async (rows: Map<string, Uint8Array>) => new File([await archive(rows)], '地图.zip');
+  const placeholder = new Uint8Array([1]);
+  for (const [entries, reason] of [
+    [['../level.dat'], /越界/],
+    [['a/level.dat', 'b/level.dat'], /多个/],
+    [['a/level.dat', 'b/region/r.0.0.mca'], /根目录/],
+    [['a/level.dat', 'a/region/r.0.0.mca', 'a/db/CURRENT'], /唯一/],
+  ] as const) {
+    const packed = await zip(new Map(entries.map((v) => [v, placeholder])));
+    await expect(openWorldSource([packed], signal)).rejects.toThrow(reason);
+  }
+  const data = await bedrockEntries();
+  expect((await openWorldSource([await zip(data)], signal)).descriptor.platform).toBe('mcworld');
+});
+
 it('uses the same content fingerprint for a directory and nested .mcworld, excluding diagnostic logs', async () => {
   const rows = await bedrockEntries();
   const folder = await openWorldSource(

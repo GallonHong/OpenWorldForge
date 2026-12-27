@@ -36,7 +36,7 @@ function rootFiles(files: Map<string, Input>) {
     throw new Error(
       levels.length
         ? '发现多个世界根目录，请每次只选择一个世界'
-        : '缺少 level.dat，请选择完整世界目录或 .mcworld',
+        : '缺少 level.dat，请选择完整世界目录、.zip 或 .mcworld',
     );
   const prefix = levels[0]!.slice(0, -9);
   const root = new Map<string, Input>();
@@ -148,7 +148,7 @@ export async function openWorldSource(
     }
     const java = terrain.size > 0;
     regions.sort(([x, z], [a, b]) => x - a || z - b);
-    if (java === db || (java && indexed.archive))
+    if (java === db || (java && indexed.archive && !/\.zip$/i.test(files[0]!.name)))
       throw new Error('无法唯一识别世界，请检查 Java 主世界 region/*.mca 或基岩 db/ 目录');
     if (root.has('session.lock') || root.has('db/LOCK'))
       warnings.push('发现锁文件，无法判断游戏是否正在运行。请仅使用已关闭的存档或导出副本');
@@ -209,7 +209,9 @@ export async function openWorldSource(
       async readWindow(x, z, s) {
         s.throwIfAborted();
         if (!java) throw new Error('请通过基岩只读索引请求窗口');
-        const levelNow = await level.read(s);
+        // The ZipReader uses an immutable File and checks every decompressed member.
+        // Avoid inflating level.dat on every pan inside the same archive.
+        const levelNow = indexed.archive ? raw : await level.read(s);
         if (raw.length !== levelNow.length || !levelNow.every((v, i) => raw[i] === v))
           throw new SourceChanged('level.dat');
         return reader.readWindow(x, z, s);

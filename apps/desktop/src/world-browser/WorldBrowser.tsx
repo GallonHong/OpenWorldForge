@@ -272,10 +272,10 @@ export function WorldBrowser({
       <section className="wb-host wb-start" aria-label="打开完整世界">
         <div className="wb-intro">
           <MapIcon size={32} aria-hidden="true" />
-          <h2>只读浏览世界</h2>
+          <h2>打开世界</h2>
           <p>
-            选择包含 level.dat 的 Java 或基岩存档目录，也可打开基岩版
-            .mcworld。请先关闭游戏，避免读取到正在写入的区块。
+            选择含 level.dat 的 Java 或基岩存档目录，也可直接打开 .zip 或 .mcworld。
+            请先关闭游戏，避免读取到正在写入的区块。
           </p>
           <p>
             支持直接浏览 Java 1.12.x 正式版的数字 ID 区块。单个 .mca
@@ -297,7 +297,7 @@ export function WorldBrowser({
               type="file"
               data-mcworld=""
               hidden
-              accept=".mcworld"
+              accept=".mcworld,.zip"
               ref={archive}
               onChange={choose}
             />
@@ -309,7 +309,7 @@ export function WorldBrowser({
             />
             <ToolButton
               icon={FileArchive}
-              label="打开 .mcworld"
+              label="打开 .mcworld 或 .zip"
               disabled={!!progress}
               onClick={() => archive.current?.click()}
             />
@@ -318,7 +318,7 @@ export function WorldBrowser({
             </button>
           </div>
           <p className="wb-limit">
-            仅读取主世界。归档上限 128 MiB，基岩数据库可分段读取至 256 MiB。不会改动存档或当前工程。
+            读取主世界，原存档保持不变。ZIP 按区域读取，基岩数据库支持分段读取至 256 MiB。
           </p>
           {progress && (
             <div className="wb-progress" role="status">
