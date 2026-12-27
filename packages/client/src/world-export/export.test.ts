@@ -7,6 +7,7 @@ import {
 } from '@zip.js/zip.js/lib/zip-core-native.js';
 import type { EditStatus } from '../voxels';
 import { openWorldSource } from '../world-browser/source';
+import { discoverWorlds } from '../world-browser/world-discovery';
 import { exportWorldCopy } from './index';
 
 const rpc = vi.hoisted(() => vi.fn());
@@ -134,4 +135,68 @@ it('同长度源内容在分段复制后改变也必须拒绝发布', async () =
     }),
   ).rejects.toThrow('发生变化');
   expect(rpc.mock.calls.at(-1)).toEqual(['cancel_world_export', { job: 7 }]);
+});
+it('多世界 ZIP 只发送选中存档，排除同级世界及其下嵌套备份', async () => {
+  const writer = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+  const [level] = await sample();
+  for (const root of ['first', 'selected', 'selected/backup']) {
+    await writer.add(
+      root + '/level.dat',
+      new Uint8ArrayReader(new Uint8Array(await level!.arrayBuffer())),
+    );
+    await writer.add(root + '/region/r.0.0.mca', new Uint8ArrayReader(new Uint8Array(8192)));
+    await writer.add(
+      root + '/tag-' + root.split('/').at(-1),
+      new Uint8ArrayReader(Uint8Array.of(1)),
+    );
+  }
+  const choices = await discoverWorlds([file('multi.zip', await writer.close())], live);
+  expect(choices).toHaveLength(3);
+  const files = choices.find((c) => c.root === 'selected/')!.files;
+  await exportWorldCopy(files, await status(files), live);
+  expect(
+    rpc.mock.calls.filter(([n]) => n === 'world_export_part').map(([, data]) => header(data).path),
+  ).toEqual(['level.dat', 'region/r.0.0.mca', 'tag-selected']);
+});
+it('最后一次回读前取消不会进入发布命令', async () => {
+  const files = await sample();
+  const c = new AbortController();
+  await expect(
+    exportWorldCopy(files, await status(files), c.signal, (message) => {
+      if (message.startsWith('核对修改区')) c.abort();
+    }),
+  ).rejects.toThrow();
+  expect(rpc).not.toHaveBeenCalledWith('finish_world_export', expect.anything());
+  expect(rpc).toHaveBeenCalledWith('cancel_world_export', { job: 7 });
+});
+it('基岩来源只核验身份，数据库沿副本命令按 4 MiB 分段发送', async () => {
+  const nbt = await write(
+    { StorageVersion: new Int32(10) },
+    { endian: 'little', rootName: '', compression: null, bedrockLevel: false },
+  );
+  const level = new Uint8Array(8 + nbt.length);
+  const head = new DataView(level.buffer);
+  head.setUint32(0, 10, true);
+  head.setUint32(4, nbt.length, true);
+  level.set(nbt, 8);
+  const mb = 1024 * 1024;
+  const files = [
+    file('level.dat', level),
+    file('db/CURRENT', new TextEncoder().encode('MANIFEST-000001\n')),
+    file('db/MANIFEST-000001', Uint8Array.of(1)),
+    file('db/000002.ldb', new Uint8Array(16 * mb + 7)),
+  ];
+  const edit = await status(files);
+  edit.worldProject!.source.bedrock = true;
+  await exportWorldCopy(files, edit, live);
+  const parts = rpc.mock.calls
+    .filter(([name]) => name === 'world_export_part')
+    .map(([, data]) => header(data))
+    .filter((p) => p.path === 'db/000002.ldb');
+  expect(parts.map((p) => p.offset)).toEqual([0, 4 * mb, 8 * mb, 12 * mb, 16 * mb]);
+  expect(
+    rpc.mock.calls.every(([name]) =>
+      ['begin_world_export', 'world_export_part', 'finish_world_export'].includes(name),
+    ),
+  ).toBe(true);
 });

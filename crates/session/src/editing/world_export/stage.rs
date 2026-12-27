@@ -52,6 +52,8 @@ pub struct WorldExport {
     hashes: BTreeMap<String, [u8; 32]>,
     input: Option<Input>,
     prepared: bool,
+    started: bool,
+    total: u64,
     regions: usize,
 }
 impl Drop for WorldExport {
@@ -129,6 +131,24 @@ fn verify_files(
     }
     Ok(())
 }
+pub(super) fn copy_checked(
+    from: &mut impl Read,
+    to: &mut impl Write,
+    stop: &impl Fn() -> bool,
+) -> Result<u64> {
+    let mut buffer = vec![0; 256 * 1024];
+    let mut copied = 0u64;
+    loop {
+        check(stop)?;
+        let n = from.read(&mut buffer).map_err(|_| "读取暂存成员失败")?;
+        if n == 0 {
+            return Ok(copied);
+        }
+        to.write_all(&buffer[..n])
+            .map_err(|_| "副本写入失败，请检查磁盘剩余空间")?;
+        copied += n as u64;
+    }
+}
 fn package(
     folder: &Path,
     target: &Path,
@@ -144,7 +164,7 @@ fn package(
         zip.start_file(key.as_str(), options)
             .map_err(|_| "写入基岩归档清单失败")?;
         let mut input = File::open(folder.join(key)).map_err(|_| "读取基岩副本失败")?;
-        io::copy(&mut input, &mut zip).map_err(|_| "写入基岩归档失败")?;
+        copy_checked(&mut input, &mut zip, stop)?;
     }
     zip.finish()
         .map_err(|_| "封装基岩副本失败")?
@@ -181,9 +201,15 @@ impl WorldExport {
         }
         fs::create_dir_all(root).map_err(|_| "不能建立导出目录")?;
         let root = root.canonicalize().map_err(|_| "无法核验导出目录")?;
-        let required = request.bytes * if plan.source.bedrock { 3 } else { 1 }
-            + 16 * MIB as u64
-            + (plan.by_chunk.len() as u64) * MIB as u64;
+        let required = if plan.source.bedrock {
+            if plan.by_chunk.is_empty() {
+                request.bytes * 2 + 16 * MIB as u64
+            } else {
+                request.bytes * 5 + 96 * MIB as u64
+            }
+        } else {
+            request.bytes + 16 * MIB as u64 + (plan.by_chunk.len() as u64) * MIB as u64
+        };
         if fs2::available_space(&root).map_err(|_| "不能预检导出空间")? < required {
             return Err("独立副本可用空间不足".into());
         }
@@ -198,6 +224,8 @@ impl WorldExport {
             hashes: BTreeMap::new(),
             input: None,
             prepared: false,
+            started: false,
+            total: request.bytes,
             regions: 0,
         };
         fs::create_dir(stage.folder()).map_err(|_| "不能建立副本暂存区")?;
@@ -207,7 +235,7 @@ impl WorldExport {
         self.work.join("data")
     }
     pub fn append(&mut self, member: Member, data: &[u8]) -> Result<()> {
-        if self.prepared
+        if self.started
             || !safe(&member.path)
             || data.len() > 4 * MIB
             || member.size > 64 * 1024 * 1024 * 1024
@@ -267,7 +295,7 @@ impl WorldExport {
         Ok(())
     }
     pub fn prepare(&mut self, stop: &impl Fn() -> bool) -> Result<()> {
-        if self.prepared
+        if self.started
             || self.input.is_some()
             || self.files != self.hashes.len()
             || self.bytes != 0
@@ -276,9 +304,10 @@ impl WorldExport {
             return Err("世界副本清单未完成或重复发布".into());
         }
         let folder = self.folder();
+        self.started = true;
         verify_files(&folder, &self.hashes, stop)?;
         let edited = if self.plan.source.bedrock {
-            bedrock::patch(&self.plan, &folder, stop)?
+            bedrock::patch(&self.plan, &folder, 256 * MIB as u64 - self.total, stop)?
         } else {
             java::patch(&self.plan, &folder, stop)?
         };

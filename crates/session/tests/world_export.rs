@@ -1,6 +1,10 @@
 //! Synthetic, private copies only. Reopen through the normal desktop loaders.
+#[path = "world_export/legacy.rs"]
+mod legacy;
 #[path = "../../formats/tests/fixtures/leveldb.rs"]
 mod leveldb;
+#[path = "world_export/staging.rs"]
+mod staging;
 #[path = "fixtures/warehouse.rs"]
 mod warehouse;
 use owf_formats::{

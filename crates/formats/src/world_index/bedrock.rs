@@ -27,7 +27,10 @@ impl BedrockIndex {
         Self::from_entries(leveldb::open_staged(file, files, &cancelled)?, &cancelled)
     }
 
-    fn from_entries(entries: Vec<(Key, Location)>, cancelled: &impl Fn() -> bool) -> Result<Self> {
+    pub(super) fn from_entries(
+        entries: Vec<(Key, Location)>,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Self> {
         let mut unique = BTreeSet::new();
         let mut bytes = std::mem::size_of::<Self>();
         for (key, loc) in &entries {

@@ -3,7 +3,9 @@
 use super::{
     BTreeMap, BTreeSet, Cache, MAX_SEQUENCE, MIB, Result, build, byte, log, masked_crc, take, uint,
 };
+use super::{Key, Location, Storage};
 use crate::structure::{BedrockPaletteEntry, NbtRoot, read_le_root, write_le_root};
+use crate::world_index::BedrockIndex;
 type Page = [i32; 3];
 type Files = BTreeMap<String, Vec<u8>>;
 #[derive(Default)]
@@ -66,6 +68,37 @@ impl BedrockPatchSource {
             Some(&mut info),
             &cancelled,
         )?;
+        Self::extract(info, &entries, pages, &cancelled)
+    }
+    /// The file is a private, writable spool. Source data are never opened by
+    /// path. Reuse one active-record scan for both patching and authentication.
+    pub fn open_staged(
+        file: std::fs::File,
+        files: BTreeMap<String, (u64, usize)>,
+        pages: &BTreeSet<Page>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(Self, BedrockIndex)> {
+        let storage = Storage::new(file, &files)?;
+        let mut info = Audit::default();
+        let entries = build(
+            files.clone(),
+            |name| {
+                let &(offset, len) = files.get(name).ok_or("基岩暂存缺少成员")?;
+                storage.read(offset, len)
+            },
+            Some(storage.clone()),
+            Some(&mut info),
+            &cancelled,
+        )?;
+        let patch = Self::extract(info, &entries, pages, &cancelled)?;
+        Ok((patch, BedrockIndex::from_entries(entries, &cancelled)?))
+    }
+    fn extract(
+        info: Audit,
+        entries: &[(Key, Location)],
+        pages: &BTreeSet<Page>,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Self> {
         if info.ambiguous {
             return Err("基岩主世界层键不唯一，不能追加补丁");
         }
@@ -83,7 +116,7 @@ impl BedrockPatchSource {
             if cancelled() {
                 return Err("已取消世界导出");
             }
-            let raw = cache.value(&v)?;
+            let raw = cache.value(v)?;
             bytes += raw.len();
             if bytes > 16 * MIB || layers.len() >= 1024 {
                 return Err("基岩补丁一次最多读取 1024 个子区块或 16 MiB");
@@ -102,8 +135,22 @@ impl BedrockPatchSource {
         self.info.heights.contains(&chunk)
     }
     pub fn finish(self, files: &Files) -> Result<(String, Vec<u8>)> {
-        let (_, name) = self.info.log.ok_or("缺失活动 WAL")?;
+        let name = self.log_name()?.to_owned();
         let original = files.get(&name).ok_or("缺失 WAL 内容")?;
+        Ok((name, self.append_batch(original.clone(), || false)?))
+    }
+    pub fn log_name(&self) -> Result<&str> {
+        self.info
+            .log
+            .as_ref()
+            .map(|(_, n)| n.as_str())
+            .ok_or("缺失活动 WAL")
+    }
+    pub fn append_batch(
+        self,
+        mut output: Vec<u8>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<u8>> {
         let count = self.layers.len();
         if count == 0 || self.info.sequence > MAX_SEQUENCE - count as u64 {
             return Err("基岩 WAL 写入序号无效");
@@ -111,6 +158,7 @@ impl BedrockPatchSource {
         let mut batch = (self.info.sequence + 1).to_le_bytes().to_vec();
         batch.extend((count as u32).to_le_bytes());
         for ([x, y, z], layer) in self.layers {
+            super::check(&cancelled)?;
             let raw = layer.encode()?;
             batch.extend([1, 10]);
             batch.extend(x.to_le_bytes());
@@ -127,20 +175,25 @@ impl BedrockPatchSource {
                 return Err("基岩补丁批次超过 16 MiB");
             }
         }
-        let mut output = original.clone();
+        if output.len() + batch.len() + 7 > 32 * MIB {
+            return Err("追加后的 WAL 超过 32 MiB");
+        }
+        // Leave room for physical record headers and block padding without
+        // doubling a nearly-full WAL's allocation.
+        output.reserve_exact(batch.len() + 7 * (batch.len().div_ceil(32768 - 7) + 2));
         append(&mut output, &batch);
         if output.len() > 32 * MIB {
             return Err("追加后的 WAL 超过 32 MiB");
         }
         let mut found = false;
-        log(&output, &|| false, |record| {
+        log(&output, &cancelled, |record| {
             found = record == batch;
             Ok(())
         })?;
-        if !found || !output.starts_with(original) {
+        if !found {
             return Err("基岩 WAL 存在不支持的日志填充或回读不一致");
         }
-        Ok((name, output))
+        Ok(output)
     }
 }
 
@@ -175,7 +228,7 @@ pub struct PrimaryLayer {
     header: Vec<u8>,
     trailing: Vec<u8>,
     palette: Vec<BedrockPaletteEntry>,
-    indices: Vec<usize>,
+    indices: Vec<u16>,
     bits: usize,
 }
 impl PrimaryLayer {
@@ -201,13 +254,15 @@ impl PrimaryLayer {
                 .0;
             for (i, n) in indices.iter_mut().enumerate() {
                 *n = ((u32::from_le_bytes(words[i / per]) >> ((i % per) * bits))
-                    & ((1 << bits) - 1)) as usize;
+                    & ((1 << bits) - 1)) as u16;
             }
             uint(&mut rest)? as usize
         } else {
             1
         };
-        if !(1..=4096).contains(&count) || count > 1 << bits || indices.iter().any(|&i| i >= count)
+        if !(1..=4096).contains(&count)
+            || count > 1 << bits
+            || indices.iter().any(|&i| usize::from(i) >= count)
         {
             return Err("基岩调色板索引越界");
         }
@@ -247,7 +302,7 @@ impl PrimaryLayer {
             self.palette.push(entry);
             self.palette.len() - 1
         };
-        *self.indices.get_mut(slot).ok_or("基岩格越界")? = target;
+        *self.indices.get_mut(slot).ok_or("基岩格越界")? = target as u16;
         Ok(())
     }
     fn encode(self) -> Result<Vec<u8>> {
@@ -262,7 +317,7 @@ impl PrimaryLayer {
                 let word = group
                     .iter()
                     .enumerate()
-                    .fold(0u32, |word, (i, &n)| word | ((n as u32) << (bits * i)));
+                    .fold(0u32, |word, (i, &n)| word | (u32::from(n) << (bits * i)));
                 bytes.extend(word.to_le_bytes());
             }
             bytes.extend((self.palette.len() as u32).to_le_bytes());

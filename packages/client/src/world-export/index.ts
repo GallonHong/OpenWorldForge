@@ -3,6 +3,7 @@ import type { EditStatus } from '../voxels';
 import { frame } from '../world-browser/desktop';
 import { digest, openWorldSource } from '../world-browser/source';
 import { indexSource, MiB, sliceFile, type Input } from '../world-browser/source-input';
+import { selectedArchiveRoot } from '../world-browser/world-discovery';
 
 export type WorldCopy = {
   path: string;
@@ -39,10 +40,12 @@ export async function exportWorldCopy(
   const source = edit.worldProject?.source;
   if (!source || edit.pending) throw Error('请打开世界工程并先应用或取消预览');
   signal.throwIfAborted();
-  const current = await openWorldSource(files, signal, onProgress);
+  // Identity check only. Discard staged members after hashing, before starting
+  // the independent, bounded stream into the app-owned copy.
+  const { descriptor } = await openWorldSource(files, signal, onProgress, async () => {});
   if (
-    current.descriptor.sourceId !== source.sourceId ||
-    (current.descriptor.platform !== 'java') !== source.bedrock
+    descriptor.sourceId !== source.sourceId ||
+    (descriptor.platform !== 'java') !== source.bedrock
   )
     throw Error('所选世界与编辑工程的来源不一致，请重新关联原始副本');
   const index = await indexSource(files, signal, onProgress);
@@ -51,14 +54,18 @@ export async function exportWorldCopy(
     if (job !== undefined) void invoke('cancel_world_export', { job }).catch(() => {});
   };
   try {
-    const root = [...index.files.keys()].find((n) => /(^|\/)level\.dat$/.test(n))!.slice(0, -9);
-    const members = [...index.files]
+    const selected = selectedArchiveRoot(files, index.files);
+    const levels = [...selected.keys()].filter((n) => /(^|\/)level\.dat$/.test(n));
+    if (levels.length !== 1) throw Error('所选世界根目录发生变化，请重新打开');
+    const root = levels[0]!.slice(0, -9);
+    const members = [...selected]
       .filter(([name]) => name.startsWith(root))
       .map(([name, file]) => [name.slice(root.length), file] as const);
     const bytes = members.reduce((n, [, file]) => n + file.size, 0);
     if (!Number.isSafeInteger(bytes) || bytes > 64 * 1024 * MiB)
       throw Error('独立世界副本超过 64 GiB');
     onProgress('预检新世界所需空间与工程修订');
+    signal.throwIfAborted();
     job = await invoke<number>('begin_world_export', {
       request: {
         token: edit.token,
@@ -69,6 +76,7 @@ export async function exportWorldCopy(
       },
     });
     signal.addEventListener('abort', cancel, { once: true });
+    signal.throwIfAborted();
     const hashes: string[] = [];
     let seen = 0;
     for (const [path, file] of members) {
@@ -94,6 +102,7 @@ export async function exportWorldCopy(
     signal.throwIfAborted();
     if (hashes.length !== pos) throw Error('原始世界清单已发生变化');
     onProgress('核对修改区、未修改数据并回读新世界');
+    signal.throwIfAborted();
     const result = await invoke<WorldCopy>('finish_world_export', { job });
     job = undefined;
     return result;

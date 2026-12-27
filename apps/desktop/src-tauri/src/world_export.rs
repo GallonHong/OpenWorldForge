@@ -95,14 +95,16 @@ pub async fn finish_world_export(
             Ok((a.stage.take().ok_or("副本已在回读")?, a.cancel.clone()))
         })?;
         let ready = stage.prepare(&|| cancel.load(Ordering::Acquire));
+        // Keep cancellation available while another editor command owns the
+        // workspace. Only publication itself is serialized against cancellation.
+        let workspace = workspace.lock().map_err(|_| "工作区不可用");
         let mut guard = ACTIVE.lock().map_err(|_| "导出状态不可用")?;
         if guard.as_ref().is_none_or(|a| a.job != job) || cancel.load(Ordering::Acquire) {
             return Err("已取消世界导出".into());
         }
         *guard = None;
         ready?;
-        let workspace = workspace.lock().map_err(|_| "工作区不可用")?;
-        stage.publish(workspace.as_ref().ok_or("完整世界工程已关闭")?)
+        stage.publish(workspace?.as_ref().ok_or("完整世界工程已关闭")?)
     })
     .await
     .map_err(|_| "世界副本回读中断")?

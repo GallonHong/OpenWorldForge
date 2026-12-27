@@ -144,6 +144,8 @@ fn palette_tag(state: &BlockState) -> N {
     }
     N::Compound(fields)
 }
+mod legacy;
+
 fn allowed(state: &BlockState, version: i32) -> bool {
     if state.is_air() {
         return true;
@@ -153,6 +155,7 @@ fn allowed(state: &BlockState, version: i32) -> bool {
         return false;
     }
     version == 3465
+        || (version <= 2730 && legacy::ordinary(state, version))
         || (state.properties().is_empty()
             && matches!(
                 state.name(),
@@ -168,8 +171,14 @@ fn allowed(state: &BlockState, version: i32) -> bool {
                     | "iron_block"
             ))
 }
-fn patch_states(bs: &mut N, changes: &[&Change], version: i32) -> Result<()> {
-    let old_words = match bs.field("data") {
+fn patch_states(bs: &mut N, changes: &[&Change], version: i32, nested: bool) -> Result<()> {
+    let (palette_name, data_name) = if nested {
+        ("Palette", "BlockStates")
+    } else {
+        ("palette", "data")
+    };
+    let dense = nested && version <= 2230;
+    let old_words = match bs.field(data_name) {
         Some(N::LongArray(v)) => Some(v.clone()),
         None => None,
         _ => return Err("Java 方块索引类型无效".into()),
@@ -177,7 +186,7 @@ fn patch_states(bs: &mut N, changes: &[&Change], version: i32) -> Result<()> {
     let Some(N::List {
         elem_type: 10,
         items: palette,
-    }) = bs.field_mut("palette")
+    }) = bs.field_mut(palette_name)
     else {
         return Err("Java 调色板缺失".into());
     };
@@ -188,11 +197,28 @@ fn patch_states(bs: &mut N, changes: &[&Change], version: i32) -> Result<()> {
     let per = 64 / width;
     let mut values = [0usize; 4096];
     if let Some(words) = old_words {
-        if words.len() != 4096usize.div_ceil(per) {
-            return Err("不支持此 Java 索引位布局".into());
+        if words.len()
+            != if dense {
+                width * 64
+            } else {
+                4096usize.div_ceil(per)
+            }
+        {
+            return Err(format!(
+                "Java 数据版本 {version} 与实际索引布局不符，请保留工程并核对原存档"
+            ));
         }
         for (i, v) in values.iter_mut().enumerate() {
-            *v = ((words[i / per] as u64 >> ((i % per) * width)) & ((1 << width) - 1)) as usize;
+            let (word, shift) = if dense {
+                (i * width / 64, i * width % 64)
+            } else {
+                (i / per, i % per * width)
+            };
+            let mut value = (words[word] as u64) >> shift;
+            if shift + width > 64 {
+                value |= (words[word + 1] as u64) << (64 - shift);
+            }
+            *v = (value & ((1 << width) - 1)) as usize;
             if *v >= palette.len() {
                 return Err("Java 方块索引越界".into());
             }
@@ -222,15 +248,30 @@ fn patch_states(bs: &mut N, changes: &[&Change], version: i32) -> Result<()> {
     }
     let width = bits(palette.len());
     let per = 64 / width;
-    let mut words = vec![0i64; 4096usize.div_ceil(per)];
+    let mut words = vec![
+        0i64;
+        if dense {
+            width * 64
+        } else {
+            4096usize.div_ceil(per)
+        }
+    ];
     for (i, v) in values.into_iter().enumerate() {
-        words[i / per] |= (v as i64) << ((i % per) * width);
+        let (word, shift) = if dense {
+            (i * width / 64, i * width % 64)
+        } else {
+            (i / per, i % per * width)
+        };
+        words[word] |= (v as i64) << shift;
+        if shift + width > 64 {
+            words[word + 1] |= (v as i64) >> (64 - shift);
+        }
     }
     let data = N::LongArray(words);
-    if let Some(old) = bs.field_mut("data") {
+    if let Some(old) = bs.field_mut(data_name) {
         *old = data;
     } else if let N::Compound(fields) = bs {
-        fields.push(("data".into(), data));
+        fields.push((data_name.into(), data));
     }
     Ok(())
 }
@@ -238,18 +279,23 @@ fn patch_states(bs: &mut N, changes: &[&Change], version: i32) -> Result<()> {
 fn update(root: &mut NbtRoot, changes: &[Change], source_version: i32) -> Result<()> {
     let version = match root.field("DataVersion") {
         Some(N::Int(v)) => *v,
+        None if root.field("Level").is_some() => {
+            return Err("旧版区块缺少独立 DataVersion，请保留工程并核对原始区块".into());
+        }
         None => source_version,
         _ => return Err("Java 数据版本字段无效".into()),
     };
+    if root.field("Level").is_some() {
+        return legacy::update(root, changes, version, source_version);
+    }
     if !(2860..=4189).contains(&version) || version != source_version {
         return Err(format!(
             "只允许与来源版本一致的现代 Java 主世界地形区块，当前 {version}"
         ));
     }
-    if root.field("Level").is_some()
-        || root
-            .field("Status")
-            .is_some_and(|v| !matches!(v,N::String(s) if s=="full"||s=="minecraft:full"))
+    if root
+        .field("Status")
+        .is_some_and(|v| !matches!(v,N::String(s) if s=="full"||s=="minecraft:full"))
     {
         return Err("旧版或尚未生成完毕的 Java 区块不能修改".into());
     }
@@ -277,6 +323,7 @@ fn update(root: &mut NbtRoot, changes: &[Change], source_version: i32) -> Result
                     .ok_or("未读子区块不可生成")?,
                 &rows,
                 version,
+                false,
             )?;
         }
         if let N::Compound(fields) = section {
@@ -289,31 +336,36 @@ fn update(root: &mut NbtRoot, changes: &[Change], source_version: i32) -> Result
     // Modern Java re-primes absent standard maps and schedules lighting when
     // isLightOn is unset. Preserve extension keys rather than replacing the root.
     if let Some(h) = root.field_mut("Heightmaps") {
-        let N::Compound(fields) = h else {
-            return Err("未知高度图格式".into());
-        };
-        fields.retain(|(k, _)| {
-            !matches!(
-                k.as_str(),
-                "WORLD_SURFACE"
-                    | "WORLD_SURFACE_WG"
-                    | "OCEAN_FLOOR"
-                    | "OCEAN_FLOOR_WG"
-                    | "MOTION_BLOCKING"
-                    | "MOTION_BLOCKING_NO_LEAVES"
-            )
-        });
+        invalidate_heightmaps(h)?;
     }
     root.entries.retain(|(name, _)| name != "isLightOn");
     Ok(())
 }
-fn body_hash(file: &mut File, len: usize) -> Result<[u8; 32]> {
+fn invalidate_heightmaps(h: &mut N) -> Result<()> {
+    let N::Compound(fields) = h else {
+        return Err("未知高度图格式".into());
+    };
+    fields.retain(|(k, _)| {
+        !matches!(
+            k.as_str(),
+            "WORLD_SURFACE"
+                | "WORLD_SURFACE_WG"
+                | "OCEAN_FLOOR"
+                | "OCEAN_FLOOR_WG"
+                | "MOTION_BLOCKING"
+                | "MOTION_BLOCKING_NO_LEAVES"
+        )
+    });
+    Ok(())
+}
+fn body_hash(file: &mut File, len: usize, stop: &impl Fn() -> bool) -> Result<[u8; 32]> {
     file.seek(SeekFrom::Start(HEADER as u64))
         .map_err(|_| "无法核对原始区域")?;
     let mut bounded = file.take((len - HEADER) as u64);
     let mut sha = Sha256::new();
     let mut buf = vec![0; 128 * 1024];
     while bounded.limit() > 0 {
+        check(stop)?;
         let n = bounded.read(&mut buf).map_err(|_| "原始区域回读失败")?;
         if n == 0 {
             return Err("原始区域被截断".into());
@@ -329,7 +381,7 @@ fn region(plan: &Plan, path: &Path, chunks: &[Chunk], stop: &impl Fn() -> bool) 
         .open(path)
         .map_err(|_| "源区域未包含在副本内")?;
     let (mut header, len) = parse_header(&mut file)?;
-    let body = body_hash(&mut file, len)?;
+    let body = body_hash(&mut file, len, stop)?;
     let mut offset = len / SECTOR;
     for &chunk in chunks {
         check(stop)?;
@@ -363,7 +415,8 @@ fn region(plan: &Plan, path: &Path, chunks: &[Chunk], stop: &impl Fn() -> bool) 
     }
     file.sync_all().map_err(|_| "Java 副本落盘失败")?;
     let (actual, actual_len) = parse_header(&mut file)?;
-    if actual != header || actual_len != offset * SECTOR || body_hash(&mut file, len)? != body {
+    if actual != header || actual_len != offset * SECTOR || body_hash(&mut file, len, stop)? != body
+    {
         return Err("Java 副本中的未修改扇区与原件不一致".into());
     }
     Ok(())
