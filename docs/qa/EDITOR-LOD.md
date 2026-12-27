@@ -216,3 +216,24 @@ try { pnpm test:desktop --grep "four LOD scenes" } finally { Remove-Item Env:OWF
 1. [单元测试](../../packages/viewport/src/world-context.test.ts) 覆盖正常创建、同画布首选拒绝后成功、两次失败以及已丢失的上下文。
 2. 另用 `9ddf266cb496607db931667d661d0a69517be1f30d81beb1a3e502f2d34cd525` 的独立 WebView2 副本，在页面重载前仅拦截主画布首个 WebGL 2 请求，返回 null 并触发带有 `OES_packed_depth_stencil support is required.` 的创建错误事件。第二次请求由真实 WebView2 处理。同一画布返回 alpha 和 depth 为 true、antialias 为 false。状态栏显示降级，画布保留失败原因，随后整套 Java 1,024² 场景通过。
 3. 在新启动的隔离测试进程拒绝前两次创建，核对错误及“重新连接”入口。点击后 WebGL 2 成功，alpha、depth、antialias 均为 true。这里验证故障处理路径，未复现真实硬件驱动故障。
+
+## 选区详情与建筑提取的原版材质
+
+选区详情和三维引导沿用主视口的资源包顺序，经 `applyPacks` 更新已有画布。勾选“查看原貌”只隐藏蓝色范围，正负点、共享点和红色受阻提示仍保留。二维剖面和 MCP 取景使用[同一套采样器](../../packages/viewport/src/capture/materials.ts)，由规划 MCP 的原入口转发。正交取景仍按方块表面反查，透明纹素沿用方块底色，不能透过标注对象选中后面的方块。材质动态帧取首帧。归属图和比较标注继续显示业务颜色。
+
+MCP 按启用时的本地资源包顺序合成图像，切换资源包后需停用再启用。取景附带 `material.mode`、`percent` 和可选的 `reason`，分别表示材质或示意色、匹配的采样比例和回退原因。该比例不表示建筑识别准确率。工具只收到合成图和状态，不提供资源包名、路径、文件和原始贴图。单次授权最多缓存 512 张已解码贴图。标注图的 Base64 超过 840,000 字符时，按原尺寸重新合成示意图，为 1 MiB 的桥接回执预留空间。
+
+### 隔离桌面对照
+
+在 Windows 独立 WebView2 测试进程运行自制夹具。可执行文件 SHA-256 为 `5d70c38aaa2aa093202b1998cf5ef797a228ec6bc3149804c908f37d64f43c22`。补充断言由临时测试驱动执行，未保存本机原版贴图、合成图或授权信息。
+
+1. 复用 [双窗用例](../../tests/editor-two-windows.ts)，打开选区详情，确认“详情材质”为原版 100%，切换“查看原貌”，分离窗口，揭顶至 68，旋转后扣选，再回主窗修改地形。首次测试工具和状态行换行导致画布缩短约 56 像素，原点选位置偏移一格。为详情工具与状态行预留空间后，重测命中位置、揭顶高度和跨窗撤销重做均通过。
+2. 复用 [三维多点用例](../../tests/desktop.spec.ts) 的“智能识别 · 连排商街”，检查剖面和引导均显示原版 100%，俯视先点屋顶 70，再揭顶点同列 65，补负点和共享点，删点、撤销、重做和旋转通过。
+3. 两个隔离配置分别停用、启用本机原版层，再打开同一连排商街，启用提取 MCP。用 [本机 stdio 驱动](../../tests/mcp34-driver.ts) 的 `observeImage` 依次请求 `capture_slice({view:'top'})` 和 `observe({view:'top'})`。首次取景后立即用 `resolve_pixel` 查像素 (160, 160)。两次取景 PNG 字节不同，命中和标注数一致。未请求云模型。
+
+| 配置 | 材质状态 | 剖面 PNG 字节 | 反查世界格 | 标注 PNG 字节 | 标注数 |
+| --- | --- | ---: | --- | ---: | ---: |
+| 停用 | schematic 0% | 3,837 | (-1, 70, 1) | 10,851 | 8 |
+| 启用 | local 100% | 8,184 | (-1, 70, 1) | 39,198 | 8 |
+
+三组实测共 28.4 秒。字节数仅为本次观测，原版版本和编码器变化都会影响结果。上述构建之后的采样循环微调与同版本号跨批旧帧拦截由专项测试覆盖。未遍历所有原版版本或第三方资源包。可运行 `pnpm exec vitest run packages/client/src/plan-mcp-materials.test.ts packages/client/src/extraction packages/viewport/src/capture packages/viewport/src/window-materials.test.ts packages/viewport/src/voxels.test.ts`，本轮 12 文件 53 项通过，另通过 `pnpm typecheck`。

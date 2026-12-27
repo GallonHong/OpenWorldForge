@@ -1,4 +1,5 @@
 import {
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -7,7 +8,17 @@ import {
   type PointerEvent,
   type CSSProperties,
 } from 'react';
-import { captureSnapshot, renderCapture, resolvePixel, type CaptureView } from '@owf/viewport';
+import {
+  CaptureMaterials,
+  captureSnapshot,
+  renderCapture,
+  renderMaterialCapture,
+  resolvePixel,
+  type CaptureView,
+  type CaptureFrame,
+} from '@owf/viewport';
+import { ArtworkPacks } from '../BlockArtwork';
+import { materialLabel } from './preview-materials';
 import type { XYZ } from '@owf/client';
 import { Select, ToolButton } from '@owf/ui';
 import { Box, Layers, ZoomIn, ZoomOut, Crosshair, Scan, Eye } from 'lucide-react';
@@ -90,6 +101,44 @@ export function SmartSurface({
     [source, view, axis, layer, edge, scale],
   );
   const c = frame.camera;
+  // The untextured frame owns drag and picking. A delayed material update
+  // may replace only its colours, never the selection or frame ID.
+  const packs = useContext(ArtworkPacks);
+  const materials = useMemo(
+    () => (packs.length ? new CaptureMaterials(packs) : undefined),
+    [packs],
+  );
+  const [appearance, setAppearance] = useState<{
+    frame: CaptureFrame;
+    materials: CaptureMaterials;
+    rgba: Uint8ClampedArray;
+    percent: number;
+  }>();
+  useEffect(() => {
+    setAppearance(undefined);
+    if (!materials) return;
+    const abort = new AbortController();
+    void renderMaterialCapture(
+      source,
+      view,
+      { size: c.size, padding: c.padding, slice: c.slice ?? undefined },
+      materials,
+      abort.signal,
+    )
+      .then(({ frame: painted, material }) => {
+        if (!abort.signal.aborted)
+          setAppearance({ frame, materials, rgba: painted.rgba, percent: material.percent });
+      })
+      .catch(() => {
+        if (!abort.signal.aborted)
+          setAppearance({ frame, materials, rgba: frame.rgba, percent: 0 });
+      });
+    return () => abort.abort();
+  }, [source, view, frame, c, materials]);
+  const applied =
+    appearance?.frame === frame && appearance.materials === materials ? appearance : undefined;
+  const rgba = applied?.rgba ?? frame.rgba;
+  const material = materialLabel(packs, applied?.percent);
   const w = src.size[c.u]! * scale,
     h = src.size[c.v]! * scale,
     left = (c.size - w) / 2,
@@ -182,13 +231,14 @@ export function SmartSurface({
         const shade = style.hover ? 1.22 : !active || style.current || natural ? 1 : 0.68;
         for (let k = 0; k < 3; k++)
           image.data[j + k] =
-            ((1 - mix) * frame.rgba[i * 4 + k]! + mix * (tint?.[k] ?? 0)) * grid * shade;
-        image.data[j + 3] = frame.rgba[i * 4 + 3]!;
+            ((1 - mix) * rgba[i * 4 + k]! + mix * (tint?.[k] ?? 0)) * grid * shade;
+        image.data[j + 3] = rgba[i * 4 + 3]!;
       }
     ctx.putImageData(image, 0, 0);
   }, [
     c,
     frame,
+    rgba,
     slots,
     membership,
     active,
@@ -287,7 +337,7 @@ export function SmartSurface({
           onClick={() => setIsolate(!isolate)}
         />
         <ToolButton
-          label="示意色"
+          label={materials ? '查看原貌' : '示意色'}
           icon={Eye}
           active={natural}
           onClick={() => setNatural(!natural)}
@@ -382,6 +432,9 @@ export function SmartSurface({
                 : '单击选点，再点取消 · 拖框选可见面 · Alt 扣点')}
           </span>
         )}
+        <span aria-label="剖面材质" title={material}>
+          {material}
+        </span>
       </div>
     </div>
   );

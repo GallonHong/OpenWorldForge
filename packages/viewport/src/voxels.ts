@@ -127,7 +127,7 @@ export function createVoxelMaterials() {
           '#include <color_fragment>',
           `
       #include <color_fragment>
-      if(tileInfo.x>=0.0){
+      if(tileInfo.x>=0.0 && tileInfo.z<3.5){
         float layer = floor(tileInfo.x+0.5)+mod(owfFrame, max(1.0,floor(tileInfo.y+0.5)));
         vec4 texel=texture(owfAtlas,vec3(cellUV,layer));
         if(opacity<1.0){
@@ -310,6 +310,7 @@ export function buildVoxels(
       for (const [i, mesh] of targets.entries()) {
         const { at, quads } = batches[i]!;
         const attr = mesh.geometry.getAttribute('color');
+        const surface = mesh.geometry.getAttribute('surface');
         for (let j = 0; j < quads.length; j++) {
           const q = quads[j]!;
           if (q[4] > 1 || q[5] > 1) continue;
@@ -318,9 +319,14 @@ export function buildVoxels(
           if (hex === undefined) tint.copy(base);
           else tint.setHex(hex).lerp(base, 0.13);
           tint.multiplyScalar(faceShade[q[3]]!);
-          for (let v = j * 4; v < j * 4 + 4; v++) attr.setXYZ(v, tint.r, tint.g, tint.b);
+          for (let v = j * 4; v < j * 4 + 4; v++) {
+            attr.setXYZ(v, tint.r, tint.g, tint.b);
+            // Reserve bit 2 above the four biome tint values for semantic
+            // colours. A late texture upload must never hide a warning.
+            surface.setZ(v, (Math.max(0, surface.getZ(v)) & 3) + (hex === undefined ? 0 : 4));
+          }
         }
-        attr.needsUpdate = true;
+        attr.needsUpdate = surface.needsUpdate = true;
       }
     },
     async applyPacks(packs: readonly PackSource[], limit: number, signal: AbortSignal) {
@@ -350,7 +356,12 @@ export function buildVoxels(
                   : 0;
           for (let k = 0; k < 4; k++) {
             const vertex = j * 4 + k;
-            attr.setXYZ(vertex, surface?.layer ?? -1, surface?.frames ?? 1, tint);
+            attr.setXYZ(
+              vertex,
+              surface?.layer ?? -1,
+              surface?.frames ?? 1,
+              tint + (attr.getZ(vertex) >= 4 ? 4 : 0),
+            );
             uv.setXY(
               vertex,
               ...faceUV(

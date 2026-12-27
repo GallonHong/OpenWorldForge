@@ -1,4 +1,5 @@
 import {
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -42,6 +43,7 @@ import type { Snapshot } from '../../../../packages/client/src/extraction';
 import { SmartJob, explain, type SmartAction, type SmartCandidate } from './SmartJob';
 import { SmartSurface, chip } from './SmartSurface';
 import { SmartGuide } from './SmartGuide';
+import { ArtworkPacks } from '../BlockArtwork';
 import { PinBudget } from './PinBudget';
 import {
   entityReport,
@@ -79,9 +81,12 @@ export function SmartStudio({ src, library, onClose, blind }: Props) {
   const remembered = useRef(new Map<string, string>());
   const training = src.mode === 'training';
   const legacyHint = legacyCopyHint(src);
-  const grantText = training
-    ? '授权整个提取窗口，可调整候选和撤回本批，禁止入库。关闭工作台或停用 MCP 即撤权。'
-    : '授权整个提取窗口，可自动入库和撤回本批。关闭工作台或停用 MCP 即撤权。';
+  const packs = useContext(ArtworkPacks);
+  const grantText =
+    (training
+      ? '授权整个提取窗口，可调整候选和撤回本批，禁止入库。关闭工作台或停用 MCP 即撤权。'
+      : '授权整个提取窗口，可自动入库和撤回本批。关闭工作台或停用 MCP 即撤权。') +
+    '图像按授权时的材质在本机合成，缺图用示意色。仅提供合成图，不提供资源包路径、文件或原始贴图。';
   const reports = useMemo(
     () => new Map(candidates.map((c) => [c.id, entityReport(src, c.cells)])),
     [src, candidates],
@@ -244,7 +249,7 @@ export function SmartStudio({ src, library, onClose, blind }: Props) {
       return;
     }
     grant(true);
-    void run(() => job.enableMcp()).finally(() => grant(false));
+    void run(() => job.enableMcp(packs)).finally(() => grant(false));
   }
   const all = visible.length > 0 && visible.every((c) => selected.includes(c.id));
   const checkedPending = pending.filter((c) => selected.includes(c.id)).length;

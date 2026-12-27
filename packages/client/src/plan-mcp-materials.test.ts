@@ -4,8 +4,8 @@ import { PlanFrames, planCamera } from '../../../apps/desktop/src/world-planning
 import { sampleTile } from '../../../apps/desktop/src/world-planning/mcp/plan-materials';
 import type { Runs } from '../../../apps/desktop/src/world-planning/mcp/plan-audit';
 import type { PlanPreview } from './world-plan';
-vi.mock('../../viewport/src/index', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../viewport/src/index')>();
+vi.mock('../../viewport/src/textures', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../viewport/src/textures')>();
   return {
     ...actual,
     decodeTile: async (bytes: Uint8Array) => {

@@ -76,6 +76,21 @@
 .editor-selection-detail canvas:focus-visible {
   outline: 1px solid var(--ui-focus);
 }
+/* Keep the detail camera's pixel scale stable when switching to manual
+   correction, refreshing the pack, or reporting the result of an edit. */
+.editor-selection-detail .editor-selection-tools {
+  min-height: calc(2 * var(--ui-row) + 11px + 1.5em);
+}
+.editor-selection-detail .editor-selection-actions > [role='status'] {
+  flex-basis: 100%;
+}
+.editor-selection-camera .preview-material {
+  width: 14em;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .group-actions > div,
 .group-actions label {
   display: flex;

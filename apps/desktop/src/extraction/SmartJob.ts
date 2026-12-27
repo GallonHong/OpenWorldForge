@@ -1,5 +1,5 @@
 import { extractionRequest as invoke } from '../../../../packages/client/src/extraction/desktop';
-import type { AssetLibraryStore } from '@owf/client';
+import type { AssetLibraryStore, PackSource } from '@owf/client';
 import {
   sourceBlocks,
   crop,
@@ -596,11 +596,11 @@ export class SmartJob {
       return result;
     }, signal);
   }
-  async enableMcp() {
+  async enableMcp(packs: readonly PackSource[] = []) {
     if (this.state.busy || this.state.undone || !this.state.revision) throw Error('请先完成识别');
     this.disableMcp();
     const scope = this.scope;
-    const bridge = await openGuide(this, () => this.disableMcp());
+    const bridge = await openGuide(this, () => this.disableMcp(), packs);
     if (!scope || this.scope !== scope) {
       bridge.close();
       return;

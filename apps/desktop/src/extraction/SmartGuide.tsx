@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Aperture, Box, Eraser, FileDown, Plus, Scan, Undo2 } from 'lucide-react';
+import { Aperture, Box, Eraser, Eye, FileDown, Plus, Scan, Undo2 } from 'lucide-react';
+import { usePreviewMaterials } from './preview-materials';
 import { ToolButton } from '@owf/ui';
 import { createViewport, type BlockHit } from '@owf/viewport';
 import { brushTint, type BrushInput } from '../../../../packages/client/src/extraction/benchmark';
@@ -31,6 +32,7 @@ export function SmartGuide({
   const scene = useMemo(() => guideScene(src, job.blocks), [job, src]);
   const [cut, setCut] = useState(scene.high);
   const [isolate, setIsolate] = useState(false);
+  const [natural, setNatural] = useState(false);
   const [tool, setTool] = useState<Tool>('positive');
   const [error, setError] = useState('');
   const [message, say] = useState('');
@@ -182,6 +184,7 @@ export function SmartGuide({
       setError('无法显示该层 · ' + explain(e));
     }
   }, [world]);
+  const material = usePreviewMaterials(viewer, world, error);
   useLayoutEffect(() => {
     const v = viewer.current;
     if (!v || error) return;
@@ -191,11 +194,12 @@ export function SmartGuide({
       const role = paint?.marks.get(id);
       if (role) return brushTint[role];
       return (
-        colors.get(id) ?? (restricted.has(id) ? 0xff4b48 : mask.has(id) ? 0x32adff : undefined)
+        colors.get(id) ??
+        (restricted.has(id) ? 0xff4b48 : !natural && mask.has(id) ? 0x32adff : undefined)
       );
     });
     position.current();
-  }, [world, mask, dots, src, error, restricted, paint?.marks]);
+  }, [world, mask, dots, src, error, restricted, paint?.marks, natural]);
   useLayoutEffect(() => {
     setTool('positive');
     setIsolate(false);
@@ -272,6 +276,16 @@ export function SmartGuide({
       <div className="smart-row guide-bar guide-viewbar">
         <ToolButton label="复位视角" icon={Box} compact onClick={() => view('iso')} />
         <ToolButton label="俯视" icon={Aperture} compact onClick={() => view('top')} />
+        {!paint && (
+          <ToolButton
+            label="查看原貌"
+            icon={Eye}
+            compact
+            title="隐藏蓝色蒙版，保留标记与受阻提示"
+            active={natural}
+            onClick={() => setNatural(!natural)}
+          />
+        )}
         <ToolButton
           label="隔离蒙版"
           icon={Scan}
@@ -365,9 +379,16 @@ export function SmartGuide({
                 hover.at[2] +
                 '　' +
                 (issue ? '受阻 · ' + issue : world.palette[hover.state]?.id)
-              : '蓝色为当前范围，揭顶仅影响显示和拾取')}
+              : natural
+                ? '已隐藏蓝色蒙版，标记和受阻提示仍可见'
+                : '蓝色为当前范围，揭顶仅影响显示和拾取')}
         </span>
         {count > dots.length && <span>已隐藏 {count - dots.length} 点</span>}
+        {!error && (
+          <span aria-label="引导材质" title={material}>
+            {material}
+          </span>
+        )}
       </div>
     </div>
   );

@@ -40,6 +40,27 @@ const image = (frames: number) => ({
   frames,
 });
 
+it('独立视图的语义标记在贴图加载前后均保留，取消标记立即恢复原材质', async () => {
+  const pool = createVoxelMaterials();
+  pool.cache.set(pack, png, image(1));
+  const scene = buildVoxels(fixture, () => {}, undefined, undefined, pool);
+  const face = (scene.group.children[0] as T.Mesh).geometry.getAttribute('surface');
+  const mark = (x: number) => (x === 0 ? 0xff4242 : undefined);
+  scene.tintUnitFaces(mark);
+  expect(face.getZ(0)).toBe(4);
+  await scene.applyPacks([pack], 256, new AbortController().signal);
+  expect(face.getX(0)).toBe(0);
+  expect(face.getZ(0)).toBe(4);
+  scene.tintUnitFaces(() => undefined);
+  expect(face.getZ(0)).toBe(0);
+  expect(face.getX(0)).toBe(0);
+  scene.tintUnitFaces(mark);
+  scene.tintUnitFaces(mark);
+  expect(face.getZ(0)).toBe(4);
+  scene.dispose();
+  pool.dispose();
+});
+
 it('材质随视口复用，换窗独立回收网格和纹理，不影响下个窗口或另一视口', async () => {
   const pool = createVoxelMaterials(),
     other = createVoxelMaterials();

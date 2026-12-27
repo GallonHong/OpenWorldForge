@@ -4,6 +4,7 @@ import { createViewport, getInputSettings, subscribeInputSettings, keyLabel } fr
 import { sourceBlocks } from '../../../../packages/client/src/extraction';
 import { explain } from './SmartJob';
 import { guideScene } from './guide-tools';
+import { usePreviewMaterials } from './preview-materials';
 import type { EditorSelection } from './useEditorSelection';
 import type { SelectionMode } from './selection-frame';
 import './editor-selection.css';
@@ -232,6 +233,7 @@ function DetailScene({ selection: s }: Props) {
   const [isolate, setIsolate] = useState(false);
   const [cut, setCut] = useState<number>();
   const [mc, setMc] = useState(false);
+  const [natural, setNatural] = useState(false);
   const settings = useSyncExternalStore(subscribeInputSettings, getInputSettings);
   const scene = useMemo(() => guideScene(src, sourceBlocks(src)), [src]);
   const height = Math.min(scene.high, Math.max(scene.low, cut ?? scene.high));
@@ -277,12 +279,16 @@ function DetailScene({ selection: s }: Props) {
       setError('无法查看此层 · ' + explain(e));
     }
   }, [world]);
+  const material = usePreviewMaterials(viewer, world, error);
   useLayoutEffect(() => {
     viewer.current?.setSmartSelection(s.detailConfig);
   }, [s.detailConfig]);
   useLayoutEffect(() => {
-    viewer.current?.tintUnitFaces((x, y, z) => s.colors.get([x, y, z].join(',')));
-  }, [s.colors, world]);
+    viewer.current?.tintUnitFaces((x, y, z) => {
+      const tint = s.colors.get([x, y, z].join(','));
+      return natural && tint === 0x32adff ? undefined : tint;
+    });
+  }, [s.colors, world, natural]);
   return (
     <section className="editor-selection editor-selection-detail" aria-label="选区详情">
       <SelectionTools selection={s} />
@@ -313,6 +319,19 @@ function DetailScene({ selection: s }: Props) {
         <button type="button" aria-pressed={isolate} onClick={() => setIsolate((v) => !v)}>
           隔离选中
         </button>
+        <button
+          type="button"
+          aria-pressed={natural}
+          onClick={() => setNatural((v) => !v)}
+          title="隐藏蓝色选区，保留标记与受阻提示"
+        >
+          查看原貌
+        </button>
+        {!error && (
+          <span className="preview-material" aria-label="详情材质" title={material}>
+            {material}
+          </span>
+        )}
       </div>
       <canvas ref={canvas} tabIndex={0} aria-label="选区独立三维视图" />
       {error && <span role="alert">{error}</span>}

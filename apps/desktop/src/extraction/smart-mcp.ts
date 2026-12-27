@@ -2,10 +2,12 @@ import {
   Channel,
   extractionRequest as invoke,
 } from '../../../../packages/client/src/extraction/desktop';
-import type { XYZ } from '@owf/client';
+import type { PackSource, XYZ } from '@owf/client';
 import {
   captureSnapshot,
   capturePng,
+  CaptureMaterials,
+  renderMaterialCapture,
   renderCapture,
   resolvePixel,
   type CaptureView,
@@ -70,6 +72,7 @@ export type Connection = {
   close: () => void;
 };
 type LastFrame = {
+  batchId: string;
   revision: number;
   source: ReturnType<typeof captureSnapshot>;
   frame: CaptureFrame;
@@ -140,7 +143,8 @@ function intersections(c: SmartCandidate, items: SmartCandidate[]) {
   return { sharedCount: shared.size, sharedWith };
 }
 
-export function dispatcher(job: SmartJob) {
+export function dispatcher(job: SmartJob, packs: readonly PackSource[] = []) {
+  const materials = packs.length ? new CaptureMaterials([...packs]) : undefined;
   let last: LastFrame | undefined;
   const slots = (coords: XYZ[]) =>
     coords.map((p) => {
@@ -156,6 +160,12 @@ export function dispatcher(job: SmartJob) {
     signal.throwIfAborted();
     const v = job.getSnapshot();
     const { revision, batchId } = v;
+    const checkFrame = () => {
+      signal.throwIfAborted();
+      const current = job.getSnapshot();
+      if (revision !== current.revision || batchId !== current.batchId)
+        throw Error('候选已变更，旧帧失效');
+    };
     const { summary, leafTotal } = catalogue(job, v.candidates, v.saved);
     if (args.batchId && args.batchId !== batchId) throw Error('批次已切换');
     if (name === 'survey_area')
@@ -225,7 +235,7 @@ export function dispatcher(job: SmartJob) {
     if (name === 'observe' || name === 'review') {
       const mask = name === 'review' ? job.candidate(args.candidateId!) : undefined;
       const advice = await job.advice(revision, args.targetId, mask?.id);
-      signal.throwIfAborted();
+      checkFrame();
       const result: Record<string, unknown> = {
         ...advice,
         revision,
@@ -251,25 +261,52 @@ export function dispatcher(job: SmartJob) {
           visibleSurface,
         ),
       );
-      const frame = renderCapture(source, view, {
+      const options = {
         size: 512,
-        slice: args.level === undefined ? undefined : { axis, min: args.level, max: args.level },
-      });
-      const marked = annotate(
-        frame,
-        source.cells,
-        job.src.min,
-        job.src.size,
-        [
-          ...((advice.anchors ?? advice.suggestions ?? []) as { id: number; role: string }[]),
-          ...((advice.questions ?? []) as { id: number; role: string }[]),
-        ],
-        mask && comparison
-          ? { mask: new Set(mask.cells), source: new Set(comparison.cells) }
-          : undefined,
+        slice:
+          args.level === undefined
+            ? undefined
+            : ({ axis, min: args.level, max: args.level } as const),
+      };
+      let { frame, material } = await renderMaterialCapture(
+        source,
+        view,
+        options,
+        materials,
+        signal,
       );
-      last = { revision, source, frame };
-      return { ...result, view, frameId: frame.camera.frameId, size: frame.camera.size, ...marked };
+      checkFrame();
+      const mark = (frame: CaptureFrame) =>
+        annotate(
+          frame,
+          source.cells,
+          job.src.min,
+          job.src.size,
+          [
+            ...((advice.anchors ?? advice.suggestions ?? []) as { id: number; role: string }[]),
+            ...((advice.questions ?? []) as { id: number; role: string }[]),
+          ],
+          mask && comparison
+            ? { mask: new Set(mask.cells), source: new Set(comparison.cells) }
+            : undefined,
+        );
+      let marked = mark(frame);
+      // The native bridge caps the entire JSON reply at 1 MiB. Keep the
+      // original resolution, overlay coordinates and exact pixel IDs.
+      if (marked.pngBase64.length > 840_000 && material.mode === 'local') {
+        frame = renderCapture(source, view, options);
+        material = { mode: 'schematic', percent: 0, reason: '材质图超出传输预算' };
+        marked = mark(frame);
+      }
+      last = { batchId, revision, source, frame };
+      return {
+        ...result,
+        view,
+        frameId: frame.camera.frameId,
+        size: frame.camera.size,
+        material,
+        ...marked,
+      };
     }
     if (name === 'capture_slice') {
       const blocks = args.candidateId ? job.group(job.candidate(args.candidateId)) : job.blocks;
@@ -277,28 +314,36 @@ export function dispatcher(job: SmartJob) {
         throw Error('请同时给出 axis 和 level');
       const axis = args.axis === 'X' ? 0 : args.axis === 'Y' ? 1 : 2;
       const source = captureSnapshot(blocks.filter(visibleSurface));
-      const frame = renderCapture(source, args.view!, {
-        size: 320,
-        slice: args.level === undefined ? undefined : { axis, min: args.level, max: args.level },
-      });
+      const { frame, material } = await renderMaterialCapture(
+        source,
+        args.view!,
+        {
+          size: 320,
+          slice: args.level === undefined ? undefined : { axis, min: args.level, max: args.level },
+        },
+        materials,
+        signal,
+      );
+      checkFrame();
       const png = new Uint8Array(await (await capturePng(frame)).arrayBuffer());
-      signal.throwIfAborted();
-      if (revision !== job.getSnapshot().revision) throw Error('候选已变更，旧帧失效');
+      checkFrame();
       let binary = '';
       for (let i = 0; i < png.length; i += 8192)
         binary += String.fromCharCode(...png.subarray(i, i + 8192));
-      last = { revision, source, frame };
+      last = { batchId, revision, source, frame };
       return {
         revision,
         frameId: frame.camera.frameId,
         size: frame.camera.size,
         view: args.view,
+        material,
         samples: frameSamples(frame.ids, frame.camera.size),
         pngBase64: btoa(binary),
       };
     }
     if (name === 'resolve_pixel') {
-      if (!last || last.revision !== revision) throw Error('请重新取景');
+      if (!last || last.batchId !== batchId || last.revision !== revision)
+        throw Error('请重新取景');
       return {
         revision,
         hit: resolvePixel(last.source, last.frame, args.frameId!, args.x!, args.y!),
@@ -419,8 +464,12 @@ export function dispatcher(job: SmartJob) {
   };
 }
 
-export async function openGuide(job: SmartJob, expire: () => void): Promise<Connection> {
-  return openDesktopMcp(job.getSnapshot().batchId, dispatcher(job), expire);
+export async function openGuide(
+  job: SmartJob,
+  expire: () => void,
+  packs: readonly PackSource[] = [],
+): Promise<Connection> {
+  return openDesktopMcp(job.getSnapshot().batchId, dispatcher(job, packs), expire);
 }
 
 // A single native bridge owns the current grant, deadlines and cancellation.
