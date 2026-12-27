@@ -30,9 +30,33 @@ export function meanColor(pixels: Uint8Array, tint?: 'grass' | 'foliage' | 'wate
   return (mix(r, 16) << 16) | (mix(g, 8) << 8) | mix(b, 0);
 }
 
+/** Retain a small top-face atlas for close map views. Direction matches top UVs. */
+export function topPattern(
+  pixels: Uint8Array,
+  turns: number,
+  tint?: 'grass' | 'foliage' | 'water',
+) {
+  const mean = meanColor(pixels, tint);
+  if (mean === undefined) return;
+  const rgb = new Uint32Array(64);
+  const block = new Uint8Array(8 * 8 * 4);
+  for (let v = 0; v < 8; v++)
+    for (let u = 0; u < 8; u++) {
+      let a = u,
+        b = v;
+      for (let j = 0; j < turns; j++) [a, b] = [b, 7 - a];
+      for (let row = 0; row < 8; row++) {
+        const i = ((b * 8 + row) * 64 + a * 8) * 4;
+        block.set(pixels.subarray(i, i + 32), row * 32);
+      }
+      rgb[v * 8 + u] = meanColor(block, tint) ?? mean;
+    }
+  return { mean, rgb };
+}
+
 export function worldColors(packs: readonly PackSource[]) {
   const resolver = createResolver(packs);
-  const colors = new Map<string, number | undefined>();
+  const colors = new Map<string, ReturnType<typeof topPattern>>();
   async function load(id: string, signal: AbortSignal) {
     const state = { id, properties: {} };
     const mapped = await resolver.resolve(state, 3).catch(() => undefined);
@@ -42,7 +66,7 @@ export function worldColors(packs: readonly PackSource[]) {
         const bytes = await pack.read(face.path);
         signal.throwIfAborted();
         if (!bytes) continue;
-        const value = meanColor((await decodeTile(bytes)).pixels, face.tint);
+        const value = topPattern((await decodeTile(bytes)).pixels, face.turns, face.tint);
         if (value !== undefined) return value;
       } catch {
         signal.throwIfAborted();
@@ -50,7 +74,8 @@ export function worldColors(packs: readonly PackSource[]) {
     }
   }
   return {
-    color: (id: string) => colors.get(id),
+    color: (id: string) => colors.get(id)?.mean,
+    texture: (id: string) => colors.get(id)?.rgb,
     async prepare(tiles: readonly BrowserTile[], signal: AbortSignal, extra?: readonly string[]) {
       const ids = new Set<string>(extra);
       for (const tile of tiles) {

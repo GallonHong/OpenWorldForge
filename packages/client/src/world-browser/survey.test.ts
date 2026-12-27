@@ -285,3 +285,78 @@ test('rapid navigation collapses queued detail reads and ignores late data after
   expect(update).not.toHaveBeenCalled();
   expect(close).toHaveBeenCalledTimes(1);
 });
+
+test('unread or unsupported chunks stay local and retry only requests missing windows', async () => {
+  const disk = store();
+  let bad = true,
+    latest: SurveyState | undefined;
+  const scan = vi.fn(async (x: number, z: number) =>
+    windowAt(x, z).map((t) =>
+      bad && t.chunkX === -1 && t.chunkZ === -1
+        ? { ...t, status: 'unsupported' as const, diagnostic: 'unsupported legacy section' }
+        : t,
+    ),
+  );
+  const task = runner(region, scan, disk, (v) => (latest = v));
+  await task.run();
+  expect(latest).toMatchObject({ done: 2, failed: 1, total: 3, finished: true });
+  expect(task.atlas.nearestGap([-480, -480])).toEqual([-8, -8]);
+  expect(task.atlas.sheets.get('-1,-1')?.status[0]).toBe(2);
+  scan.mockClear();
+  bad = false;
+  await task.retry();
+  expect(scan).toHaveBeenCalledOnce();
+  expect(scan.mock.calls[0]?.slice(0, 2)).toEqual([-8, -8]);
+  expect(latest).toMatchObject({ done: 3, failed: 0, total: 3, finished: true });
+  expect(task.atlas.nearestGap([0, 0])).toBeUndefined();
+  task.close();
+});
+test('cancel ignores the in-flight late response and allows retry in the same source', async () => {
+  let latest: SurveyState | undefined;
+  let first = true;
+  const t = runner(
+    region,
+    async (x, z, signal) => {
+      if (first) {
+        first = false;
+        t.cancel();
+        expect(signal.aborted).toBe(true);
+      }
+      return windowAt(x, z);
+    },
+    store(),
+    (v) => (latest = v),
+  );
+  await t.run();
+  expect(latest).toMatchObject({ done: 0, cancelled: true });
+  await t.retry();
+  expect(latest).toMatchObject({ done: 3, failed: 0, cancelled: false, finished: true });
+  t.close();
+});
+
+test('a long pan releases the old read and prioritizes the destination before background work', async () => {
+  const starts: number[][] = [];
+  let state: SurveyState | undefined;
+  const task = runner(
+    region,
+    async (x, z, signal) => {
+      starts.push([x, z]);
+      if (starts.length === 1) {
+        task.setFocus([-488, -488]);
+        expect(signal.aborted).toBe(true);
+        signal.throwIfAborted();
+      }
+      return windowAt(x, z);
+    },
+    store(),
+    (value) => (state = value),
+  );
+  await task.run();
+  expect(starts).toEqual([
+    [-8, -8],
+    [-488, -488],
+    [-8, -8],
+  ]);
+  expect(state).toMatchObject({ done: 3, total: 3, failed: 0 });
+  task.close();
+});

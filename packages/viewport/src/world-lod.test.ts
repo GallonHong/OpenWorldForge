@@ -3,7 +3,7 @@ import * as T from 'three';
 import { refine } from '../../client/src/world-browser/world-profile';
 import { buildFaces, worldLevel, WorldMeshes, type LayerCamera } from './world-lod';
 import { horizonMesh, horizonPoint } from './horizon';
-import { meanColor } from './world-colors';
+import { meanColor, topPattern } from './world-colors';
 import type { FineTile } from '../../client/src/world-browser/world-profile';
 
 function bridge(x: number) {
@@ -93,6 +93,11 @@ it('当前资源包顶面忽略镂空、后续帧与已烘焙色的重复染色'
     pixels[i + 1] = 42;
   }
   expect(meanColor(pixels, 'grass')).toBe(0x112aff);
+  pixels.fill(0, 0, 8 * 64 * 4);
+  for (let x = 0; x < 64 * 8; x++) pixels[x * 4 + 3] = 255;
+  expect(topPattern(pixels, 0)?.rgb[0]).toBe(0);
+  expect(topPattern(pixels, 1)?.rgb[7]).toBe(0);
+  expect(topPattern(pixels, 1)?.rgb[0]).toBe(0x112aff);
 });
 
 it('相同视距下虚拟 1024² 与 4096² 底图仅为视野内区块生成几何，跨区热返回复用简模', () => {

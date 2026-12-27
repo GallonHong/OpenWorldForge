@@ -12,6 +12,7 @@ export type WorldLayerOptions = {
   overrideY?: readonly [number, number];
   packKey?: string;
   color?: (id: string) => number | undefined;
+  texture?: (id: string) => Uint32Array | undefined;
   prepare?: (
     tiles: readonly BrowserTile[],
     signal: AbortSignal,
@@ -29,6 +30,7 @@ export interface FineTile {
   z: number;
   top: Int32Array;
   rgb: Uint32Array;
+  textures?: (Uint32Array | undefined)[];
   profile?: Profile;
   overflow?: boolean;
   shaded?: Uint32Array;
@@ -43,6 +45,7 @@ export function refine(
   overrides?: WorldLayerOptions['overrides'],
   range?: readonly [number, number],
   patches?: ColumnEdits,
+  texture?: WorldLayerOptions['texture'],
 ): FineTile {
   const { chunkX: x, chunkZ: z, profilePalette, bands } = tile;
   const colors = new Map<string, number>();
@@ -59,7 +62,34 @@ export function refine(
     top[i] === AIR ? 0xc1c7cf : color(state),
   );
   const result: FineTile = { x, z, top, rgb, size: top.byteLength + rgb.byteLength + 1024 };
-  if (!bands || !profilePalette) return result;
+  const patterns = () => {
+    if (!texture) return;
+    const faces = tile.blocks.map((state, i) => (top[i] === AIR ? undefined : texture(state)));
+    if (range && bands && profilePalette) {
+      for (let k = 0; k < bands.length; k += 4) {
+        const slot = bands[k]!,
+          y = top[slot]!;
+        if (y >= bands[k + 1]! && y <= bands[k + 2]!)
+          faces[slot] = texture(profilePalette[bands[k + 3]!]!);
+      }
+      for (let i = 0; i < 256; i++) {
+        const y = top[i]!;
+        if (y === AIR) continue;
+        const change =
+          patches?.get(i)?.find(([at]) => at === y)?.[1] ??
+          overrides?.(x * 16 + (i & 15), y, z * 16 + (i >> 4));
+        if (change) faces[i] = texture(change.split('[', 1)[0]!);
+      }
+    }
+    if (faces.some(Boolean)) {
+      result.textures = faces;
+      result.size += faces.length * 8;
+    }
+  };
+  if (!bands || !profilePalette) {
+    patterns();
+    return result;
+  }
   const palette = profilePalette.map(color);
   const columns: number[][] = Array.from({ length: 256 }, () => []);
   for (let i = 0; i < bands.length; i += 4)
@@ -115,6 +145,7 @@ export function refine(
     rgb[i] = runs.length > start[i]! ? runs.at(-1)! : 0xc1c7cf;
   }
   start[256] = runs.length;
+  patterns();
   if (runs.length <= 8192 * 3) {
     result.profile = { start, spans: Int32Array.from(runs) };
     result.size += start.byteLength + result.profile.spans.byteLength;
@@ -142,9 +173,14 @@ export function relief(tile: FineTile, lookup: (x: number, z: number) => FineTil
     if (y === AIR) return c;
     const x = i & 15,
       z = i >> 4;
-    const slope =
-      height(x + 1, z, y) + height(x, z + 1, y) - height(x - 1, z, y) - height(x, z - 1, y);
-    let factor = 1 + Math.max(-0.17, Math.min(0.18, slope * 0.06));
+    const west = height(x - 1, z, y),
+      east = height(x + 1, z, y),
+      north = height(x, z - 1, y),
+      south = height(x, z + 1, y);
+    const slope = east + south - west - north;
+    const walls = Number(west > y) + Number(north > y) + Number(south > y) + Number(east > y);
+    const rim = Number(west < y) + Number(north < y);
+    let factor = 1 + Math.max(-0.17, Math.min(0.18, slope * 0.06)) - 0.035 * walls + 0.055 * rim;
     for (let d = 1; d <= 12; d++) {
       if (height(x - d, z - Math.ceil(d * 0.6), y) > y + d * 0.86) {
         factor *= 0.73 + 0.015 * d;

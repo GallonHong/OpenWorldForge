@@ -41,6 +41,7 @@ export class WorldLayers {
   private readonly emptyChunks = new Set<string>();
   private running = false;
   private busy = false;
+  private paused = false;
   private closed = false;
   private timer?: ReturnType<typeof setTimeout>;
   private signature = '';
@@ -59,6 +60,7 @@ export class WorldLayers {
     private readonly redraw: () => void = empty,
     private readonly exists: (x: number, z: number) => boolean = () => true,
     private readonly readFine?: (coords: Point2[]) => Promise<FineTile[]>,
+    private readonly follow?: (center: Point2) => void,
   ) {}
   get stats() {
     return {
@@ -136,6 +138,22 @@ export class WorldLayers {
     this.busy = value;
     if (value) this.request?.abort();
     else void this.pump();
+  }
+  private get suspended() {
+    return this.busy || (!this.scene && this.paused);
+  }
+  suspend(paused: boolean) {
+    this.paused = paused;
+    if (this.suspended) this.request?.abort();
+    else void this.pump();
+  }
+  retry() {
+    this.paused = false;
+    this.failed = 0;
+    this.over = 0;
+    this.emptyChunks.clear();
+    for (const [key, t] of this.cache) if (t.overflow) this.remove(key);
+    this.plan(true);
   }
   setOptions(next: WorldLayerOptions) {
     const prev = this.options;
@@ -239,9 +257,19 @@ export class WorldLayers {
   mapView(center: Point2, scale: number, w: number, h: number) {
     const radius = (length: number) =>
       scale < 0.35 ? 0 : Math.min(24, Math.ceil(length / (32 * scale)) + 1);
+    const previous = this.map?.center;
     this.map = { center, rx: radius(w), rz: radius(h), direction: [0, 0] };
     this.mapExtent = [Math.ceil(w / (32 * scale)) + 1, Math.ceil(h / (32 * scale)) + 1];
-    if (!this.scene) this.plan();
+    if (!this.scene) {
+      if (
+        !this.busy &&
+        (!previous ||
+          chunk(previous[0]) !== chunk(center[0]) ||
+          chunk(previous[1]) !== chunk(center[1]))
+      )
+        this.follow?.(center);
+      this.plan();
+    }
   }
   sceneView(scene?: SceneArea) {
     this.scene = scene;
@@ -331,10 +359,10 @@ export class WorldLayers {
     return !!this.scene || this.allEdited || this.changed.has(chunkKey(x, z));
   }
   private async pump() {
-    if (this.running || this.closed || this.busy) return;
+    if (this.running || this.closed || this.suspended) return;
     this.running = true;
     try {
-      while (this.jobs.length && !this.busy && !this.closed) {
+      while (this.jobs.length && !this.suspended && !this.closed) {
         const job = this.jobs.shift()!,
           { x, z } = job;
         let profile = false;
@@ -436,6 +464,7 @@ export class WorldLayers {
       this.options.overrides,
       range,
       this.patches.get(key),
+      this.options.texture,
     );
     if (profile && !next.profile) {
       this.over++;

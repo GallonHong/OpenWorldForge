@@ -16,6 +16,7 @@ export interface SurveyState {
   diagnostic?: string;
   indexing: boolean;
   paused: boolean;
+  cancelled: boolean;
   pace: Pace;
   volatile: boolean;
   finished: boolean;
@@ -43,6 +44,8 @@ export function planRegion(
 ) {
   const [x, z] = r.region;
   const remaining = new Set(r.chunks.map(([cx, cz]) => (cx & 31) + (cz & 31) * 32));
+  const resident = atlas.sheets.get(chunkKey(x, z));
+  if (resident) for (const i of remaining) if (resident.has(i)) remaining.delete(i);
   atlas.index(x, z, remaining, !!r.diagnostic, cacheKey);
   for (const s of restored) {
     if (validStamp(s) && remaining.delete(s.index)) atlas.add(x, z, s);
@@ -63,6 +66,9 @@ export class SurfaceSurvey {
   private readonly lifetime = new AbortController();
   private readonly queue = new Map<string, RegionJobs>();
   private pending?: AbortController;
+  private passController?: AbortController;
+  private running?: Promise<void>;
+  private retrying = false;
   private state: SurveyState = {
     atlas: this.atlas,
     total: 0,
@@ -71,6 +77,7 @@ export class SurfaceSurvey {
     failed: 0,
     indexing: true,
     paused: false,
+    cancelled: false,
     pace: 'normal',
     volatile: false,
     finished: false,
@@ -79,6 +86,8 @@ export class SurfaceSurvey {
   private focus: Point2 = [0, 0];
   private ahead: Point2 = [0, 0];
   private pass = 0;
+  private urgent = false;
+  private currentWindow?: Point2;
   private last = -Infinity;
   private cache?: SurfaceStore;
   private requested?: string;
@@ -89,6 +98,7 @@ export class SurfaceSurvey {
     private color: (id: string) => number,
     private update: (s: SurveyState) => void,
     private open: () => Promise<SurfaceStore> = openSurfaceStore,
+    private readonly style = 'v4',
   ) {}
   private emit(force = false) {
     if (this.lifetime.signal.aborted) return;
@@ -120,6 +130,14 @@ export class SurfaceSurvey {
       const dx = at[0] - this.focus[0],
         dz = at[1] - this.focus[1];
       const d = Math.hypot(dx, dz);
+      if (d > 48) {
+        this.urgent = true;
+        if (
+          this.currentWindow &&
+          Math.hypot(at[0] - this.currentWindow[0], at[1] - this.currentWindow[1]) > 144
+        )
+          this.pending?.abort();
+      }
       this.ahead = d > 0 && d <= 64 ? [at[0] + (dx * 48) / d, at[1] + (dz * 48) / d] : at;
       this.focus = at;
       const key = this.atlas.focus(at);
@@ -151,11 +169,46 @@ export class SurfaceSurvey {
     }
   }
   configure(paused: boolean, pace: Pace) {
+    if (this.state.cancelled) return;
     this.state.paused = paused;
     this.state.pace = pace;
     if (paused) this.pending?.abort();
+    this.atlas.layers?.suspend(paused);
     this.wake?.();
     this.emit(true);
+  }
+  cancel() {
+    if (this.lifetime.signal.aborted) return;
+    this.state.cancelled = true;
+    this.state.indexing = false;
+    this.state.paused = false;
+    this.passController?.abort();
+    this.pending?.abort();
+    this.queue.clear();
+    this.atlas.layers?.suspend(true);
+    this.wake?.();
+    this.emit(true);
+  }
+  async retry() {
+    if (this.lifetime.signal.aborted || this.retrying) return;
+    this.retrying = true;
+    if (this.running) {
+      this.cancel();
+      await this.running;
+    }
+    this.retrying = false;
+    if (this.lifetime.signal.aborted) return;
+    Object.assign(this.state, {
+      cancelled: false,
+      paused: false,
+      finished: false,
+      indexing: true,
+      failed: 0,
+      total: 0,
+      diagnostic: undefined,
+    });
+    this.atlas.layers?.retry();
+    return this.run();
   }
   close() {
     this.lifetime.abort();
@@ -176,11 +229,14 @@ export class SurfaceSurvey {
     this.state.failed += count;
     this.state.diagnostic ??= reason instanceof Error ? reason.message : String(reason);
   }
-  private async index(r: SurfaceRegion) {
+  private async index(r: SurfaceRegion, signal: AbortSignal) {
+    signal.throwIfAborted();
     const [x, z] = r.region;
     if (r.diagnostic) this.fail(r.diagnostic);
     // v4 skips invisible barrier/light markers in the shared native surface scan.
-    const key = r.fingerprint ? 'v4/main/' + r.fingerprint + '/' + chunkKey(x, z) : '';
+    const key = r.fingerprint ? this.style + '/main/' + r.fingerprint + '/' + chunkKey(x, z) : '';
+    const previousKey = this.atlas.sheets.get(chunkKey(x, z))?.cacheKey;
+    if (previousKey && key !== previousKey) throw Error('来源区域已变化，请重新选择原始存档');
     let previous: Stamp[] = [];
     if (this.cache && key) {
       try {
@@ -189,7 +245,7 @@ export class SurfaceSurvey {
         this.unavailable();
       }
     }
-    this.lifetime.signal.throwIfAborted();
+    signal.throwIfAborted();
     const before = this.atlas.count;
     const jobs = planRegion(r, previous, this.atlas, key);
     this.state.total += r.chunks.length;
@@ -197,14 +253,14 @@ export class SurfaceSurvey {
     if (jobs.size) this.queue.set(chunkKey(x, z), { x, z, key, jobs });
     this.wake?.();
     this.emit();
-    while ((this.busy || this.state.paused) && !this.lifetime.signal.aborted) await sleep(60);
-    this.lifetime.signal.throwIfAborted();
+    while ((this.busy || this.state.paused) && !signal.aborted) await sleep(60);
+    signal.throwIfAborted();
   }
   private choose() {
-    const [x, z] = this.pass % 4 === 2 ? this.ahead : this.focus;
+    const [x, z] = !this.urgent && this.pass % 4 === 2 ? this.ahead : this.focus;
     let region = this.queue.values().next().value!;
     let id: number | undefined;
-    if (this.pass % 4 !== 3) {
+    if (this.urgent || this.pass % 4 !== 3) {
       let best = 128 ** 2;
       const a = Math.floor(x / 512),
         b = Math.floor(z / 512);
@@ -228,6 +284,7 @@ export class SurfaceSurvey {
       const ids = Array.from(region.jobs.keys());
       id = ids[(this.pass * 47 + Math.floor(ids.length / 2)) % ids.length]!;
     }
+    this.urgent = false;
     return { region, id };
   }
   private async step() {
@@ -237,6 +294,7 @@ export class SurfaceSurvey {
       z = r.z * 32 + Math.floor(id / 11) * 3 + 1;
     const request = new AbortController();
     this.pending = request;
+    this.currentWindow = [x * 16 + 8, z * 16 + 8];
     const stamps: Stamp[] = [];
     const fine: FineTile[] = [];
     try {
@@ -272,6 +330,7 @@ export class SurfaceSurvey {
       this.fail(e, indices.length);
     } finally {
       this.pending = undefined;
+      this.currentWindow = undefined;
     }
     r.jobs.delete(id);
     const key = chunkKey(r.x, r.z);
@@ -287,22 +346,30 @@ export class SurfaceSurvey {
     }
     this.emit();
   }
-  async run() {
-    const signal = this.lifetime.signal;
+  run() {
+    if (this.running) return this.running;
+    this.passController = new AbortController();
+    const signal = AbortSignal.any([this.passController.signal, this.lifetime.signal]);
+    this.running = this.scan(signal).finally(() => {
+      this.running = undefined;
+    });
+    return this.running;
+  }
+  private async scan(signal: AbortSignal) {
     this.emit(true);
     try {
-      this.cache = await this.open();
+      this.cache ??= await this.open();
     } catch {
       this.unavailable();
     }
     if (signal.aborted) {
-      this.cache?.close();
+      if (this.lifetime.signal.aborted) this.cache?.close();
       return;
     }
     const indexing = this.reader
       .surfaceIndex(
         signal,
-        (r) => this.index(r),
+        (r) => this.index(r, signal),
         () => this.focus,
       )
       .catch((e) => {
@@ -325,6 +392,7 @@ export class SurfaceSurvey {
       if (this.queue.size) await sleep({ slow: 250, normal: 48, fast: 4 }[this.state.pace]);
     }
     await indexing;
+    if (signal.aborted) return;
     this.state.finished = true;
     this.emit(true);
     // The owner calls close() when the world session ends. Focus revisits

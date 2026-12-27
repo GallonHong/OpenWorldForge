@@ -39,6 +39,7 @@ export type { MapTile } from './overview';
 type Mode = 'map' | '3d';
 export type MapEntry = { x: number; z: number; scale: number; u: number; v: number };
 export interface WorldBrowserWorkbenchProps {
+  editable?: boolean;
   survey?: SurveyControls;
   source: WorldSourceDescriptor;
   extraction?: ExtractionControls;
@@ -126,6 +127,9 @@ function Coordinates({ center, onJump }: Pick<WorldBrowserWorkbenchProps, 'cente
 }
 
 function TerrainMap({
+  bookmarks,
+  heat,
+  toggleHeat,
   onCancel,
   busy,
   survey,
@@ -144,12 +148,14 @@ function TerrainMap({
   regions: ReadonlySet<string>;
   scale: number;
   onZoom: (delta: number) => void;
+  bookmarks: readonly WorldBookmark[];
+  heat: boolean;
+  toggleHeat: () => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const drag = useRef<{ id: number; x: number; z: number; anchor: Pair } | null>(null);
   const [pan, setPan] = useState<Pair | null>(null);
   const [hover, setHover] = useState<Pair | null>(null);
-  const [heat, setHeat] = useState(true);
   const [focus, setFocus] = useState<Pair>();
   const view = pan ?? focus ?? center;
   const wheelState = useRef<{ at: Pair; scale: number } | undefined>(undefined);
@@ -174,9 +180,11 @@ function TerrainMap({
   const info = readPoint(pointer, lookup, regions, survey?.atlas);
   const repaint = useRef<() => void>(() => {});
   useLayoutEffect(() => {
-    repaint.current = () =>
+    repaint.current = () => {
+      const target = canvas.current;
+      if (!target) return;
       drawOverview(
-        canvas.current!,
+        target,
         view,
         scale,
         regions,
@@ -188,8 +196,13 @@ function TerrainMap({
         heat,
         extraction?.inspection?.blocked,
         extraction?.highlighted?.box,
+        bookmarks,
       );
+    };
     repaint.current();
+    return () => {
+      repaint.current = () => {};
+    };
   }, [
     view,
     scale,
@@ -200,6 +213,7 @@ function TerrainMap({
     rubber,
     survey,
     heat,
+    bookmarks,
     extraction?.inspection,
     extraction?.highlighted,
   ]);
@@ -311,9 +325,10 @@ function TerrainMap({
       {survey && (
         <SurveyBar
           survey={survey}
+          center={view}
           fit={fit}
           showHeat={heat}
-          toggleHeat={() => setHeat(!heat)}
+          toggleHeat={toggleHeat}
           jump={(x, z) => {
             onZoom(Math.log2(2 / scale));
             onJump(x, z, 'map');
@@ -410,19 +425,23 @@ function TerrainMap({
           />
         </div>
         {!regions.size && !tiles.length && <span className="wb-empty">未发现可浏览的区域</span>}
-        <div className="wb-scale">
-          <span />
-          {Number((64 / scale).toFixed(1))} 格
-        </div>
-        <span className="wb-help">
-          {marks
-            ? extraction?.pickRoof
-              ? '单击目标屋顶'
-              : extraction?.cutting
-                ? '拖动扣除范围'
-                : '拖动框选范围'
-            : '拖动平移 · 滚轮缩放 · 双击进入三维'}
-        </span>
+        {(survey?.atlas.layers?.labels !== false || marks) && (
+          <>
+            <div className="wb-scale">
+              <span />
+              {Number((64 / scale).toFixed(1))} 格
+            </div>
+            <span className="wb-help">
+              {marks
+                ? extraction?.pickRoof
+                  ? '单击目标屋顶'
+                  : extraction?.cutting
+                    ? '拖动扣除范围'
+                    : '拖动框选范围'
+                : '拖动平移 · 滚轮缩放 · 双击进入三维'}
+            </span>
+          </>
+        )}
         {info.diagnostic && (
           <div className="wb-error wb-diagnostic" title={info.diagnostic}>
             {info.diagnostic}
@@ -449,6 +468,7 @@ export function WorldBrowserWorkbench(props: WorldBrowserWorkbenchProps) {
   return <WorldBrowser key={props.source.sourceId} {...props} />;
 }
 function WorldBrowser({
+  editable,
   survey,
   onBack,
   extraction,
@@ -473,6 +493,7 @@ function WorldBrowser({
     [],
   );
   const [bookmarks, setBookmarks] = useState<WorldBookmark[]>([]);
+  const [heat, setHeat] = useState(true);
   const [jumpOpen, setJumpOpen] = useState(false);
   const isMap = mode === 'map';
   useEffect(() => setJumpOpen(false), [center]);
@@ -498,7 +519,7 @@ function WorldBrowser({
   return (
     <section
       className={'wb-panel ' + (isMap ? 'wb-overview' : 'wb-three')}
-      aria-label="只读世界浏览"
+      aria-label={editable ? '世界编辑与定位' : '只读世界浏览'}
     >
       <div className="wb-row wb-header">
         <ToolButton
@@ -519,8 +540,8 @@ function WorldBrowser({
         />
         <ToolButton icon={Box} label="三维" active={!isMap} onClick={() => onMode('3d')} />
         <span className="wb-locked">
-          <LockKeyhole aria-hidden="true" />
-          只读
+          {!editable && <LockKeyhole aria-hidden="true" />}
+          {editable ? (isMap ? '双击进入编辑' : '编辑中') : '只读'}
         </span>
         {isMap ? (
           <span className="wb-name" title={label}>
@@ -626,6 +647,9 @@ function WorldBrowser({
       {isMap && (
         <>
           <TerrainMap
+            bookmarks={bookmarks}
+            heat={heat}
+            toggleHeat={() => setHeat(!heat)}
             onCancel={onCancel}
             busy={busy}
             survey={survey}

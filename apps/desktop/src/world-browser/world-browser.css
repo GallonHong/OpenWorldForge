@@ -521,11 +521,39 @@
   width: 121px;
 }
 .wb-coverage {
-  display: flex;
-  align-items: center;
-  flex: 1 0 auto;
-  gap: 6px;
+  position: relative;
+  margin-left: auto;
   font-variant-numeric: tabular-nums;
+}
+.wb-coverage > summary {
+  padding: 4px 7px;
+  cursor: pointer;
+  user-select: none;
+  color: var(--ui-text);
+}
+.wb-coverage[open] > summary {
+  background: var(--ui-selected);
+}
+.wb-diagnostics {
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 0;
+  z-index: 12;
+  display: grid;
+  gap: 7px;
+  width: min(388px, 83vw);
+  max-height: 45vh;
+  overflow: auto;
+  padding: 10px;
+  color: var(--ui-muted);
+  background: var(--ui-bar);
+  border: 1px solid var(--ui-rule);
+  border-radius: 4px;
+  box-shadow: 0 4px 14px #0004;
+  overflow-wrap: anywhere;
+}
+.wb-diagnostics .wb-row {
+  flex-wrap: wrap;
 }
 .wb-coverage progress {
   min-width: 22px;

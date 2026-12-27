@@ -157,6 +157,29 @@ export class Sheet {
 
 export class SurfaceAtlas {
   layers?: import('./world-layers').WorldLayers;
+  metrics?: import('./world-metrics').WorldMetrics;
+  firstPaint?: () => void;
+  nearestGap([x, z]: Point2) {
+    let nearest: Point2 | undefined;
+    let best = Infinity;
+    let failed = false;
+    for (const { origin, status } of this.sheets.values()) {
+      for (let i = 0; i < status.length; i++) {
+        const code = status[i]!;
+        const problem = code === 3 || code === 4;
+        if (!problem && (code !== 1 || failed)) continue;
+        const px = origin[0] + 16 * (i & 31) + 8,
+          pz = origin[1] + 16 * (i >> 5) + 8;
+        const distance = (px - x) ** 2 + (pz - z) ** 2;
+        if ((problem && !failed) || distance < best) {
+          failed = problem;
+          nearest = [px, pz];
+          best = distance;
+        }
+      }
+    }
+    return nearest;
+  }
   readonly sheets = new Map<string, Sheet>();
   private readonly detailed = new Map<string, Sheet>();
   private readonly unvisited = new Set<string>();
@@ -224,8 +247,11 @@ export class SurfaceAtlas {
   index(rx: number, rz: number, slots: Set<number>, uncertain = false, cacheKey = '') {
     const sheet = this.sheetFor(rx, rz, slots.size > 0);
     sheet.cacheKey = cacheKey;
-    if (uncertain) sheet.status.fill(1);
-    for (const i of slots) sheet.status[i] = 1;
+    if (uncertain)
+      for (let i = 0; i < 1024; i++) {
+        if (!sheet.has(i)) sheet.status[i] = 1;
+      }
+    for (const i of slots) if (!sheet.has(i)) sheet.status[i] = 1;
     sheet.revision++;
   }
   failure(rx: number, rz: number, i: number, unsupported = false) {

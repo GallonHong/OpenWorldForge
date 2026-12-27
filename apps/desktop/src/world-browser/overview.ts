@@ -1,4 +1,7 @@
 import { legacyPlaceholder } from '../../../../packages/client/src/world-browser/java-legacy';
+import { mapPixels } from '../../../../packages/client/src/world-browser/map-pixels';
+import type { FineTile } from '../../../../packages/client/src/world-browser/world-profile';
+import type { WorldLayers } from '../../../../packages/client/src/world-browser/world-layers';
 import type { Marker } from '../../../../packages/client/src/world-browser/preflight';
 import type { ExtractionBox } from '../../../../packages/client/src/world-browser/extraction';
 import type {
@@ -50,7 +53,13 @@ export function readPoint(
   const { chunkX, chunkZ, regionX, regionZ } = locateWorldCoord(x, z);
   const tile = tiles.get(chunkKey(chunkX, chunkZ));
   const offset = x - chunkX * 16 + 16 * (z - chunkZ * 16);
-  const hd = atlas?.layers?.tile(chunkX, chunkZ);
+  const known = atlas?.sheets.get(chunkKey(regionX, regionZ))?.status[
+    (chunkX & 31) + 32 * (chunkZ & 31)
+  ];
+  const hd =
+    known === 3 || known === 4 || (tile && tile.status !== 'loaded' && tile.status !== 'evicted')
+      ? undefined
+      : atlas?.layers?.tile(chunkX, chunkZ);
   const top = hd?.top[offset] ?? tile?.top?.[offset];
   const color = tile?.colors?.[offset];
   let label: string;
@@ -100,20 +109,43 @@ export function readPoint(
 
 // Tiles are immutable snapshots. Dropping the host's tile also releases its raster.
 const pixels = new WeakMap<MapTile, HTMLCanvasElement>();
-const hdRasters = new WeakMap<Uint32Array, HTMLCanvasElement>();
-function hdRaster(rgb: Uint32Array) {
-  const old = hdRasters.get(rgb);
-  if (old) return old;
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 16;
-  const ctx = canvas.getContext('2d')!;
-  const image = ctx.createImageData(16, 16);
-  for (let i = 0; i < 256; i++) {
-    const p = rgb[i]!;
-    image.data.set([(p >> 16) & 255, (p >> 8) & 255, p & 255, 255], i * 4);
+const hdRasters = new WeakMap<
+  WorldLayers,
+  { images: Map<Uint32Array, HTMLCanvasElement>; bytes: number }
+>();
+function hdRaster(layers: WorldLayers, tile: FineTile, scale: number) {
+  const rgb = layers.fine(tile);
+  const size = tile.textures ? (scale >= 8 ? 8 : scale >= 3 ? 4 : 1) : 1;
+  let memory = hdRasters.get(layers);
+  if (!memory) hdRasters.set(layers, (memory = { images: new Map(), bytes: 0 }));
+  const cache = memory.images;
+  const old = cache.get(rgb);
+  if (old) {
+    cache.delete(rgb);
+    if (old.width === 16 * size) {
+      cache.set(rgb, old);
+      return old;
+    }
+    memory.bytes -= 4 * old.width ** 2;
+    old.width = 0;
   }
+  // Retain at most 12 MiB of 2D canvas pixels per live source. Separate from
+  // the 3D geometry budget. Resizing an evicted canvas releases its backing.
+  const cost = 4 * (size * 16) ** 2;
+  while (memory.bytes + cost > 12 * 1024 * 1024 || cache.size >= 3072) {
+    const [key, image] = cache.entries().next().value!;
+    memory.bytes -= 4 * image.width ** 2;
+    image.width = 0;
+    cache.delete(key);
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 16 * size;
+  const ctx = canvas.getContext('2d')!;
+  const image = ctx.createImageData(canvas.width, canvas.height);
+  image.data.set(mapPixels(tile, rgb, size));
   ctx.putImageData(image, 0, 0);
-  hdRasters.set(rgb, canvas);
+  cache.set(rgb, canvas);
+  memory.bytes += cost;
   return canvas;
 }
 function raster(tile: MapTile) {
@@ -137,19 +169,52 @@ function raster(tile: MapTile) {
   return image;
 }
 
-const images = new WeakMap<Uint8ClampedArray, { revision: number; canvas: HTMLCanvasElement }>();
-function sheetImage(sheet: Sheet) {
+const images = new WeakMap<Uint8ClampedArray, { revision: string; canvas: HTMLCanvasElement }>();
+function sheetImage(sheet: Sheet, atlas: SurfaceAtlas) {
   const data = sheet.detail ?? sheet.colors;
   const old = images.get(data);
-  if (old?.revision === sheet.revision) return old.canvas;
+  const [rx, rz] = [sheet.origin[0] / 512, sheet.origin[1] / 512];
+  const lit = atlas.layers?.shadows;
+  const neighbors = lit
+    ? [
+        sheet,
+        atlas.sheets.get(chunkKey(rx - 1, rz)),
+        atlas.sheets.get(chunkKey(rx, rz - 1)),
+        atlas.sheets.get(chunkKey(rx - 1, rz - 1)),
+      ]
+    : [sheet];
+  const revision = neighbors.map((n) => n?.revision).join('/');
+  if (old?.revision === revision) return old.canvas;
   const canvas = old?.canvas ?? document.createElement('canvas');
   const size = sheet.detail ? 128 : 32;
   if (canvas.width !== size) canvas.width = canvas.height = size;
   const c = canvas.getContext('2d')!;
   const image = c.createImageData(size, size);
   image.data.set(data);
-  c.putImageData(image, 0, 0);
   const unit = size / 32;
+  if (lit) {
+    const height = (x: number, z: number, otherwise: number) => {
+      const y = neighbors[Number(x < 0) + 2 * Number(z < 0)]?.tops[(x & 31) + 32 * (z & 31)];
+      return y === undefined || y === air ? otherwise : y;
+    };
+    for (let i = 0; i < 1024; i++) {
+      const top = sheet.tops[i]!;
+      if (top === air) continue;
+      const x = i & 31,
+        z = i >> 5;
+      const grade = (top * 2 - height(x - 1, z, top) - height(x, z - 1, top)) * 0.013;
+      const light =
+        (1 + Math.max(-0.14, Math.min(0.12, grade))) *
+        (height(x - 1, z - 1, top) > top + 12 ? 0.84 : 1);
+      if (light === 1) continue;
+      for (let v = 0; v < unit; v++)
+        for (let u = 0; u < unit; u++) {
+          const p = ((z * unit + v) * size + x * unit + u) * 4;
+          for (let k = p; k < p + 3; k++) image.data[k] = image.data[k]! * light;
+        }
+    }
+  }
+  c.putImageData(image, 0, 0);
   for (let i = 0; i < 1024; i++) {
     const status = sheet.status[i];
     if (status === 1 || status === 2) continue;
@@ -166,7 +231,7 @@ function sheetImage(sheet: Sheet) {
           : legend.corrupted[1];
     c.fillRect((i % 32) * unit, (i >> 5) * unit, unit, unit);
   }
-  images.set(data, { canvas, revision: sheet.revision });
+  images.set(data, { canvas, revision });
   return canvas;
 }
 function* visibleRegions(
@@ -202,10 +267,12 @@ export function drawOverview(
   heat = true,
   blocked?: readonly Marker[],
   highlighted?: ExtractionBox,
+  bookmarks?: readonly { worldX: number; worldZ: number }[],
 ) {
   const w = canvas.clientWidth,
     h = canvas.clientHeight;
   if (!w || !h) return;
+  const start = performance.now();
   const layers = atlas?.layers;
   layers?.mapView(center, scale, w, h);
   const ratio = Math.min(window.devicePixelRatio || 1, 2);
@@ -234,7 +301,7 @@ export function drawOverview(
     c.fillStyle = legend.unread[1];
     c.fillRect(x, y, edge, edge);
     const sheet = atlas?.sheets.get(chunkKey(rx, rz));
-    if (sheet) c.drawImage(sheetImage(sheet), x, y, edge, edge);
+    if (sheet && atlas) c.drawImage(sheetImage(sheet, atlas), x, y, edge, edge);
     if (edge >= 16 && layers?.grid !== false) {
       c.strokeStyle = '#637486';
       c.strokeRect(x, y, edge, edge);
@@ -264,13 +331,15 @@ export function drawOverview(
   }
   if (layers) {
     for (const tile of layers.visible()) {
+      if (scale < 0.35 && !layers.edited(tile.x, tile.z)) continue;
       const x = px(tile.x * 16),
         y = py(tile.z * 16);
       if (x + edge <= 0 || x >= w || y + edge <= 0 || y >= h) continue;
-      c.drawImage(hdRaster(layers.fine(tile)), x, y, edge, edge);
       const status = atlas?.sheets.get(chunkKey(tile.x >> 5, tile.z >> 5))?.status[
         (tile.x & 31) + 32 * (tile.z & 31)
       ];
+      if (status === 3 || status === 4) continue;
+      c.drawImage(hdRaster(layers, tile, scale), x, y, edge, edge);
       if (status === 5) {
         c.fillStyle = '#f4b756';
         c.fillRect(x, y, Math.min(5, edge), Math.min(5, edge));
@@ -312,6 +381,23 @@ export function drawOverview(
     c.strokeStyle = '#17191d';
     c.stroke();
   }
+  if (layers?.labels !== false && bookmarks && !marks)
+    for (const point of bookmarks) {
+      const x = px(point.worldX + 0.5),
+        y = py(point.worldZ + 0.5);
+      if (x < 0 || x > w || y < 0 || y > h) continue;
+      c.beginPath();
+      c.moveTo(x, y - 7);
+      c.lineTo(x + 6, y);
+      c.lineTo(x, y + 7);
+      c.lineTo(x - 6, y);
+      c.closePath();
+      c.fillStyle = '#6ce5d7';
+      c.fill();
+      c.lineWidth = 2;
+      c.strokeStyle = '#132331';
+      c.stroke();
+    }
   if (heat && atlas && !marks) {
     for (const p of atlas.hotspots()) {
       const x = px(p.x + 0.5),
@@ -359,12 +445,15 @@ export function drawOverview(
     if (rubber) frame(...rubber, '#ffe68c');
   }
   // Leave the selected column visible under the reticle.
-  c.beginPath();
-  c.arc(w / 2, h / 2, 9, 0, Math.PI * 2);
-  c.strokeStyle = '#111820';
-  c.lineWidth = 4;
-  c.stroke();
-  c.strokeStyle = '#fff';
-  c.lineWidth = 1.5;
-  c.stroke();
+  if (layers?.labels !== false || marks) {
+    c.beginPath();
+    c.arc(w / 2, h / 2, 9, 0, Math.PI * 2);
+    c.strokeStyle = '#111820';
+    c.lineWidth = 4;
+    c.stroke();
+    c.strokeStyle = '#fff';
+    c.lineWidth = 1.5;
+    c.stroke();
+  }
+  if (atlas?.metrics?.painted(start)) queueMicrotask(() => atlas.firstPaint?.());
 }
