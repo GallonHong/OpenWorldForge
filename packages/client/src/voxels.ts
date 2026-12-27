@@ -77,6 +77,7 @@ export type EditStatus = {
   clipboard_cells?: number;
   destination?: [XYZ, XYZ];
   warning?: string;
+  terrainConflict?: true;
   placement?: PlacementStats;
   assets?: AssetMeta[];
   protected: [XYZ, XYZ] | null;
@@ -442,7 +443,17 @@ export function parsePreview(raw: unknown): VoxelPreview {
           status.destination.length !== 2 ||
           !status.destination.every(xyz) ||
           status.destination[0].some((n, i) => n > status.destination![1][i]!))) ||
-      (status.warning !== undefined && (!status.pending || typeof status.warning !== 'string')) ||
+      (status.terrainConflict !== undefined
+        ? status.terrainConflict !== true ||
+          status.pending !== 0 ||
+          status.destination !== undefined ||
+          status.placement !== undefined ||
+          status.built !== undefined ||
+          status.instance_preview !== undefined ||
+          typeof status.warning !== 'string' ||
+          !status.warning.trim() ||
+          status.warning.length > 4096
+        : status.warning !== undefined && (!status.pending || typeof status.warning !== 'string')) ||
       (status.placement !== undefined &&
         (!status.placement ||
           ![

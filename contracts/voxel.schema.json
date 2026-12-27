@@ -189,7 +189,22 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["token", "revision", "pending", "dirty", "undo", "redo", "protected"],
+      "if": { "required": ["terrainConflict"] },
+      "then": {
+        "required": ["warning"],
+        "properties": {
+          "pending": { "const": 0 },
+          "warning": { "type": "string", "pattern": "\\S", "maxLength": 4096 },
+          "destination": false,
+          "placement": false
+        }
+      },
+      "else": {
+        "if": { "required": ["warning"] },
+        "then": { "properties": { "pending": { "type": "integer", "minimum": 1 } } }
+      },
       "properties": {
+        "terrainConflict": { "const": true },
         "token": {
           "type": "integer",
           "minimum": 1,

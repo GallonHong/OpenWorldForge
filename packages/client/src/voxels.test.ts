@@ -62,6 +62,44 @@ it('checks editable empty views and partial cell responses', () => {
     expect(() => parsePreview(bad)).toThrow();
   }
 });
+it('only admits a tagged terrain refusal without a candidate, even on an empty terrain document', () => {
+  const validate = new Ajv2020().compile(schema);
+  const edit = {
+    token: 2,
+    revision: 0,
+    pending: 0,
+    dirty: false,
+    undo: false,
+    redo: false,
+    protected: null,
+    terrainConflict: true,
+    warning: 'X 32 Z 5 缺少地表，请补读',
+  };
+  expect(validate({ ...demo, edit })).toBe(true);
+  expect(parsePreview({ ...demo, edit }).edit?.warning).toBe(edit.warning);
+  for (const change of [
+    { pending: 1 },
+    { terrainConflict: false },
+    { terrainConflict: undefined },
+    { warning: undefined },
+    { warning: 1 },
+    { warning: '   ' },
+    { warning: 'x'.repeat(4097) },
+    {
+      destination: [
+        [0, 3, 0],
+        [0, 3, 0],
+      ],
+    },
+    { placement: {} },
+    { built: 1 },
+    { instance_preview: {} },
+  ]) {
+    const invalid = { ...demo, edit: { ...edit, ...change } };
+    expect(validate(invalid)).toBe(false);
+    expect(() => parsePreview(invalid)).toThrow();
+  }
+});
 it('validates clipboard dimensions and pending tool destinations', () => {
   const validate = new Ajv2020().compile(schema);
   const edit = {

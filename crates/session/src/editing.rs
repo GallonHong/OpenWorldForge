@@ -315,6 +315,9 @@ pub struct Status {
     pub destination: Option<[[i32; 3]; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// A rejected terrain action never puts a candidate on the undo stack.
+    #[serde(rename = "terrainConflict", skip_serializing_if = "Option::is_none")]
+    pub terrain_conflict: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placement: Option<PlacementStats>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -623,6 +626,7 @@ impl Editor {
         let mut copied = None;
         let mut destination = None;
         let mut warning = None;
+        let mut terrain_conflict = None;
         let mut placement = None;
         let mut next_pending_asset = self.pending_asset;
         let mut active_group = self.active_group;
@@ -894,7 +898,10 @@ impl Editor {
                 let auto = matches!(&op, terrain::TerrainAction::Brush { .. } | terrain::TerrainAction::ForestBrush { .. });
                 match self.terrain_preview(op, None)? {
                     terrain::TerrainPlanResult::Conflict(message)
-                    | terrain::TerrainPlanResult::StreetContact(_, message) => warning = Some(message),
+                    | terrain::TerrainPlanResult::StreetContact(_, message) => {
+                        terrain_conflict = Some(true);
+                        warning = Some(message);
+                    }
                     terrain::TerrainPlanResult::Joint(event, message) => {
                         destination = Some(event.report.bounds);
                         warning = Some(message);
@@ -1136,6 +1143,7 @@ impl Editor {
             clipboard_cells: self.clipboard.as_ref().map(Snapshot::len),
             destination,
             warning,
+            terrain_conflict,
             placement,
             assets: self.list_assets(),
             instances: linked::summaries(&next),

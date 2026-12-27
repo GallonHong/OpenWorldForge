@@ -629,6 +629,7 @@ impl Editor {
             clipboard_cells: self.clipboard.as_ref().map(Snapshot::len),
             destination: None,
             warning: None,
+            terrain_conflict: None,
             placement: None,
             assets: self.list_assets(),
             instances: linked::summaries(&self.history),
