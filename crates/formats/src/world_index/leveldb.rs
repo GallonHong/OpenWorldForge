@@ -3,6 +3,7 @@
 //! No source locks, recovery, compaction or write access to the original world.
 mod backing;
 mod table;
+pub(super) mod world_export;
 use super::{Result, check};
 use backing::{Block, Storage};
 use std::{
@@ -73,12 +74,15 @@ const CRC_TABLE: [u32; 256] = {
     table
 };
 
-fn checksum(bytes: &[u8], expected: u32) -> Result<()> {
+fn masked_crc(bytes: &[u8]) -> u32 {
     let mut crc = !0u32;
     for &b in bytes {
         crc = (crc >> 8) ^ CRC_TABLE[(crc as u8 ^ b) as usize];
     }
-    if (!crc).rotate_right(15).wrapping_add(0xa282_ead8) != expected {
+    (!crc).rotate_right(15).wrapping_add(0xa282_ead8)
+}
+fn checksum(bytes: &[u8], expected: u32) -> Result<()> {
+    if masked_crc(bytes) != expected {
         return Err("LevelDB CRC32C 校验失败");
     }
     Ok(())
@@ -129,6 +133,7 @@ fn log(
 
 #[derive(Default)]
 struct Manifest {
+    sequence: u64,
     tables: BTreeMap<u64, usize>,
     log: Option<u64>,
     previous: u64,
@@ -145,7 +150,8 @@ impl Manifest {
                     }
                 }
                 2 => self.log = Some(varint(&mut data)?),
-                3 | 4 => {
+                4 => self.sequence = self.sequence.max(varint(&mut data)?),
+                3 => {
                     varint(&mut data)?;
                 }
                 5 => {
@@ -265,6 +271,7 @@ impl Cache {
 
 #[derive(Default)]
 struct Builder {
+    audit: Option<world_export::Audit>,
     storage: Option<Storage>,
     latest: BTreeMap<Key, (u64, Option<Location>)>,
     comparisons: Cache,
@@ -286,6 +293,9 @@ impl Builder {
         }
         if seq > MAX_SEQUENCE || kind > 1 || (kind == 0 && !value.is_empty()) {
             return Err("LevelDB 记录序号或类型无效");
+        }
+        if let Some(audit) = &mut self.audit {
+            audit.observe(key, seq);
         }
         let Some(key) = Key::parse(key) else {
             return Ok(());
@@ -360,6 +370,7 @@ pub(super) fn open(
         sizes,
         |name| files.remove(name).ok_or("缺少 LevelDB 文件"),
         None,
+        None,
         cancelled,
     )
 }
@@ -379,6 +390,7 @@ pub(super) fn open_staged(
             source.read(offset, size)
         },
         Some(storage),
+        None,
         cancelled,
     )
 }
@@ -387,6 +399,7 @@ fn build(
     files: BTreeMap<String, (u64, usize)>,
     mut read: impl FnMut(&str) -> Result<Vec<u8>>,
     storage: Option<Storage>,
+    audit: Option<&mut world_export::Audit>,
     cancelled: &impl Fn() -> bool,
 ) -> Result<Vec<(Key, Location)>> {
     check(cancelled)?;
@@ -408,6 +421,9 @@ fn build(
     let mut logs = BTreeSet::new();
     let mut builder = Builder {
         storage,
+        audit: audit
+            .as_ref()
+            .map(|_| world_export::Audit::new(manifest.sequence)),
         ..Default::default()
     };
     for (name, (offset, size)) in files {
@@ -434,6 +450,11 @@ fn build(
             "log" => {
                 let id = digits(id)?;
                 if id >= log_number || id == manifest.previous {
+                    if id >= log_number
+                        && let Some(a) = &mut builder.audit
+                    {
+                        a.log(id, &name);
+                    }
                     if !logs.insert(id) {
                         return Err("LevelDB 日志编号重复");
                     }
@@ -467,6 +488,9 @@ fn build(
         if let Some(value) = value {
             entries.push((key, value));
         }
+    }
+    if let Some(a) = audit {
+        *a = builder.audit.unwrap();
     }
     Ok(entries)
 }

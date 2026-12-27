@@ -50,3 +50,9 @@
 ### Riverbend world verification
 
 `tools/riverbend/worlds.mjs` is an opt-in test adapter for the two self-authored Riverbend scenes. It loads `packages/world-save/src/{index,levelDat,terrain}.ts` from an operator-supplied, clean [Archivox checkout at d3df54cf](https://github.com/ariamather/Archivox/tree/d3df54cf229ef47166b48de3a71d542ad08c44e6/packages/world-save) (Apache-2.0, same source and notices as the existing exchange layer). The adapter supplies a new-directory sink, explicit plot spawn and independent readback. It runs an external local Chunker CLI 1.21.0 JAR using Java to convert that new Java 1.20.1 save to Bedrock 1.21.100. Its tested digest is in the adapter. No JAR, external checkout, textures, user worlds or account data are included. Archive and world verification reuse the existing zip.js, nbtify and Arnis readers. The comparison is limited to the documented sample and fields.
+
+### 独立世界副本
+
+[导出会话](crates/session/src/editing/world_export.rs) 直接调用 [zip 9.10.0](https://crates.io/crates/zip/9.10.0) 封装并流式回读基岩归档，[fs2 0.4.3](https://crates.io/crates/fs2/0.4.3) 预检独立输出卷可用空间。Java 沿用 [flate2 1.1.11](https://crates.io/crates/flate2/1.1.11) 处理 gzip/zlib，副本读回使用已在依赖树中的 [sha2 0.11.3](https://crates.io/crates/sha2/0.11.3)。分发随附 [zip MIT](apps/desktop/public/licenses/zip-9.10.0-LICENSE.txt)、[fs2 MIT](apps/desktop/public/licenses/fs2-0.4.3-LICENSE.txt)、[flate2 MIT](apps/desktop/public/licenses/flate2-1.1.11-LICENSE.txt) 和 [sha2 MIT](apps/desktop/public/licenses/sha2-0.11.3-LICENSE.txt) 许可。
+
+Archivox 固定版 world-save 的 section、region、sink 仅用于对照。对照 [leveldb-rs 6cd88082](https://github.com/louis-e/leveldb-rs/tree/6cd88082d25fc3ad73c955d4ffda039ae0f28205) 的日志分片与 MCPE 压缩器配置，生产代码沿用 OWF 原有活动表、CRC32C 和调色板解析，不引入数据库恢复或压实库。独立检查脚本复用仓库现有 zip.js、nbtify 和 Arnis 对照读取器。

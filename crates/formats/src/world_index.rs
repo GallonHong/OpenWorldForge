@@ -3,6 +3,7 @@
 mod bedrock;
 mod leveldb;
 pub use bedrock::BedrockIndex;
+pub use leveldb::world_export::{BedrockPatchSource, PrimaryLayer};
 
 use crate::{LIMIT, Result, Volume, chunk};
 use flate2::bufread::{GzDecoder, ZlibDecoder};
