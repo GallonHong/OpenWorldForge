@@ -119,9 +119,47 @@ export async function verifyJointCityFlow(page: Page, output: string) {
       expect(image?.subarray(1, 4).toString()).toBe('PNG');
       expect(first.frameCost.pngBytes).toBe(image?.length);
       const base = { batchId: first.batchId, revision: first.revision };
+      // The desktop may have an installed release pack or no game at all.
+      // Neither case should expose local names, files or source textures.
+      const mode = first.frame.textures.mode;
+      expect(['local', 'schematic']).toContain(mode);
+      const evidence = (view: string, frame: Record<string, any>, png?: Buffer) => {
+        expect(png?.subarray(1, 4).toString()).toBe('PNG');
+        const t = frame.frame.textures;
+        expect(t.mode).toBe(mode);
+        if (mode === 'local') {
+          expect(t.matchedPixels + t.fallbackPixels).toBeGreaterThan(0);
+          expect(t.percent).toBe(
+            Math.floor((100 * t.matchedPixels) / (t.matchedPixels + t.fallbackPixels)),
+          );
+          expect(t.missingTypes).toBeGreaterThanOrEqual(t.missing.length);
+          expect(t.missingTypes === 0).toBe(t.fallbackPixels === 0);
+        } else expect(t.percent).toBeNull();
+        console.log('P1-56 frame', view, JSON.stringify(t), frame.frameCost.pngBytes);
+      };
+      evidence('top', first, image);
       const text = await client.observeImage('plan_observe', { ...base, textOnly: true });
       expect(text.image).toBeUndefined();
       expect(text.result.markers).toEqual(first.markers);
+      const marketDoor = first.markers.find((m: { objectId: string }) => m.objectId === market);
+      const [x, y, z] = marketDoor.at;
+      for (const args of [
+        { view: 'iso', centerX: x, centerZ: z, sliceY: y, span: 38 },
+        {
+          view: 'walk',
+          centerX: x,
+          centerZ: z,
+          sliceY: y,
+          heading: (
+            { '+X': 'east', '-X': 'west', '+Z': 'south', '-Z': 'north' } as Record<string, string>
+          )[marketDoor.face],
+          span: 64,
+        },
+        { view: 'section', centerX: x, centerZ: z, sliceY: y + 1, span: 22 },
+      ]) {
+        const snapshot = await client.observeImage('plan_observe', { ...base, ...args });
+        evidence(args.view, snapshot.result, snapshot.image);
+      }
       const marker = first.markers.find((m: { objectId: string }) => m.objectId === tavern);
       expect(marker.actions).toContain('plan_adjust');
       const before = await client.observeImage('plan_observe', {
@@ -146,6 +184,7 @@ export async function verifyJointCityFlow(page: Page, output: string) {
       };
       const after = await client.observeImage('plan_adjust', changes);
       expect(after.image?.subarray(1, 4).toString()).toBe('PNG');
+      evidence('adjust', after.result, after.image);
       expect(after.result.frame.center).toEqual(before.result.frame.center);
       expect(after.result.frame.span).toBe(before.result.frame.span);
       expect(after.result.canApply).toBe(true);
@@ -181,6 +220,10 @@ export async function verifyJointCityFlow(page: Page, output: string) {
   await expect(summary).toHaveAttribute('data-digest', digest!);
   await click('三维预览');
   await expect(scene).toBeVisible(limits);
+  await expect(scene.getByLabel('规划贴图覆盖')).toHaveText(
+    /贴图覆盖 \d+%|未启用资源包 · 示意色/,
+    limits,
+  );
   const camera = scene.getByLabel('定位场所');
   const option = camera
     .locator('option')

@@ -284,8 +284,17 @@ function oblique(src: Runs, c: Camera, sampler?: PlanSampler): Surface {
   const rx = -hz,
     rz = hx,
     root = Math.SQRT1_2;
+  // sliceY is the Y of the supporting block. Its walkable top is one
+  // block higher, before adding the player's eye height.
+  if (
+    walk &&
+    [c.level + 1, c.level + 2].some(
+      (y) => y >= y0 && y < y0 + h && grid[col(c.x, c.z) * h + y - y0],
+    )
+  )
+    throw Error('行人站位被方块挡住，请选择已接通的门槛或道路上的脚下方块。');
   const ox = c.x + 0.5,
-    oy = walk ? c.level + 1.62 : c.level + 0.5,
+    oy = walk ? c.level + 2.62 : c.level + 0.5,
     oz = c.z + 0.5;
   const project: Project = ([x, y, z]) => {
     const a = x + 0.5 - ox,

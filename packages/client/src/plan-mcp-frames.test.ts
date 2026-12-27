@@ -205,7 +205,7 @@ it('takes the first occupied voxel in oblique and pedestrian views and preserves
     if (view === 'walk' || view === 'iso') {
       const result = frames.locate(ref, { x: 192, y: 192, frameId: r.frameId });
       expect(result.hit).toMatchObject({
-        at: [32, view === 'walk' ? 66 : 65, 18],
+        at: [32, view === 'walk' ? 67 : 65, 18],
         source: 'block',
       });
     }
