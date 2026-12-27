@@ -1,5 +1,15 @@
 // P1-16 Rev 2 terrain layer, ridge object, and viewport brush types + pure TS web simulation.
 // Matches crates/session/src/editing/terrain.rs serde JSON schema 1:1.
+import { invoke } from '@tauri-apps/api/core';
+
+export interface TerrainFeedback {
+  columns: [number, number, number, number][];
+  warning?: string;
+}
+
+export function terrainFeedbackFor(token: number, op: TerrainAction): Promise<TerrainFeedback> {
+  return invoke<TerrainFeedback>('terrain_feedback', { token, op });
+}
 
 export type TerrainFalloff = 'linear' | 'smooth';
 export type TerrainBrushTool = 'raise' | 'lower' | 'flatten' | 'smooth';
@@ -30,6 +40,7 @@ export interface TerrainObjectState {
 export interface TerrainLayerState {
   id: number;
   name: string;
+  samples?: [number, number][];
   start: [number, number];
   end: [number, number];
   radius: number;
@@ -47,11 +58,41 @@ export interface TerrainDocument {
   nextId: number;
   objects: TerrainObjectState[];
   layers: TerrainLayerState[];
+  areas?: TerrainArea[];
+  pins?: [number, number][];
+}
+
+export type AreaRecipe =
+  | { kind: 'forest'; density: number }
+  | { kind: 'mountain'; height: number }
+  | { kind: 'wooded'; height: number; density: number }
+  | { kind: 'lake'; depth: number; level: number }
+  | { kind: 'reserve' };
+export interface TerrainArea {
+  id: number;
+  name: string;
+  outline: [number, number][];
+  feather: number;
+  seed: number;
+  recipe: AreaRecipe;
 }
 
 export type TerrainTarget = { kind: 'object'; id: number } | { kind: 'layer'; id: number };
 
 export type TerrainAction =
+  | { op: 'putArea'; area: Omit<TerrainArea, 'id'> & { id?: number } }
+  | { op: 'deleteArea'; id: number }
+  | { op: 'tree'; at: [number, number]; remove: boolean }
+  | {
+      op: 'brush';
+      name: string;
+      samples: [number, number][];
+      radius: number;
+      strength: number;
+      falloff: TerrainFalloff;
+      blend: TerrainBlend;
+      space: TerrainSpace;
+    }
   | {
       op: 'addObject';
       name: string;
@@ -107,6 +148,7 @@ export type TerrainAction =
   | { op: 'setLock'; target: TerrainTarget; locked: boolean };
 
 export interface TerrainStrokeInput {
+  samples?: [number, number][];
   start: [number, number];
   end: [number, number];
   hitY: number;
@@ -140,7 +182,8 @@ export function isValidTerrainDocument(value: unknown): value is TerrainDocument
 }
 
 /**
- * Converts a viewport pointer drag into a Rust-compatible `TerrainAction` (`addStroke`).
+ * Continuous gestures use one brush action. Older callers without samples
+ * retain the explicit preview-and-commit straight stroke.
  * When `space` is `object`, stroke endpoints are stored relative to `anchor` (`object.start`).
  */
 export function buildBrushTerrainAction(
@@ -167,17 +210,38 @@ export function buildBrushTerrainAction(
   else if (tool === 'flatten') blend = { mode: 'set', target: opts.flattenTarget };
   else blend = { mode: 'smooth', kernel_radius: 2, iterations: 1 };
 
-  return {
-    op: 'addStroke',
+  const common = {
     name: opts.name?.trim() || labelMap[tool],
-    start,
-    end,
     radius: Math.max(0.5, Math.min(32, opts.radius)),
     strength: Math.max(0.05, Math.min(1, opts.strength)),
     falloff: opts.falloff,
     blend,
     space: opts.space,
   };
+  if (!stroke.samples) return { op: 'addStroke', start, end, ...common };
+  if (opts.space.kind === 'object' && !opts.anchor) throw new Error('笔触绑定的山脊不存在');
+  if (!validSamples(stroke.samples)) throw new Error('一笔需要 1 至 4096 个有效采样点');
+  const samples = stroke.samples.map(rel);
+  if (!samePoint(samples[0]!, start) || !samePoint(samples.at(-1)!, end))
+    throw new Error('笔触首尾与采样不一致');
+  return { op: 'brush', samples, ...common };
+}
+
+function samePoint(a: [number, number], b: [number, number]) {
+  return a[0] === b[0] && a[1] === b[1];
+}
+function validSamples(points: [number, number][]) {
+  return (
+    Array.isArray(points) &&
+    points.length > 0 &&
+    points.length <= 4096 &&
+    points.every(
+      (p) =>
+        Array.isArray(p) &&
+        p.length === 2 &&
+        p.every((v) => Number.isFinite(v) && Math.abs(v) <= 60_000_000),
+    )
+  );
 }
 
 export interface WebTerrainSnapshot {
@@ -337,6 +401,10 @@ export class WebTerrainSession {
     let touched = 0;
 
     switch (action.op) {
+      case 'putArea':
+      case 'deleteArea':
+      case 'tree':
+        throw new Error('请使用桌面地形会话预览当前世界的生态区域');
       case 'addObject': {
         if (action.blend.mode === 'smooth') throw new Error('地形对象不支持平滑滤镜');
         const id = next.nextId++;
@@ -418,6 +486,8 @@ export class WebTerrainSession {
           for (const l of attached) {
             l.start = [l.start[0] + obj.start[0], l.start[1] + obj.start[1]];
             l.end = [l.end[0] + obj.start[0], l.end[1] + obj.start[1]];
+            if (l.samples)
+              l.samples = l.samples.map(([x, z]) => [x + obj.start[0], z + obj.start[1]]);
             l.space = { kind: 'world' };
           }
         } else {
@@ -429,20 +499,28 @@ export class WebTerrainSession {
         touched = estimateTouchedCells(obj.start, obj.end, obj.radius);
         break;
       }
+      case 'brush':
       case 'addStroke': {
-        const [absStart, absEnd] = this.resolveAbsolute(
-          next,
-          action.start,
-          action.end,
-          action.space,
-        );
-        this.assertNotProtected(absStart, absEnd, action.radius);
+        const points = action.op === 'brush' ? action.samples : [action.start, action.end];
+        if (!validSamples(points)) throw new Error('一笔需要 1 至 4096 个有效采样点');
+        for (let i = 0; i < points.length; i++) {
+          const [a, b] = this.resolveAbsolute(
+            next,
+            points[Math.max(0, i - 1)]!,
+            points[i]!,
+            action.space,
+          );
+          this.assertNotProtected(a, b, action.radius);
+          if (i === 0) touched = estimateTouchedCells(a, b, action.radius);
+          else touched += Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) * 2 * action.radius);
+        }
         const id = next.nextId++;
         next.layers.push({
           id,
           name: validateName(action.name),
-          start: [...action.start],
-          end: [...action.end],
+          start: [...points[0]!],
+          end: [...points.at(-1)!],
+          ...(action.op === 'brush' ? { samples: structuredClone(points) } : {}),
           radius: action.radius,
           strength: action.strength,
           falloff: action.falloff,
@@ -452,7 +530,6 @@ export class WebTerrainSession {
           hidden: false,
           locked: false,
         });
-        touched = estimateTouchedCells(absStart, absEnd, action.radius);
         break;
       }
       case 'updateStroke': {
@@ -460,8 +537,24 @@ export class WebTerrainSession {
         if (!layer) throw new Error('未找到目标地形笔触');
         if (layer.locked) throw new Error('地形笔触已锁定，请先解锁再编辑');
         if (action.name != null) layer.name = validateName(action.name);
+        if (action.start && action.end && layer.samples) {
+          const end = action.end;
+          const delta = [
+            action.start[0] - layer.start[0],
+            action.start[1] - layer.start[1],
+          ] as const;
+          if (([0, 1] as const).every((i) => Math.abs(layer.end[i] + delta[i] - end[i]) < 1e-7)) {
+            layer.samples = layer.samples.map(([x, z]) => [x + delta[0], z + delta[1]]);
+          }
+        }
         if (action.start != null) layer.start = [...action.start];
         if (action.end != null) layer.end = [...action.end];
+        if (layer.samples) {
+          if (layer.samples.length === 1 && !samePoint(layer.start, layer.end))
+            layer.samples.push(layer.end);
+          layer.samples[0] = layer.start;
+          layer.samples[layer.samples.length - 1] = layer.end;
+        }
         if (action.radius != null) layer.radius = action.radius;
         if (action.strength != null) layer.strength = action.strength;
         if (action.falloff != null) layer.falloff = action.falloff;

@@ -2,6 +2,8 @@
 //! rounded only after the entire stack, including samples in the tile apron.
 use super::{Budget, HeightTile, MAX_SIDE, Surface, ToolError};
 use crate::tools::Box3i;
+mod trail;
+pub use trail::Trail;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Blend {
@@ -78,10 +80,18 @@ fn validate_segment(
     radius: f64,
     strength: f64,
 ) -> Result<([f64; 2], f64), ToolError> {
-    if !start.into_iter().all(f64::is_finite) || !end.into_iter().all(f64::is_finite) {
+    if !start
+        .into_iter()
+        .chain(end)
+        .all(|v| v.abs() <= 60_000_000.0)
+    {
         return Err(invalid("coordinates must be finite"));
     }
-    if !radius.is_finite() || radius <= 0.0 || !(0.0..=1.0).contains(&strength) {
+    if !radius.is_finite()
+        || radius <= 0.0
+        || radius > 60_000_000.0
+        || !(0.0..=1.0).contains(&strength)
+    {
         return Err(invalid(
             "expected positive finite radius and strength in [0,1]",
         ));
@@ -287,16 +297,18 @@ impl SmoothBrush {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum LayerOp {
+pub enum LayerOp<'a> {
     Stroke(Stroke),
     Smooth(SmoothBrush),
+    Trail(Trail<'a>),
 }
 
-impl LayerOp {
+impl LayerOp<'_> {
     pub fn translate(&self, delta: [f64; 2]) -> Result<Self, ToolError> {
         match self {
             Self::Stroke(s) => s.translate(delta).map(Self::Stroke),
             Self::Smooth(s) => s.translate(delta).map(Self::Smooth),
+            Self::Trail(t) => t.translate(delta).map(Self::Trail),
         }
     }
 
@@ -304,6 +316,7 @@ impl LayerOp {
         match self {
             Self::Stroke(_) => 0,
             Self::Smooth(s) => s.padding(),
+            Self::Trail(t) => t.brush().apron_padding(),
         }
     }
 
@@ -311,7 +324,63 @@ impl LayerOp {
         match self {
             Self::Stroke(s) => s.bounds_xz(),
             Self::Smooth(s) => s.bounds_xz(),
+            Self::Trail(t) => t.bounds_xz(),
         }
+    }
+
+    /// Exactly the influenced columns, including a smoothing kernel's read
+    /// fringe. Used for availability checks before touching an imported world.
+    pub fn dependencies(&self, budget: Budget) -> Result<Vec<[i32; 2]>, ToolError> {
+        let [x0, z0, x1, z1] = self.bounds_xz();
+        let bounds = Box3i::new([x0, 0, z0], [x1, 0, z1])?;
+        let count = bounds.check_scan_budget(budget.max_scanned)?;
+        let pitch = bounds.size()[0] as usize;
+        let mut work = 16_777_216usize;
+        let mask = match self {
+            Self::Trail(t) => Some(t.weights(bounds, &mut work, &mut || false)?),
+            _ => None,
+        };
+        let mut result = Vec::new();
+        let mut seen = vec![false; count];
+        let mut checks = 0usize;
+        let pad = self.apron_padding() as i32;
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let at = [x, z];
+                let i = (x - x0) as usize + (z - z0) as usize * pitch;
+                let w = match self {
+                    Self::Stroke(s) => s.weight(at),
+                    Self::Smooth(s) => s.weight(at),
+                    Self::Trail(_) => mask.as_ref().unwrap()[i],
+                };
+                if w <= 0.0 {
+                    continue;
+                }
+                for pz in z - pad..=z + pad {
+                    for px in x - pad..=x + pad {
+                        checks += 1;
+                        if checks > budget.max_scanned {
+                            return Err(ToolError::ScanBudgetExceeded {
+                                limit: budget.max_scanned,
+                                requested: checks as u128,
+                            });
+                        }
+                        let j = (px - x0) as usize + (pz - z0) as usize * pitch;
+                        if !seen[j] {
+                            if result.len() == budget.max_output {
+                                return Err(ToolError::OutputBudgetExceeded {
+                                    limit: budget.max_output,
+                                    requested: result.len() as u128 + 1,
+                                });
+                            }
+                            seen[j] = true;
+                            result.push([px, pz]);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(result)
     }
 }
 
@@ -355,18 +424,18 @@ impl TerrainObject {
 
 /// An ordered terrain layer entry bound either to world space or to a movable object.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LayerNode {
-    pub op: LayerOp,
+pub struct LayerNode<'a> {
+    pub op: LayerOp<'a>,
     pub space: StrokeSpace,
     pub enabled: bool,
 }
 
 /// Resolve enabled objects and layers into world-space continuous operations.
 /// Object-bound operations store coordinates relative to the object's anchor (`start`).
-pub fn resolve_ops(
+pub fn resolve_ops<'a>(
     objects: &[TerrainObject],
-    layers: &[LayerNode],
-) -> Result<Vec<LayerOp>, ToolError> {
+    layers: &[LayerNode<'a>],
+) -> Result<Vec<LayerOp<'a>>, ToolError> {
     let mut ops = Vec::with_capacity(objects.len() + layers.len());
     for obj in objects {
         if obj.enabled {
@@ -410,13 +479,9 @@ pub fn affected_xz_bounds(ops_before: &[LayerOp], ops_after: &[LayerOp]) -> Opti
     bounds
 }
 
-/// Computes disjoint, deterministically sorted XZ regions `[min_x, min_z, max_x, max_z]`
-/// that can actually change between `ops_before` and `ops_after`.
-///
-/// Unlike `affected_xz_bounds`, gaps between disjoint footprints (such as moving a ridge 32 blocks
-/// west) are NOT merged together. Downstream smoothing filters in the unchanged suffix propagate
-/// only where their bounds intersect an already-changed region.
-pub fn changed_xz_regions(ops_before: &[LayerOp], ops_after: &[LayerOp]) -> Vec<[i32; 4]> {
+/// Equal prefix and suffix lengths. Duplicating or reordering a brush can
+/// change the output even when both lists contain the same distinct brushes.
+pub fn unchanged_ends(ops_before: &[LayerOp], ops_after: &[LayerOp]) -> (usize, usize) {
     let max_prefix = ops_before.len().min(ops_after.len());
     let mut prefix = 0;
     while prefix < max_prefix && ops_before[prefix] == ops_after[prefix] {
@@ -433,6 +498,17 @@ pub fn changed_xz_regions(ops_before: &[LayerOp], ops_after: &[LayerOp]) -> Vec<
         suffix += 1;
     }
 
+    (prefix, suffix)
+}
+
+/// Computes disjoint, deterministically sorted XZ regions `[min_x, min_z, max_x, max_z]`
+/// that can actually change between `ops_before` and `ops_after`.
+///
+/// Unlike `affected_xz_bounds`, gaps between disjoint footprints (such as moving a ridge 32 blocks
+/// west) are NOT merged together. Downstream smoothing filters in the unchanged suffix propagate
+/// only where their bounds intersect an already-changed region.
+pub fn changed_xz_regions(ops_before: &[LayerOp], ops_after: &[LayerOp]) -> Vec<[i32; 4]> {
+    let (prefix, suffix) = unchanged_ends(ops_before, ops_after);
     let before_mid = &ops_before[prefix..ops_before.len() - suffix];
     let after_mid = &ops_after[prefix..ops_after.len() - suffix];
     let mut regions: Vec<[i32; 4]> = before_mid
@@ -447,9 +523,9 @@ pub fn changed_xz_regions(ops_before: &[LayerOp], ops_after: &[LayerOp]) -> Vec<
 
     let suffix_ops = &ops_after[ops_after.len() - suffix..];
     for op in suffix_ops {
-        if let LayerOp::Smooth(sm) = op {
-            let s = sm.bounds_xz();
-            let pad = sm.padding() as i32;
+        if op.apron_padding() != 0 {
+            let s = op.bounds_xz();
+            let pad = op.apron_padding() as i32;
             let mut extra = Vec::new();
             for &r in &regions {
                 let ix0 = r[0].max(s[0]);
@@ -466,6 +542,7 @@ pub fn changed_xz_regions(ops_before: &[LayerOp], ops_after: &[LayerOp]) -> Vec<
                 }
             }
             regions.extend(extra);
+            merge_adjacent_regions(&mut regions);
         }
     }
 
@@ -529,7 +606,7 @@ pub fn eval_ops_at(
     mut read: impl FnMut([i32; 2]) -> Result<Option<Surface>, ToolError>,
 ) -> Result<Option<f64>, ToolError> {
     let total_pad: usize = ops.iter().map(LayerOp::apron_padding).sum();
-    if total_pad == 0 {
+    if total_pad == 0 && !ops.iter().any(|op| matches!(op, LayerOp::Trail(_))) {
         let Some(base) = read(at)? else {
             return Ok(None);
         };
@@ -604,12 +681,21 @@ fn eval_continuous_grid(
     let x0 = outer.min()[0];
     let z0 = outer.min()[2];
     let mut margin = 0usize;
+    let mut trail_budget = 16_777_216usize;
 
     for op in ops {
         if cancelled() {
             return Err(ToolError::Cancelled { scanned: count });
         }
+        let (op, mask) = match op {
+            LayerOp::Trail(t) => (
+                t.brush(),
+                Some(t.weights(outer, &mut trail_budget, cancelled)?),
+            ),
+            _ => (*op, None),
+        };
         match op {
+            LayerOp::Trail(_) => unreachable!("trail contains a single brush"),
             LayerOp::Stroke(stroke) => {
                 for dz in margin..(height_rows - margin) {
                     let wz = z0 + dz as i32;
@@ -617,7 +703,9 @@ fn eval_continuous_grid(
                         let wx = x0 + dx as i32;
                         let idx = dx + dz * pitch;
                         if let Some((h, water)) = grid[idx] {
-                            let w = stroke.weight([wx, wz]);
+                            let w = mask
+                                .as_ref()
+                                .map_or_else(|| stroke.weight([wx, wz]), |m| m[idx]);
                             if w > 0.0 {
                                 let next_h = stroke.blend.apply(h, w);
                                 if !next_h.is_finite() {
@@ -642,7 +730,9 @@ fn eval_continuous_grid(
                             let Some((center_h, water)) = grid[idx] else {
                                 continue;
                             };
-                            let w = smooth.weight([wx, wz]);
+                            let w = mask
+                                .as_ref()
+                                .map_or_else(|| smooth.weight([wx, wz]), |m| m[idx]);
                             if w <= 0.0 {
                                 continue;
                             }
@@ -722,7 +812,7 @@ pub fn sample_ops(
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<HeightTile, ToolError> {
     let smooth_pad: usize = ops.iter().map(LayerOp::apron_padding).sum();
-    if smooth_pad == 0 {
+    if smooth_pad == 0 && !ops.iter().any(|op| matches!(op, LayerOp::Trail(_))) {
         return HeightTile::sample(
             origin,
             size,

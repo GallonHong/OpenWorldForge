@@ -29,6 +29,7 @@ import {
   type TerrainTarget,
 } from '@owf/client';
 import './terrain.css';
+import { TerrainPanelAreas, type AreaPanelInput } from './TerrainPanelAreas';
 
 interface ParamDraft {
   startX: string;
@@ -54,7 +55,7 @@ function makeParamDraft(item: TerrainObjectState | TerrainLayerState): ParamDraf
   };
 }
 
-export interface TerrainPanelProps {
+export interface TerrainPanelProps extends AreaPanelInput {
   sourceLabel: string;
   doc: TerrainDocument;
   tool: TerrainBrushTool;
@@ -69,6 +70,7 @@ export interface TerrainPanelProps {
   canRedo: boolean;
   busy: boolean;
   error?: string;
+  conflict?: string;
   worldBounds?: { min: [number, number, number]; max: [number, number, number] };
   onToolChange: (tool: TerrainBrushTool) => void;
   onRadiusChange: (radius: number) => void;
@@ -96,6 +98,11 @@ const FALLOFF_OPTIONS: Record<TerrainFalloff, string> = {
 };
 
 export function TerrainPanel({
+  data,
+  capture,
+  initialPage='sculpt',
+  hit,
+  box,
   sourceLabel,
   doc,
   tool,
@@ -110,6 +117,7 @@ export function TerrainPanel({
   canRedo,
   busy,
   error,
+  conflict,
   worldBounds,
   onToolChange,
   onRadiusChange,
@@ -282,13 +290,13 @@ export function TerrainPanel({
   }
 
   return (
-    <Panel icon={Mountain} label="地形图层与雕刻">
+    <Panel icon={Mountain} label={initialPage==='sculpt'?'地形图层与雕刻':initialPage==='ecology'?'生态与林区':'程序化地形'}>
       <div className="terrain-status-bar" role="status">
         <span>{sourceLabel}</span>
         <span>r{revision}</span>
       </div>
 
-      {pending > 0 && (
+      {pending > 0 && (initialPage==='sculpt'||!data?.edit) && (
         <div className="terrain-pending-bar" role="region" aria-label="地形候选预览">
           <span>待应用候选：{pending} 格</span>
           <div className="terrain-btn-row">
@@ -304,9 +312,9 @@ export function TerrainPanel({
         </div>
       )}
 
-      {error && (
+      {!error&&conflict?.startsWith('圈地预览 · ') ? <p role="status" className="terrain-hint">{conflict}</p>:(error || conflict) && (
         <div className="terrain-error" role="alert">
-          {error}
+          {error || conflict}
         </div>
       )}
 
@@ -325,6 +333,7 @@ export function TerrainPanel({
         />
       </div>
 
+      {initialPage !== 'sculpt' ? <TerrainPanelAreas {...{data,capture,hit,box,initialPage,doc,onAction}} disabled={busy||pending>0} /> : <>
       <Foldout label="视口笔刷">
         <div className="terrain-tool-grid" role="group" aria-label="雕刻笔刷类型">
           {(Object.keys(TOOL_LABELS) as TerrainBrushTool[]).map((id) => (
@@ -400,7 +409,9 @@ export function TerrainPanel({
             }}
           />
         </Property>
-        <p className="terrain-hint">在三维视口拖动鼠标预览范围，松手生成候选；Esc 取消。</p>
+        <p className="terrain-hint">
+          在视口拖动雕刻，松手应用整笔。拖动中按 Esc 取消，完成后可撤销。{data?.edit&&'绿色填高，橙色挖低，红色表示需调整。'}
+        </p>
       </Foldout>
 
       <Foldout label="新建与筛选">
@@ -795,6 +806,7 @@ export function TerrainPanel({
           </div>
         </Foldout>
       )}
+      </>}
     </Panel>
   );
 }

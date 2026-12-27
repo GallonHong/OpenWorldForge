@@ -7,13 +7,16 @@ use owf_world::{
         Surface,
         layers::{
             Blend, Falloff, LayerNode, LayerOp, SmoothBrush, Stroke, StrokeSpace, TerrainObject,
-            changed_xz_regions, resolve_ops, sample_ops,
+            Trail, changed_xz_regions, resolve_ops, sample_ops,
         },
     },
     tools::{Box3i, Budget, ToolError},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+mod areas;
+mod guards;
+pub use areas::Area;
 
 const MAX_OBJECTS: usize = 128;
 const MAX_LAYERS: usize = 256;
@@ -93,6 +96,8 @@ pub struct TerrainObjectState {
 pub struct TerrainLayerState {
     pub id: u64,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub samples: Vec<[f64; 2]>,
     pub start: [f64; 2],
     pub end: [f64; 2],
     pub radius: f64,
@@ -123,6 +128,10 @@ pub struct TerrainDocument {
     pub objects: Vec<TerrainObjectState>,
     #[serde(default)]
     pub layers: Vec<TerrainLayerState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<Area>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<[i32; 2]>,
 }
 
 impl Default for TerrainDocument {
@@ -132,13 +141,18 @@ impl Default for TerrainDocument {
             next_id: 1,
             objects: Vec::new(),
             layers: Vec::new(),
+            areas: Vec::new(),
+            pins: Vec::new(),
         }
     }
 }
 
 impl TerrainDocument {
     pub fn is_empty(&self) -> bool {
-        self.objects.is_empty() && self.layers.is_empty()
+        self.objects.is_empty()
+            && self.layers.is_empty()
+            && self.areas.is_empty()
+            && self.pins.is_empty()
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -148,10 +162,11 @@ impl TerrainDocument {
         if self.objects.len() > MAX_OBJECTS || self.layers.len() > MAX_LAYERS {
             return Err("地形对象或图层数量超出上限");
         }
+        areas::validate(self)?;
         self.resolve_ops().map(|_| ())
     }
 
-    fn resolve_ops(&self) -> Result<Vec<LayerOp>> {
+    fn resolve_ops(&self) -> Result<Vec<LayerOp<'_>>> {
         let mut world_objects = Vec::with_capacity(self.objects.len());
         for obj in &self.objects {
             validate_name(&obj.name)?;
@@ -244,6 +259,18 @@ impl TerrainDocument {
                     .map_err(|_| "平滑笔触参数无效")?,
                 ),
             };
+            let op = if layer.samples.is_empty() {
+                op
+            } else {
+                if layer.samples.first() != Some(&layer.start)
+                    || layer.samples.last() != Some(&layer.end)
+                {
+                    return Err("地形路径首尾与采样不一致");
+                }
+                LayerOp::Trail(
+                    Trail::new(op, &layer.samples).map_err(|_| "地形路径坐标无效或超过 4096 点")?,
+                )
+            };
             world_layers.push(LayerNode {
                 op,
                 space: layer.space.into(),
@@ -273,6 +300,25 @@ pub enum TerrainTarget {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum TerrainAction {
+    PutArea {
+        area: Area,
+    },
+    DeleteArea {
+        id: u64,
+    },
+    Tree {
+        at: [i32; 2],
+        remove: bool,
+    },
+    Brush {
+        name: String,
+        samples: Vec<[f64; 2]>,
+        radius: f64,
+        strength: f64,
+        falloff: TerrainFalloff,
+        blend: TerrainBlend,
+        space: TerrainSpace,
+    },
     AddObject {
         name: String,
         start: [f64; 2],
@@ -371,11 +417,13 @@ impl TerrainStep {
 }
 
 pub(super) enum TerrainPlanResult {
+    Conflict(String),
     MetadataOnly(TerrainDocument),
     Preview {
         doc: TerrainDocument,
         patch: tools::Patch,
         destination: [[i32; 3]; 2],
+        impact: Option<String>,
     },
 }
 
@@ -506,6 +554,77 @@ fn apply_action_to_doc(
 ) -> Result<(TerrainDocument, bool)> {
     let mut next = current.clone();
     match action {
+        TerrainAction::PutArea { mut area } => {
+            if area.id == 0 {
+                area.id = next.next_id;
+                next.next_id = next.next_id.checked_add(1).ok_or("地形编号已达上限")?;
+                next.areas.push(area);
+            } else {
+                let slot = next
+                    .areas
+                    .iter_mut()
+                    .find(|a| a.id == area.id)
+                    .ok_or("区域已移除，请重新选择")?;
+                *slot = area;
+            }
+        }
+        TerrainAction::DeleteArea { id } => {
+            let index = next
+                .areas
+                .iter()
+                .position(|a| a.id == id)
+                .ok_or("区域已移除，请重新选择")?;
+            next.areas.remove(index);
+        }
+        TerrainAction::Tree { at, remove } => {
+            if remove {
+                let index = next
+                    .pins
+                    .iter()
+                    .position(|p| *p == at)
+                    .ok_or("未找到手种树")?;
+                next.pins.remove(index);
+            } else {
+                if next.pins.contains(&at) {
+                    return Err("此处已有手种树");
+                }
+                next.pins.push(at);
+            }
+        }
+        TerrainAction::Brush {
+            name,
+            samples,
+            radius,
+            strength,
+            falloff,
+            blend,
+            space,
+        } => {
+            if !(1..=4096).contains(&samples.len()) || !(0.5..=32.0).contains(&radius) {
+                return Err("地形笔刷须为 1 至 4096 点，半径 0.5 至 32");
+            }
+            if let TerrainSpace::Object { object_id } = space
+                && !next.objects.iter().any(|o| o.id == object_id && !o.locked)
+            {
+                return Err("山脊不存在或已锁定，请重新选择笔触空间");
+            }
+            let (mut doc, _) = apply_action_to_doc(
+                current,
+                TerrainAction::AddStroke {
+                    name,
+                    start: samples[0],
+                    end: samples[samples.len() - 1],
+                    radius,
+                    strength,
+                    falloff,
+                    blend,
+                    space,
+                },
+            )?;
+            doc.layers.last_mut().ok_or("未创建笔触")?.samples = samples;
+            doc.validate()?;
+            return Ok((doc, false));
+        }
         TerrainAction::SetLock { target, locked } => {
             match target {
                 TerrainTarget::Object { id } => {
@@ -630,6 +749,13 @@ fn apply_action_to_doc(
             if next.objects[idx].locked {
                 return Err("地形对象已锁定，请先解锁再删除");
             }
+            if next
+                .layers
+                .iter()
+                .any(|l| l.locked && l.space == (TerrainSpace::Object { object_id: id }))
+            {
+                return Err("仍有锁定的附着笔触，请先解锁");
+            }
             let anchor = next.objects[idx].start;
             next.objects.remove(idx);
             if detach_to_world {
@@ -638,6 +764,10 @@ fn apply_action_to_doc(
                         layer.space = TerrainSpace::World;
                         layer.start = [layer.start[0] + anchor[0], layer.start[1] + anchor[1]];
                         layer.end = [layer.end[0] + anchor[0], layer.end[1] + anchor[1]];
+                        for point in &mut layer.samples {
+                            point[0] += anchor[0];
+                            point[1] += anchor[1];
+                        }
                     }
                 }
             } else {
@@ -662,6 +792,7 @@ fn apply_action_to_doc(
             next.next_id = next.next_id.checked_add(1).ok_or("地形编号已达上限")?;
             next.layers.push(TerrainLayerState {
                 id,
+                samples: vec![],
                 name: name.trim().to_string(),
                 start,
                 end,
@@ -699,11 +830,27 @@ fn apply_action_to_doc(
             if let Some(n) = name {
                 layer.name = n.trim().to_string();
             }
+            if let (Some(s), Some(e)) = (start, end) {
+                let delta = [s[0] - layer.start[0], s[1] - layer.start[1]];
+                if (0..2).all(|i| (layer.end[i] + delta[i] - e[i]).abs() < 1e-7) {
+                    for p in &mut layer.samples {
+                        p[0] += delta[0];
+                        p[1] += delta[1];
+                    }
+                }
+            }
             if let Some(s) = start {
                 layer.start = s;
             }
             if let Some(e) = end {
                 layer.end = e;
+            }
+            if !layer.samples.is_empty() {
+                if layer.samples.len() == 1 && layer.start != layer.end {
+                    layer.samples.push(layer.end);
+                }
+                layer.samples[0] = layer.start;
+                *layer.samples.last_mut().unwrap() = layer.end;
             }
             if let Some(r) = radius {
                 layer.radius = r;
@@ -756,15 +903,106 @@ fn apply_action_to_doc(
     Ok((next, false))
 }
 
+pub(super) struct Guards<'a> {
+    pub manual: &'a BTreeSet<[i32; 3]>,
+    pub protected: Option<[[i32; 3]; 2]>,
+    pub streaming: bool,
+}
+
+#[derive(Serialize, Default)]
+pub struct Feedback {
+    /// World-space [x,z,old_ground,new_ground], sampled only for display.
+    pub columns: Vec<[i32; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+impl super::Editor {
+    pub(super) fn terrain_manual_cells(&self) -> BTreeSet<[i32; 3]> {
+        let mut manual = BTreeSet::new();
+        for eff in &self.effects[..self.history.cursor] {
+            if !eff.is_terrain {
+                manual.extend(eff.cells.iter().copied());
+            }
+        }
+        manual.extend(self.live_entities.keys().copied());
+        manual
+    }
+    pub fn terrain_feedback(
+        &self,
+        token: u64,
+        op: TerrainAction,
+    ) -> std::result::Result<Feedback, String> {
+        if self.token != token || self.pending.is_some() {
+            return Err("会话已变化或已有待应用候选".into());
+        }
+        if !matches!(op, TerrainAction::Brush { .. }) {
+            return Err("地形反馈只接受连续笔刷".into());
+        }
+        let manual = self.terrain_manual_cells();
+        let guards = Guards {
+            manual: &manual,
+            protected: self.history.protected,
+            streaming: self.stream.is_some(),
+        };
+        let mut feedback = Feedback::default();
+        let result = plan(
+            &self.base,
+            &self.current,
+            &self.history.terrain,
+            op,
+            guards,
+            [self.low, self.high],
+            Some(&mut feedback),
+        );
+        feedback.warning = match result {
+            Ok(TerrainPlanResult::Conflict(message)) => Some(message),
+            Err(message) => Some(message.to_string()),
+            _ => None,
+        };
+        if feedback.warning.is_some() {
+            feedback.columns.clear();
+        }
+        // Do not send a giant IPC packet to draw every column of a long trail.
+        let stride = feedback.columns.len().div_ceil(4096);
+        if stride > 1 {
+            feedback.columns = feedback.columns.into_iter().step_by(stride).collect();
+        }
+        Ok(feedback)
+    }
+}
+
 pub(super) fn plan_terrain(
     base: &Volume,
     current: &Volume,
     current_doc: &TerrainDocument,
     action: TerrainAction,
-    manual_cells: &BTreeSet<[i32; 3]>,
+    guards: Guards<'_>,
     low: i32,
     high: i32,
 ) -> Result<TerrainPlanResult> {
+    plan(
+        base,
+        current,
+        current_doc,
+        action,
+        guards,
+        [low, high],
+        None,
+    )
+}
+
+fn plan(
+    base: &Volume,
+    current: &Volume,
+    current_doc: &TerrainDocument,
+    action: TerrainAction,
+    guards: Guards<'_>,
+    [low, high]: [i32; 2],
+    mut feedback: Option<&mut Feedback>,
+) -> Result<TerrainPlanResult> {
+    let brush = matches!(&action, TerrainAction::Brush { .. });
+    let manual_cells = guards.manual;
     let (next_doc, metadata_only) = apply_action_to_doc(current_doc, action)?;
     if metadata_only {
         return Ok(TerrainPlanResult::MetadataOnly(next_doc));
@@ -772,18 +1010,70 @@ pub(super) fn plan_terrain(
 
     let ops_before = current_doc.resolve_ops()?;
     let ops_after = next_doc.resolve_ops()?;
+    let mut regions = changed_xz_regions(&ops_before, &ops_after);
+    let with_areas = areas::needed(current_doc, &next_doc, &regions)?;
+    let strict = brush
+        || with_areas
+        || guards.streaming
+        || ops_before
+            .iter()
+            .chain(&ops_after)
+            .any(|op| matches!(op, LayerOp::Trail(_)));
 
-    if ops_before == ops_after {
-        return Ok(TerrainPlanResult::MetadataOnly(next_doc));
+    let mut before = areas::Field::default();
+    let mut after = areas::Field::default();
+    if with_areas {
+        before = match areas::Field::build(current_doc, &ops_before, base) {
+            Ok(field) => field,
+            Err(reason) => return Ok(TerrainPlanResult::Conflict(reason)),
+        };
+        after = match areas::Field::build(&next_doc, &ops_after, base) {
+            Ok(field) => field,
+            Err(reason) => return Ok(TerrainPlanResult::Conflict(reason)),
+        };
+        for &p in &current_doc.pins {
+            if next_doc.pins.contains(&p) && before.surfaces.get(&p) != after.surfaces.get(&p) {
+                return Ok(TerrainPlanResult::Conflict(format!(
+                    "手种树 X {} Z {} 的树基受影响，请绕开或先移除",
+                    p[0], p[1]
+                )));
+            }
+        }
+        regions.extend(before.bounds);
+        if before.bounds != after.bounds {
+            regions.extend(after.bounds);
+        }
     }
-
-    let regions = changed_xz_regions(&ops_before, &ops_after);
     if regions.is_empty() {
         return Ok(TerrainPlanResult::MetadataOnly(next_doc));
     }
     let Some([wx0, wz0, wx1, wz1]) = world_xz_bounds(base) else {
         return Err("当前场景没有可雕刻的地形范围");
     };
+    if guards.streaming || (strict && base.source == "java") {
+        // Distant unchanged layers are not dependencies of a local stroke.
+        let (first, suffix) = owf_world::terrain::layers::unchanged_ends(&ops_before, &ops_after);
+        for op in ops_before[first..ops_before.len() - suffix]
+            .iter()
+            .chain(&ops_after[first..ops_after.len() - suffix])
+        {
+            let scope = op
+                .dependencies(Budget::new(1_048_576, MAX_CELLS))
+                .map_err(|_| "地形依赖范围过大，请分笔操作")?;
+            for [x, z] in scope {
+                if !(wx0..=wx1).contains(&x)
+                    || !(wz0..=wz1).contains(&z)
+                    || inspect_base_column(base, [x, z]).is_none()
+                {
+                    return Ok(TerrainPlanResult::Conflict(format!(
+                        "X {x} Z {z}（页 {} / {}）缺少可验证的地表，请补读附近区块。整笔未应用",
+                        x.div_euclid(16),
+                        z.div_euclid(16)
+                    )));
+                }
+            }
+        }
+    }
 
     let mut clipped_regions = Vec::new();
     for raw in regions {
@@ -802,11 +1092,20 @@ pub(super) fn plan_terrain(
     let smooth_pad_before: usize = ops_before.iter().map(LayerOp::apron_padding).sum();
     let smooth_pad_after: usize = ops_after.iter().map(LayerOp::apron_padding).sum();
     let [base_y_min, base_y_max] = world_y_bounds(base);
-    let water_state = BlockState::new("minecraft:water")
-        .unwrap()
-        .with_property("level", 0)
-        .unwrap();
-    let stone_state = BlockState::new("minecraft:stone").unwrap();
+    let bedrock = matches!(base.source, "bedrock" | "project_bedrock");
+    let water_state = if with_areas || bedrock {
+        areas::material(base, "minecraft:water")?
+    } else {
+        BlockState::new("minecraft:water")
+            .unwrap()
+            .with_property("level", 0)
+            .unwrap()
+    };
+    let stone_state = if bedrock {
+        areas::material(base, "minecraft:stone")?
+    } else {
+        BlockState::new("minecraft:stone").unwrap()
+    };
     let air_state = BlockState::air();
 
     let mut writes: Vec<(
@@ -815,6 +1114,7 @@ pub(super) fn plan_terrain(
         Option<owf_formats::structure::BedrockPaletteEntry>,
     )> = Vec::new();
     let mut visited_xz: BTreeSet<[i32; 2]> = BTreeSet::new();
+    let mut vegetation = 0;
     let mut dest_min = [i32::MAX; 3];
     let mut dest_max = [i32::MIN; 3];
 
@@ -823,7 +1123,7 @@ pub(super) fn plan_terrain(
         let depth = usize::try_from(max_z.abs_diff(min_z) + 1).map_err(|_| "地形深度溢出")?;
         let budget_for = |pad: usize| {
             let scanned = (width + 2 * (1 + pad)) * (depth + 2 * (1 + pad));
-            Budget::new(scanned.max(4096), MAX_CELLS)
+            Budget::new(scanned.clamp(4096, 1_048_576), MAX_CELLS)
         };
         let map_sample_err = |err: ToolError| match err {
             ToolError::ScanBudgetExceeded { .. } | ToolError::OutputBudgetExceeded { .. } => {
@@ -861,21 +1161,29 @@ pub(super) fn plan_terrain(
             if !visited_xz.insert([x, z]) {
                 continue;
             }
-            let Some(new_surf) = after_cell.surface else {
+            let Some(new_surf) = after.surfaces.get(&[x, z]).copied().or(after_cell.surface) else {
                 continue;
             };
             let Some(base_col) = inspect_base_column(base, [x, z]) else {
                 continue;
             };
-            let old_surf = tile_before
-                .as_ref()
-                .and_then(|t| t.get([x, z]))
-                .and_then(|c| c.surface)
+            let old_surf = before
+                .surfaces
+                .get(&[x, z])
+                .copied()
+                .or_else(|| {
+                    tile_before
+                        .as_ref()
+                        .and_then(|t| t.get([x, z]))
+                        .and_then(|c| c.surface)
+                })
                 .unwrap_or(base_col.surface);
 
             // Columns whose target surface did not change (e.g., corners, gaps, read-only halos)
             // must never be rewritten or checked for manual-block conflicts.
-            if old_surf == new_surf {
+            let old_tree = before.trees.get(&[x, z]);
+            let new_tree = after.trees.get(&[x, z]);
+            if old_surf == new_surf && old_tree == new_tree {
                 continue;
             }
 
@@ -885,6 +1193,11 @@ pub(super) fn plan_terrain(
             let old_w = old_surf.water();
             let new_g = new_surf.ground();
             let new_w = new_surf.water();
+            if let Some(report) = &mut feedback
+                && new_g != old_g
+            {
+                report.columns.push([x, z, old_g, new_g]);
+            }
 
             if !matches!(base.source, "demo" | "java")
                 && (new_g < base_y_min
@@ -898,7 +1211,12 @@ pub(super) fn plan_terrain(
             let old_top = old_w.map_or(old_g, |w| w.max(old_g));
             let new_top = new_w.map_or(new_g, |w| w.max(new_g));
             let y_lo = base_g.min(old_g).min(new_g);
-            let y_hi = base_top.max(old_top).max(new_top);
+            let surface_top = base_top.max(old_top).max(new_top);
+            let y_hi = [old_tree, new_tree]
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.keys().next_back().copied())
+                .fold(surface_top, i32::max);
 
             if y_lo < low || y_hi > high {
                 return Err("选区超出可见高度");
@@ -907,12 +1225,24 @@ pub(super) fn plan_terrain(
                 return Err("地形修改超出 512 格垂直预览跨度");
             }
 
+            if strict
+                && let Some(issue) = guards.check_column(base, [x, z], old_g, new_g, &base_col)
+            {
+                return Ok(issue);
+            }
             let restored_to_base = new_g == base_g && new_w == base_w;
             let is_grass_top = base_col.top_state.id() == "minecraft:grass_block";
             for y in y_lo..=y_hi {
+                let was_tree = old_tree.and_then(|t| t.get(&y));
+                let tree = new_tree.and_then(|t| t.get(&y));
+                if (old_surf == new_surf || y > surface_top) && was_tree == tree {
+                    continue;
+                }
                 let base_id = base.grid.get([x, y, z]).copied().unwrap_or(0);
                 let base_state = &base.states[base_id as usize];
-                let desired = if restored_to_base {
+                let desired = if let Some(tree) = tree {
+                    tree
+                } else if restored_to_base || y > surface_top {
                     base_state
                 } else if new_g > base_g {
                     if y < base_g {
@@ -956,6 +1286,8 @@ pub(super) fn plan_terrain(
                     }
                 } else if new_w.is_some_and(|w| y <= w) {
                     &water_state
+                } else if was_tree.is_some() || base_w.is_some_and(|w| y <= w) {
+                    &air_state
                 } else {
                     base_state
                 };
@@ -965,12 +1297,26 @@ pub(super) fn plan_terrain(
                 if existing_state == desired {
                     continue;
                 }
+                if strict
+                    && (tools::known(base, [x, y, z]).is_none()
+                        || manual_cells.contains(&[x, y, z])
+                        || guards.protected.is_some_and(|[a, b]| {
+                            (0..3).all(|i| (a[i]..=b[i]).contains(&[x, y, z][i]))
+                        }))
+                {
+                    return Ok(TerrainPlanResult::Conflict(format!(
+                        "X {x} Y {y} Z {z} 涉及保护、手改、实体或未载入格，操作未应用"
+                    )));
+                }
                 if manual_cells.contains(&[x, y, z]) || base.entity_cells.contains(&[x, y, z]) {
                     return Err("地形修改涉及手工建筑或实体格，已保留手工地物");
                 }
                 for (axis, v) in [x, y, z].into_iter().enumerate() {
                     dest_min[axis] = dest_min[axis].min(v);
                     dest_max[axis] = dest_max[axis].max(v);
+                }
+                if was_tree.is_some() || tree.is_some() {
+                    vegetation += 1;
                 }
                 writes.push(([x, y, z], desired.clone(), None));
                 if writes.len() > MAX_CELLS {
@@ -981,14 +1327,28 @@ pub(super) fn plan_terrain(
     }
 
     if writes.is_empty() {
+        if brush {
+            return Ok(TerrainPlanResult::Conflict(
+                "本次笔触没有改变方块，请检查笔刷强度与地表高度".into(),
+            ));
+        }
         return Ok(TerrainPlanResult::MetadataOnly(next_doc));
     }
 
     Box3i::new(dest_min, dest_max).map_err(|_| "地形影响范围无效")?;
+    let impact = with_areas.then(|| {
+        format!(
+            "圈地预览 · 地表与水体 {} 格 · 植被 {} 格 · 道路、建筑等非自然地表避让 {} 列",
+            writes.len() - vegetation,
+            vegetation,
+            after.avoided
+        )
+    });
     let patch = tools::Patch::from_bridge(writes, Vec::new())?;
     Ok(TerrainPlanResult::Preview {
         doc: next_doc,
         patch,
         destination: [dest_min, dest_max],
+        impact,
     })
 }

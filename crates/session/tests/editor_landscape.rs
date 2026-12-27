@@ -1,0 +1,381 @@
+//! Isolated in-memory Java windows, including negative elevations and a page seam.
+use owf_formats::Volume;
+use owf_session::editing::{Editor, streaming::Source};
+use owf_world::block::BlockState;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+fn source() -> Source {
+    Source {
+        source_id: "b".repeat(64),
+        name: "地形回归".into(),
+        bedrock: false,
+        data_version: 3465,
+    }
+}
+fn ground() -> Volume {
+    let mut base = Volume::new("java");
+    let stone = base
+        .register(BlockState::new("minecraft:stone").unwrap())
+        .unwrap();
+    for cx in [-1, 0] {
+        base.known_pages.insert([cx, -1, 0]);
+        for x in cx * 16..cx * 16 + 16 {
+            for z in 0..16 {
+                for y in -16..=-8 {
+                    base.put([x, y, z], stone).unwrap();
+                }
+            }
+        }
+    }
+    base
+}
+fn open(base: Volume) -> Editor {
+    Editor::world_window(None, source(), [0, 0], Some(base))
+        .unwrap()
+        .0
+}
+fn run(editor: &mut Editor, action: Value) -> Value {
+    let preview = editor
+        .run(editor.token(), serde_json::from_value(action).unwrap())
+        .unwrap();
+    serde_json::to_value(preview.edit.unwrap()).unwrap()
+}
+fn brush(path: Value) -> Value {
+    json!({"action":"terrain","op":{"op":"brush","name":"河岸护坡","samples":path,"radius":1,"strength":1,"falloff":"linear","space":{"kind":"world"},"blend":{"mode":"offset","amount":2}}})
+}
+fn cells(status: &Value) -> BTreeSet<[i32; 3]> {
+    status["worldProject"]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| serde_json::from_value(c[0].clone()).unwrap())
+        .collect()
+}
+
+#[test]
+fn bent_retraced_stroke_is_one_edit_and_survives_undo_redo_reload() {
+    let mut editor = open(ground());
+    let path = json!([[-4., 4.], [4., 4.], [4., 10.], [4., 4.]]);
+    let raised = run(&mut editor, brush(path.clone()));
+    assert_eq!(raised["revision"], 1, "{}", raised["warning"]);
+    assert_eq!(raised["pending"], 0);
+    assert_eq!(raised["terrain"]["layers"][0]["samples"], path);
+    let changed = cells(&raised);
+    assert_eq!(changed.len(), (9 + 6) * 2);
+    for y in [-7, -6] {
+        assert!(changed.contains(&[-1, y, 4]) && changed.contains(&[0, y, 4]));
+        assert!(changed.contains(&[4, y, 10]));
+        assert!(!changed.contains(&[0, y, 7]));
+    }
+    let archive = editor.export(editor.token()).unwrap();
+    let (mut reopened, view) = Editor::open(archive, i32::MIN, i32::MAX).unwrap();
+    assert_eq!(view.edit.unwrap().terrain.layers[0].samples.len(), 4);
+    let undone = run(&mut reopened, json!({"action":"undo"}));
+    assert!(cells(&undone).is_empty());
+    assert_eq!(undone["undo"], false);
+    assert_eq!(
+        cells(&run(&mut reopened, json!({"action":"redo"}))),
+        changed
+    );
+}
+
+#[test]
+fn gesture_conflicts_are_located_and_atomic() {
+    for (problem, reason) in [
+        ("foundation", "地基"),
+        ("tunnel", "空腔"),
+        ("door", "台阶"),
+        ("missing", "补读"),
+        ("entity", "实体"),
+        ("protected", "保护区"),
+    ] {
+        let mut base = ground();
+        match problem {
+            "foundation" => {
+                let id = base
+                    .register(BlockState::new("minecraft:oak_planks").unwrap())
+                    .unwrap();
+                base.put([4, -8, 5], id).unwrap();
+            }
+            "tunnel" => {
+                base.grid.remove([4, -10, 5]);
+            }
+            "door" => {
+                let id = base
+                    .register(BlockState::new("minecraft:oak_door").unwrap())
+                    .unwrap();
+                base.put([5, -7, 5], id).unwrap();
+            }
+            "missing" => {
+                base.known_pages.remove(&[0, -1, 0]);
+            }
+            "entity" => {
+                base.entity_cells.insert([4, -7, 5]);
+            }
+            _ => {}
+        }
+        let mut editor = open(base);
+        let mut revision = json!(0);
+        if problem == "protected" {
+            revision = run(
+                &mut editor,
+                json!({"action":"protect","min":[4,-7,5],"max":[4,-6,5]}),
+            )["revision"]
+                .clone();
+        }
+        let refused = run(&mut editor, brush(json!([[-5, 5], [4, 5]])));
+        assert_eq!(refused["revision"], revision, "{problem}");
+        assert_eq!(refused["pending"], 0);
+        assert!(cells(&refused).is_empty());
+        let message = refused["warning"].as_str().unwrap();
+        assert!(
+            message.contains('X') && message.contains('Z') && message.contains(reason),
+            "{problem} {message}"
+        );
+    }
+}
+
+#[test]
+fn off_path_manual_edits_remain_and_direct_hit_does_not_mutate_the_project() {
+    let mut editor = open(ground());
+    run(
+        &mut editor,
+        json!({"action":"preview","stroke":{"min":[0,-7,7],"max":[0,-7,7],"brush":{"id":"minecraft:gold_block"}}}),
+    );
+    run(&mut editor, json!({"action":"commit"}));
+    let raised = run(&mut editor, brush(json!([[-5, 4], [5, 4], [5, 10]])));
+    assert_eq!(raised["revision"], 2);
+    let previous = cells(&raised);
+    let conflict = run(&mut editor, brush(json!([[-5, 7], [0, 7]])));
+    assert!(conflict["warning"].as_str().unwrap().contains("手改"));
+    assert_eq!(conflict["revision"], 2);
+    assert_eq!(cells(&conflict), previous);
+    let undone = run(&mut editor, json!({"action":"undo"}));
+    assert_eq!(
+        undone["worldProject"]["changed"],
+        json!([[[0, -7, 7], "minecraft:gold_block"]])
+    );
+}
+
+#[test]
+fn oversize_and_empty_trails_are_rejected_before_history() {
+    let mut editor = open(ground());
+    for p in [vec![], vec![[0, 0]; 4097]] {
+        let action = serde_json::from_value(brush(json!(p))).unwrap();
+        assert!(editor.run(editor.token(), action).is_err());
+    }
+    let applied = run(&mut editor, brush(json!([[0, 7]])));
+    assert_eq!(applied["revision"], 1);
+    assert_eq!(cells(&applied).len(), 2);
+}
+
+#[test]
+fn live_feedback_matches_commit_but_never_mutates_or_survives_a_stale_token() {
+    let mut editor = open(ground());
+    let path = brush(json!([[-3, 5], [4, 5], [4, 9]]));
+    let op = || serde_json::from_value(path["op"].clone()).unwrap();
+    let token = editor.token();
+    let archive = editor.export(token).unwrap();
+    let report = editor.terrain_feedback(token, op()).unwrap();
+    assert!(report.warning.is_none());
+    assert_eq!(report.columns.len(), 12);
+    assert!(
+        report
+            .columns
+            .iter()
+            .all(|[_, _, a, b]| (*a, *b) == (-8, -6))
+    );
+    assert_eq!(editor.token(), token);
+    assert_eq!(archive, editor.export(token).unwrap());
+    let rejected = editor
+        .terrain_feedback(
+            token,
+            serde_json::from_value(brush(json!([[1, 2], [19, 2]]))["op"].clone()).unwrap(),
+        )
+        .unwrap();
+    assert!(rejected.columns.is_empty() && rejected.warning.unwrap().contains("补读"));
+    assert_eq!(editor.token(), token);
+    let applied = run(&mut editor, path.clone());
+    assert!(editor.terrain_feedback(token, op()).is_err());
+    let changed = cells(&applied);
+    assert_eq!(changed.len(), 24);
+    for [x, z, a, b] in report.columns {
+        for y in a + 1..=b {
+            assert!(changed.contains(&[x, y, z]));
+        }
+    }
+}
+
+fn area(recipe: Value) -> Value {
+    json!({"action":"terrain","op":{"op":"putArea","area":{"name":"河岸","seed":401,"feather":1,"outline":[[-9,2],[9,2],[9,14],[-9,14]],"recipe":recipe}}})
+}
+fn apply(editor: &mut Editor, action: Value) -> Value {
+    let preview = run(editor, action);
+    assert!(
+        preview["pending"].as_u64().unwrap() > 0,
+        "候选未生成：{}",
+        preview["warning"]
+    );
+    run(editor, json!({"action":"commit"}))
+}
+fn count(v: &Value, id: &str) -> usize {
+    v["worldProject"]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a[1].as_str().unwrap().starts_with(id))
+        .count()
+}
+
+#[test]
+fn editing_a_forest_replays_the_original_pin_and_cancel_leaves_no_new_forest() {
+    let mut editor = open(ground());
+    let p = apply(
+        &mut editor,
+        json!({"action":"terrain","op":{"op":"tree","at":[0,8],"remove":false}}),
+    );
+    assert_eq!(count(&p, "minecraft:oak_log"), 3);
+    let forest = area(json!({"kind":"forest","density":100}));
+    let pending = run(&mut editor, forest.clone());
+    assert!(
+        pending["pending"].as_u64().unwrap() > 0,
+        "{}",
+        pending["warning"]
+    );
+    let discarded = run(&mut editor, json!({"action":"cancel"}));
+    assert_eq!(cells(&p), cells(&discarded));
+    let full = apply(&mut editor, forest);
+    assert!(count(&full, "minecraft:oak_log") > 12);
+    let mut sparse = area(json!({"kind":"forest","density":0}));
+    sparse["op"]["area"]["id"] = json!(1);
+    let sparse = apply(&mut editor, sparse);
+    // The streaming overlay includes *every touched* coordinate, including
+    // original air restored when the previous forest was thinned.
+    assert_eq!(cells(&sparse), cells(&full));
+    let standing: Vec<_> = sparse["worldProject"]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c[1] != "minecraft:air")
+        .cloned()
+        .collect();
+    assert_eq!(standing, *p["worldProject"]["changed"].as_array().unwrap());
+    let blocked = run(&mut editor, brush(json!([[0, 8]])));
+    assert!(blocked["warning"].as_str().unwrap().contains("手种树"));
+    let archive = editor.export(editor.token()).unwrap();
+    let (mut editor, _) = Editor::open(archive, i32::MIN, i32::MAX).unwrap();
+    let undo = run(&mut editor, json!({"action":"undo"}));
+    assert_eq!(
+        undo["worldProject"]["changed"],
+        full["worldProject"]["changed"]
+    );
+    assert_eq!(undo["terrain"]["pins"], json!([[0, 8]]));
+    assert_eq!(undo["terrain"]["areas"][0]["recipe"]["density"], 100);
+}
+
+#[test]
+fn lake_uses_the_real_negative_world_datum_and_never_writes_a_low_bank() {
+    let mut editor = open(ground());
+    let high = run(
+        &mut editor,
+        area(json!({"kind":"lake","level":-6,"depth":2})),
+    );
+    assert!(high["warning"].as_str().unwrap().contains("低口"));
+    assert_eq!(high["revision"], 0);
+    let lake = apply(
+        &mut editor,
+        area(json!({"kind":"lake","level":-8,"depth":2})),
+    );
+    assert!(count(&lake, "minecraft:water") >= 216);
+    assert!(cells(&lake).iter().all(|p| p[1] <= -8));
+    let restored = apply(
+        &mut editor,
+        json!({"action":"terrain","op":{"op":"deleteArea","id":1}}),
+    );
+    assert_eq!(cells(&restored), cells(&lake));
+    assert_eq!(count(&restored, "minecraft:stone"), cells(&lake).len());
+}
+
+#[test]
+fn wooded_preset_combines_height_and_forestry_on_the_existing_world() {
+    let mut editor = open(ground());
+    let forest = apply(
+        &mut editor,
+        area(json!({"kind":"wooded","height":2,"density":100})),
+    );
+    assert!(count(&forest, "minecraft:stone") > 40);
+    assert!(count(&forest, "minecraft:oak_log") > 3);
+    let reserved = apply(&mut editor, area(json!({"kind":"reserve"})));
+    assert_eq!(count(&reserved, "minecraft:oak_log"), 0);
+    assert_eq!(
+        count(&reserved, "minecraft:stone"),
+        count(&forest, "minecraft:stone")
+    );
+    let undone = run(&mut editor, json!({"action":"undo"}));
+    assert_eq!(
+        undone["worldProject"]["changed"],
+        forest["worldProject"]["changed"]
+    );
+}
+
+#[test]
+fn moving_a_contour_restores_its_old_ground_and_respects_painted_changes() {
+    let mut editor = open(ground());
+    let mut hill = area(json!({"kind":"mountain","height":3}));
+    hill["op"]["area"]["outline"] = json!([[-10, 3], [-3, 3], [-3, 11], [-10, 11]]);
+    let first = apply(&mut editor, hill.clone());
+    assert!(count(&first, "minecraft:stone") >= 30);
+    hill["op"]["area"]["id"] = json!(1);
+    hill["op"]["area"]["outline"] = json!([[2, 3], [9, 3], [9, 11], [2, 11]]);
+    let second = apply(&mut editor, hill.clone());
+    for c in second["worldProject"]["changed"].as_array().unwrap() {
+        assert_eq!(
+            c[1],
+            if c[0][0].as_i64().unwrap() < 0 {
+                "minecraft:air"
+            } else {
+                "minecraft:stone"
+            }
+        );
+    }
+    let undo = run(&mut editor, json!({"action":"undo"}));
+    assert_eq!(
+        undo["worldProject"]["changed"],
+        first["worldProject"]["changed"]
+    );
+    apply(
+        &mut editor,
+        json!({"action":"preview","stroke":{"min":[5,-7,5],"max":[5,-7,5],"brush":{"id":"minecraft:gold_block"}}}),
+    );
+    let blocked = run(&mut editor, hill);
+    assert_eq!(blocked["pending"], 0);
+    assert!(blocked["warning"].as_str().unwrap().contains("手改"));
+    assert_eq!(count(&blocked, "minecraft:gold_block"), 1);
+    assert_eq!(
+        count(&blocked, "minecraft:stone"),
+        count(&first, "minecraft:stone")
+    );
+}
+
+#[test]
+fn bedrock_window_uses_native_tree_and_water_states() {
+    let mut base = ground();
+    base.source = "bedrock";
+    let s = Source {
+        bedrock: true,
+        ..source()
+    };
+    let mut editor = Editor::world_window(None, s, [0, 0], Some(base)).unwrap().0;
+    let tree = apply(
+        &mut editor,
+        json!({"action":"terrain","op":{"op":"tree","at":[0,8],"remove":false}}),
+    );
+    assert!(count(&tree, "minecraft:oak_leaves") + count(&tree, "minecraft:leaves") > 0);
+    run(&mut editor, json!({"action":"undo"}));
+    let lake = apply(
+        &mut editor,
+        area(json!({"kind":"lake","level":-8,"depth":2})),
+    );
+    assert_eq!(count(&lake, "minecraft:water"), cells(&lake).len());
+}

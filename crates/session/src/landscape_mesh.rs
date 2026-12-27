@@ -24,6 +24,10 @@ fn neighbour(i: usize, dx: isize, dz: isize) -> Option<usize> {
 
 fn trunk_top(i: usize, ground: i32) -> Option<i32> {
     let [x, _, z] = at(i, ground);
+    tree_top([x, z], ground)
+}
+
+pub(crate) fn tree_top([x, z]: [i32; 2], ground: i32) -> Option<i32> {
     ground.checked_add(3 + ((x ^ z) & 1))
 }
 
@@ -94,6 +98,10 @@ pub(super) fn resolve_details(
 }
 
 fn material(world: &mut Volume, id: &str) -> Result<u16, &'static str> {
+    world.register(java_material(id)?)
+}
+
+pub(crate) fn java_material(id: &str) -> Result<owf_world::block::BlockState, &'static str> {
     let mut state = default_material("java", id)
         .ok_or("规划材质未注册")?
         .state()?;
@@ -103,7 +111,7 @@ fn material(world: &mut Volume, id: &str) -> Result<u16, &'static str> {
             state.set_property(key, value).map_err(|_| "树叶属性无效")?;
         }
     }
-    world.register(state)
+    Ok(state)
 }
 
 /// Trunks are already complete. Each side branch touches the log directly.
@@ -116,33 +124,39 @@ fn canopy(
     leaves: u16,
 ) -> Result<(), &'static str> {
     world.put(at(root, top + 1), leaves)?;
-    for y in [top - 1, top] {
-        let mut branch = |dx, dz| -> Result<bool, &'static str> {
-            let Some(j) = neighbour(root, dx, dz) else {
-                return Ok(false);
-            };
-            let p = at(j, y);
-            let c = columns[j];
-            if c.reserved
-                || c.protected
-                || c.road
-                || c.surface.and_then(Surface::water).is_some()
-                || (columns[root].forest && !c.forest)
-            {
-                return Ok(false);
-            }
-            if let Some(id) = world.grid.get(p) {
-                return Ok(*id == leaves);
-            }
-            world.put(p, leaves)?;
-            Ok(true)
+    branches(top, |dx, dz, y| {
+        let Some(j) = neighbour(root, dx, dz) else {
+            return Ok(false);
         };
+        let p = at(j, y);
+        let c = columns[j];
+        if c.reserved
+            || c.protected
+            || c.road
+            || c.surface.and_then(Surface::water).is_some()
+            || (columns[root].forest && !c.forest)
+        {
+            return Ok(false);
+        }
+        if let Some(id) = world.grid.get(p) {
+            return Ok(*id == leaves);
+        }
+        world.put(p, leaves)?;
+        Ok(true)
+    })
+}
+
+pub(crate) fn branches(
+    top: i32,
+    mut put: impl FnMut(isize, isize, i32) -> Result<bool, &'static str>,
+) -> Result<(), &'static str> {
+    for y in [top - 1, top] {
         for (dx, dz) in CARDINAL {
-            if branch(dx, dz)? && y == top - 1 {
+            if put(dx, dz, y)? && y == top - 1 {
                 // Two lower corners share this arm. Overlapping trees may
                 // share leaves, never replace an occupied trunk or hillside.
                 for sign in [-1, 1] {
-                    branch(dx + sign * dz, dz + sign * dx)?;
+                    put(dx + sign * dz, dz + sign * dx, y)?;
                 }
             }
         }
