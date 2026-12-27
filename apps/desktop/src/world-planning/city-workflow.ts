@@ -23,6 +23,8 @@ export function toggleSource(plan: CityPlan, source: OptionalSource, assets: Cit
     if (!plan.streets.length) throw Error('没有手绘路线，不能关闭自动铺路。请返回地图画主路。');
     return { ...plan, mode: plan.mode === 'manual' ? ('semi' as const) : ('manual' as const) };
   }
+  if (plan.joint?.assets?.length || plan.joint?.program.some((r) => r.assetId))
+    throw Error('已有建筑绑定此版本，请在联合选址里先恢复白模。');
   if (plan.pins?.length) throw Error('仍有保留的商铺，请先取消保留。');
   if (!plan.assets.length && !assets.length) throw Error('请在右侧的「临街商铺」中绑定一个版本。');
   return { ...plan, assets: plan.assets.length ? [] : assets };
@@ -46,6 +48,11 @@ export function stageDetail(plan: CityPlan, map: CityPreview | undefined): Recor
     shops: map?.places?.length
       ? map.buildings.length + ' 栋 · ' + map.places.length + ' 处设施'
       : count(map?.buildings.length, '间店'),
-    entry: count(map?.buildings.filter((b) => b.path.length > 0).length, '条接路'),
+    entry: map?.joint
+      ? map.joint.objects.reduce(
+          (n, o) => n + o.doors.filter((d) => !d.reserved && d.path.length).length,
+          0,
+        ) + ' 处已接门位'
+      : count(map?.buildings.filter((b) => b.path.length > 0).length, '条接路'),
   };
 }

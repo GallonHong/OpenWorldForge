@@ -151,10 +151,13 @@ export function PlanMap({
     if (city) {
       const lot = target.dataset.lot;
       const road = target.dataset.road;
-      city.select(lot ? { lot } : road ? { road } : {});
-      const region = lot
-        ? preview?.city?.lots.find((l) => l.id === lot)?.regionId
-        : Number(target.dataset.region);
+      const { object, door } = target.dataset;
+      city.select(object ? { object, door, lot } : lot ? { lot } : road ? { road } : {});
+      const region = object
+        ? preview?.city?.joint?.objects.find((o) => o.id === object)?.regionId
+        : lot
+          ? preview?.city?.lots.find((l) => l.id === lot)?.regionId
+          : Number(target.dataset.region);
       if (
         region !== undefined &&
         regions.some((r) => r.kind === 'reserve' && r.id === region && r.enabled)

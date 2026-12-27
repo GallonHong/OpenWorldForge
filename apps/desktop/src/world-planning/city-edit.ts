@@ -8,9 +8,11 @@ import {
   type PlanPreview,
   type GridPoint,
   type CityPlan,
+  type JointBox,
   type CityStreet,
   type CityBuilding,
 } from '@owf/client';
+import { playerChange } from './joint-edit';
 import { toggleSource, visibleLayers, type OptionalSource, type Stage } from './city-workflow';
 export const modes = { auto: '全自动', semi: '半自动', manual: '手绘' };
 export const styles = {
@@ -24,6 +26,9 @@ export const layers = { streets: '道路', lots: '地块', buildings: '建筑', 
 export type CityLayers = Record<keyof typeof layers, boolean>;
 export interface CityFocus {
   road?: string;
+  object?: string;
+  door?: string;
+  journey?: string;
   place?: string;
   lot?: string;
   at?: GridPoint;
@@ -37,6 +42,7 @@ export interface CityMapState {
   streets: CityStreet[];
   pending: boolean;
   retained: Set<string>;
+  protected?: JointBox[];
   select: (focus: CityFocus) => void;
   add: (p: GridPoint) => void;
 }
@@ -124,22 +130,30 @@ export function useCity(
   const activeTrial = trial?.doc === doc && trial.plan === plan ? trial : undefined;
   const display = activeTrial?.preview ?? preview;
   const available = detached?.doc === doc ? detached.assets : [];
+  function change(next: CityPlan) {
+    setPending(playerChange(plan, next));
+  }
   function toggle(source: OptionalSource) {
     const next = toggleSource(plan, source, available);
     if (source === 'assets' && plan.assets.length) setDetached({ doc, assets: plan.assets });
-    setPending(next);
+    change(next);
     setFocus({});
   }
-  async function test() {
-    if (issueForCity(plan) || testing) return;
-    if (!doc.city && !pending) setPending(plan);
+  async function test(input?: CityPlan) {
+    const proposed = input ? playerChange(plan, input) : plan;
+    if (issueForCity(proposed) || testing) return;
+    if (input || (!doc.city && !pending)) setPending(proposed);
     setTrial(undefined);
     setTesting(true);
     try {
-      const data = await onPreview({ ...doc, city: plan });
-      setTrial({ doc, plan, preview: data });
+      const data = await onPreview({ ...doc, city: proposed });
+      setTrial({ doc, plan: proposed, preview: data });
     } catch (reason) {
-      setTrial({ doc, plan, error: reason instanceof Error ? reason.message : String(reason) });
+      setTrial({
+        doc,
+        plan: proposed,
+        error: reason instanceof Error ? reason.message : String(reason),
+      });
     } finally {
       setTesting(false);
     }
@@ -159,6 +173,20 @@ export function useCity(
   }
   function apply(next: CityPlan) {
     if (issueForCity(next)) return;
+    if (next.joint) {
+      if (next !== activeTrial?.plan) {
+        void test(next);
+        return;
+      }
+      const result = activeTrial.preview?.city;
+      if (
+        !result?.valid ||
+        !result.joint?.selected ||
+        result.joint.approvals.length ||
+        activeTrial.preview?.nature?.conflicts.length
+      )
+        return;
+    }
     setTrial(undefined);
     setPending(undefined);
     setDetached(undefined);
@@ -186,15 +214,15 @@ export function useCity(
   }
   function finish() {
     if (!sketch || sketch.points.length < 2) return;
-    setPending(finishStreet(plan, sketch));
+    change(finishStreet(plan, sketch));
     setSketch(undefined);
   }
   function register(regionId: number) {
-    if (doc.city)
-      setPending({ ...doc.city, zones: [...doc.city.zones, defaultCityZone(regionId)] });
+    if (doc.city) change({ ...doc.city, zones: [...doc.city.zones, defaultCityZone(regionId)] });
   }
   const map: CityMapState = {
     labels,
+    protected: plan.joint?.protected,
     retained: new Set(plan.pins?.map((p) => p.lotId)),
     show,
     focus,
@@ -218,7 +246,7 @@ export function useCity(
     trial: activeTrial,
     plan,
     pending,
-    change: setPending,
+    change,
     apply,
     remove,
     discard,

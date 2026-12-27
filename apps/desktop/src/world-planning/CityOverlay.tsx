@@ -1,5 +1,6 @@
 import { memo, useId } from 'react';
 import type { CityPreview, GridPoint, XYZ } from '@owf/client';
+import { uses, purposes } from './joint-edit';
 import { tierColor, tierNames } from './town-map';
 import type { CityMapState } from './city-edit';
 const line3 = (points: XYZ[]) => points.map(([x, , z]) => [x + 0.5, z + 0.5].join(',')).join(' ');
@@ -126,6 +127,20 @@ export const CityOverlay = memo(function CityOverlay({
             </circle>
           ),
       )}
+      {state?.protected?.map(([[x, , z], [a, , b]], i) => (
+        <rect
+          key={'keep-' + i}
+          x={x}
+          y={z}
+          width={a - x + 1}
+          height={b - z + 1}
+          fill="#f890ba"
+          fillOpacity={0.25}
+          stroke="#f890ba"
+          strokeWidth={0.35}
+        />
+      ))}
+      {data?.joint && <JointOverlay state={state} review={data.joint} />}
       {focus.at && (
         <circle className="city-focus" r={3.3} cx={focus.at[0] + 0.5} cy={focus.at[1] + 0.5} />
       )}
@@ -148,6 +163,101 @@ export function CitySketch({ state, hover }: { state: CityMapState; hover?: Grid
       {sketch.points.map(([x, z], i) => (
         <circle key={i} cx={x + 0.5} cy={z + 0.5} r={i === 0 ? 1.25 : 0.95} />
       ))}
+    </g>
+  );
+}
+function JointOverlay({
+  state,
+  review,
+}: {
+  state?: CityMapState;
+  review: NonNullable<CityPreview['joint']>;
+}) {
+  const current = review.objects.find(
+    (o) => o.id === state?.focus.object || o.lotId === state?.focus.lot,
+  );
+  const journey = review.routes.find((r) => r.id === state?.focus.journey);
+  const colors = { linked: '#51e8e4', direct: '#ffe85a', protected: '#f890ba', review: '#e5d1ff' };
+  return (
+    <g className="joint-map">
+      {state?.show.buildings !== false &&
+        review.objects.map((o) => {
+          const [[x, , z], [x1, , z1]] = o.bounds;
+          return (
+            <g key={o.id}>
+              <rect
+                aria-label={'联合建筑 · ' + uses[o.use]}
+                x={x}
+                y={z}
+                width={x1 - x + 1}
+                height={z1 - z + 1}
+                rx={0.36}
+                data-object={o.id}
+                data-level={o.level}
+                data-active={o === current}
+                data-locked={o.locked}
+                data-removed={o.state === 'removed'}
+              >
+                <title>
+                  {uses[o.use]} · {o.level === 'asset' ? '素材' : o.level + ' 白模'} ·{' '}
+                  {o.doors.length} 个入口
+                </title>
+              </rect>
+              {state?.labels && (
+                <text className="joint-callout" x={(x + x1 + 1) / 2} y={(z + z1 + 1) / 2 + 0.7}>
+                  {uses[o.use]}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      {state?.show.entrances !== false &&
+        review.objects.map((o) => (
+          <g key={o.id}>
+            {o.doors.map((d) => (
+              <g key={d.id}>
+                {!d.reserved && <polyline points={line3([d.at, ...d.path])} />}
+                <circle
+                  data-object={o.id}
+                  data-door={d.id}
+                  data-active={current === o && state?.focus.door === d.id}
+                  data-reserved={d.reserved}
+                  r={0.84}
+                  cx={d.at[0] + 0.5}
+                  cy={d.at[2] + 0.5}
+                >
+                  <title>
+                    {uses[o.use]} · {purposes[d.purpose]} · {d.at.join(', ')}
+                    {d.reserved ? '（预留）' : ''}
+                  </title>
+                </circle>
+              </g>
+            ))}
+          </g>
+        ))}
+      {current &&
+        state?.show.buildings &&
+        current.support.map(([x, y, z], i) => (
+          <rect key={i} x={x + 0.15} y={z + 0.15} width={0.7} height={0.7} fill="#b9a2f2">
+            <title>
+              支撑 {x}, {y}, {z}
+            </title>
+          </rect>
+        ))}
+      {review.affected.map(({ bounds: [[x, , z], [x1, , z1]], effect }, i) => (
+        <rect
+          className="joint-border"
+          stroke={colors[effect]}
+          key={i}
+          x={x - 0.35}
+          y={z - 0.35}
+          width={x1 - x + 1.7}
+          height={z1 - z + 1.7}
+        />
+      ))}
+      {journey && (
+        <polyline className="joint-path" data-path-id={journey.id} points={line3(journey.path)} />
+      )}
     </g>
   );
 }

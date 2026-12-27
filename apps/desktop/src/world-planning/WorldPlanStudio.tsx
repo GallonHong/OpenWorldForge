@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { Box, Grid3X3, Layers3, MountainSnow, RotateCcw, Undo2 } from 'lucide-react';
 import { Dialog, Separator, ToolButton } from '@owf/ui';
 import { createViewport, type LodStats, type View } from '@owf/viewport';
@@ -14,7 +14,9 @@ import {
   type AssetLibraryStore,
   type VoxelPreview,
 } from '@owf/client';
+import { ArtworkPacks } from '../BlockArtwork';
 import { WorldPlanner } from './WorldPlanner';
+import { uses, purposes } from './joint-edit';
 import { placeInfo } from './town-map';
 import './plan-scene.css';
 
@@ -68,6 +70,8 @@ function PlanScene({
   close: () => void;
   copy: (doc: PlanDocument) => Promise<void>;
 }) {
+  const packs = useContext(ArtworkPacks);
+  const [coverage, setCoverage] = useState('');
   const canvas = useRef<HTMLCanvasElement>(null);
   const viewport = useRef<Viewport | null>(null);
   const [lod, setLod] = useState(true);
@@ -108,6 +112,27 @@ function PlanScene({
       instance?.dispose();
     };
   }, [model]);
+  useEffect(() => {
+    const task = new AbortController();
+    const request = viewport.current?.applyPacks(packs, task.signal);
+    setCoverage(packs.length ? '正在加载贴图…' : '未启用资源包 · 示意色');
+    request
+      ?.then((report) => {
+        if (!task.signal.aborted && packs.length)
+          setCoverage(
+            report?.total
+              ? '贴图覆盖 ' +
+                  Math.floor((report.matched * 100) / report.total) +
+                  '%' +
+                  (report.matched < report.total ? ' · 缺失处用示意色' : '')
+              : '无匹配贴图 · 示意色',
+          );
+      })
+      .catch(() => {
+        if (!task.signal.aborted) setCoverage('贴图不可用 · 示意色');
+      });
+    return () => task.abort();
+  }, [packs, model]);
   function focusPlace(value: string) {
     const viewer = viewport.current;
     if (!viewer) return;
@@ -214,7 +239,8 @@ function PlanScene({
               </>
             )}
           </output>
-          <span>左键旋转 · Ctrl + 左键平移 · 滚轮缩放</span>
+          <output aria-label="规划贴图覆盖">{coverage}</output>
+          <span>Alt + 左键旋转 · 中键平移 · 滚轮缩放</span>
         </div>
         <div className="plan-scene-actions">
           <span role="status" className={message || reason ? 'plan-scene-warning' : undefined}>
@@ -272,6 +298,20 @@ export function WorldPlanStudio({
             doc,
             data,
             places: [
+              ...(report.city?.joint?.objects ?? [])
+                .filter((o) => o.state !== 'removed')
+                .flatMap((o) =>
+                  o.doors.map((d) => ({
+                    name:
+                      uses[o.use] +
+                      ' · ' +
+                      purposes[d.purpose] +
+                      '门 Y ' +
+                      d.at[1] +
+                      (d.reserved ? '（预留）' : ''),
+                    at: d.at,
+                  })),
+                ),
               ...(report.city?.places ?? []).map((p) => ({
                 name: placeInfo[p.kind].name,
                 at: p.at,

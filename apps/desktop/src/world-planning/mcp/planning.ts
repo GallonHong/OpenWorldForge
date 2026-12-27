@@ -70,6 +70,8 @@ function revise(name: string, args: Args, base: PlanDocument, map: PlanPreview, 
       throw Error('请用 plan_inspect 查询本次规划的地块');
     if (map.city?.joint?.objects.some((o) => o.lotId === args.lotId && o.locked))
       throw Error('该建筑已锁定');
+    if (map.city?.joint?.objects.some((o) => o.lotId === args.lotId))
+      throw Error('联合建筑请通过 plan_adjust 的 state 切换，拆除后仍须检查室外通路');
     if (city.pins?.some((pin) => pin.lotId === args.lotId))
       throw Error('该建筑已锁定，请先在面板解除保留');
     if (lot && next.nature?.locks.includes(lot.regionId)) throw Error('该地块所属分区已锁定');

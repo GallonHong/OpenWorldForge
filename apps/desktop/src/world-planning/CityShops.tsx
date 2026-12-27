@@ -84,8 +84,10 @@ export function CityShops({
     <Foldout label={'临街商铺 · ' + plan.assets.length + ' / 8'}>
       {!plan.assets.length && (
         <p>
-          绑定已确认入口的 Java
-          蓝图或添加示例小店。不绑定时仅修路、划地，并按「沿街设施」设置安排内置场所。
+          绑定已确认入口的 Java 蓝图或添加示例小店。
+          {plan.joint
+            ? '联合选址可先搭白模，再进入「替换素材与入口」指定版本。'
+            : '不绑定时仅修路、划地，并按「沿街设施」设置安排内置场所。'}
         </p>
       )}
       {plan.assets.map((asset, i) => (
@@ -110,6 +112,12 @@ export function CityShops({
             title="仅移除绑定，已保留的商铺请先解除保留"
             disabled={
               reading ||
+              plan.joint?.assets?.some(
+                (a) => a.assetId === asset.id && a.version === asset.version,
+              ) ||
+              plan.joint?.program.some(
+                (p) => p.assetId === asset.id && p.version === asset.version,
+              ) ||
               plan.pins?.some((p) => p.assetId === asset.id && p.version === asset.version)
             }
             onClick={() => change({ ...plan, assets: plan.assets.filter((a) => a !== asset) })}

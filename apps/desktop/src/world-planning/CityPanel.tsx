@@ -36,6 +36,8 @@ import {
   pinBuilding,
   unpin,
 } from './city-edit';
+import { uses } from './joint-edit';
+import { JointPanel } from './JointPanel';
 import { CityShops } from './CityShops';
 import { Integer } from './region-controls';
 import { TownPlaceList, TownDetail, TownGrade } from './TownLabels';
@@ -95,6 +97,7 @@ function CityReadout(props: Props) {
   const applied = e.trial?.preview ? e.plan : doc.city;
   if (!applied) return null;
   const selected = e.selected;
+  const jointObject = c.joint?.objects.find((o) => o.lotId === selected?.id);
   const place = c.places?.find(
     (p) => placeKey(p) === e.map.focus.place || (!!selected && p.lotId === selected.id),
   );
@@ -109,7 +112,11 @@ function CityReadout(props: Props) {
     building &&
     applied.assets.find((a) => a.id === building.assetId && a.version === building.version);
   const samples = applied.assets.filter(isTownHouse);
-  const gaps = c.lots.filter((l) => !c.buildings.some((b) => b.lotId === l.id));
+  const gaps = c.lots.filter(
+    (l) =>
+      !c.buildings.some((b) => b.lotId === l.id) &&
+      !c.joint?.objects.some((o) => o.lotId === l.id && o.state !== 'removed'),
+  );
   const index = Math.min(page, Math.max(0, gaps.length - 1));
   const current = gaps[index];
   function locate(i: number) {
@@ -227,7 +234,17 @@ function CityReadout(props: Props) {
           <p>
             占地 {selected.cells.length} 格 · 临街 {selected.frontage.length} 格
           </p>
-          {building ? (
+          {jointObject ? (
+            <p>
+              {uses[jointObject.use]} ·{' '}
+              {jointObject.state === 'removed'
+                ? '已拆除'
+                : jointObject.level === 'asset'
+                  ? '实际素材'
+                  : '白模'}
+              。请在「联合选址」调整位置、入口和拆除状态。
+            </p>
+          ) : building ? (
             <p>
               {asset?.name ?? builtInName(building.assetId, building.version) ?? '已放置商铺'}
               {asset && isTownHouse(asset) ? ' · 内置样板' : ''} · 第 {building.version} 版 · 转向{' '}
@@ -241,7 +258,7 @@ function CityReadout(props: Props) {
             </p>
           )}
           <div className="town-lot-actions">
-            {building && (
+            {building && !jointObject && (
               <ToolButton
                 icon={pinned ? Unlock : Lock}
                 label={pinned ? '取消保留' : '保留这栋'}
@@ -251,7 +268,7 @@ function CityReadout(props: Props) {
                 }
               />
             )}
-            {(building || omitted.includes(selected.id)) && (
+            {!jointObject && (building || omitted.includes(selected.id)) && (
               <ToolButton
                 icon={building ? LandPlot : RotateCcw}
                 label={building ? '这块留空' : '恢复这块商铺'}
@@ -261,6 +278,13 @@ function CityReadout(props: Props) {
                   (!omitted.includes(selected.id) && omitted.length >= 512)
                 }
                 onClick={() => e.apply(toggleLot(doc.city!, selected.id))}
+              />
+            )}
+            {jointObject && (
+              <ToolButton
+                label="查看联合建筑"
+                icon={MapPin}
+                onClick={() => e.map.select({ object: jointObject.id })}
               />
             )}
             <ToolButton label="取消选择" icon={Undo2} onClick={() => e.map.select({})} />
@@ -320,9 +344,11 @@ export function CityPanel(props: Props) {
     ));
   const staged = !!e.pending;
   const trial = e.trial?.preview;
-  const check = !!e.workflow || !!trial;
+  const joint = !!plan.joint;
+  const check = !!e.workflow || !!trial || joint;
   const canApply =
     (!check || (!!trial?.city?.valid && !trial.nature?.conflicts.length)) &&
+    (!joint || (!!trial?.city?.joint?.selected && !trial.city.joint.approvals.length)) &&
     !e.issue &&
     (staged || !doc.city);
   return (
@@ -332,10 +358,10 @@ export function CityPanel(props: Props) {
       aria-label="城市生成设置"
     >
       <div className="city-apply">
-        {e.workflow && (
+        {(e.workflow || joint) && (
           <ToolButton
             icon={Play}
-            label="试算流程"
+            label={joint ? '试排街区' : '试算流程'}
             disabled={!!e.issue || (!props.preview && !doc.city)}
             onClick={() => void e.test()}
           />
@@ -365,12 +391,23 @@ export function CityPanel(props: Props) {
           <small>正在读取商铺…</small>
         ) : e.issue ? (
           <small>{e.issue}</small>
+        ) : joint && staged ? (
+          <small>
+            {!trial
+              ? '先试排，核对接路和变化后应用。'
+              : trial.city?.joint?.approvals.length
+                ? '需先核对待确认的方块。'
+                : !canApply
+                  ? '有冲突，请查看原因或放弃调整。'
+                  : '可应用到独立草稿，整组可撤销。'}
+          </small>
         ) : e.workflow && staged ? (
           <small>{trial ? '这是试算结果，应用后可撤销。' : '先试算检查道路与商铺，再应用。'}</small>
         ) : (
           staged && <small>调整尚未应用，生成后可撤销。</small>
         )}
       </div>
+      <JointPanel editor={e} regionId={zone?.regionId} locked={locked} />
       <CityReadout {...props} />
       {!!plan.pins?.length && (
         <Foldout label={'保留原位 · ' + plan.pins.length}>
@@ -569,7 +606,14 @@ export function CityPanel(props: Props) {
                 label={zone ? '已加入规划' : '加入此分区'}
                 icon={Check}
                 active={!!zone}
-                title={zone ? '从城市规划中移除此区，保留轮廓' : '将该预留区加入城市规划'}
+                disabled={plan.joint?.program.some((p) => p.regionId === active.id)}
+                title={
+                  plan.joint?.program.some((p) => p.regionId === active.id)
+                    ? '此区参与联合选址，请先关闭联合选址'
+                    : zone
+                      ? '从城市规划中移除此区，保留轮廓'
+                      : '将该预留区加入城市规划'
+                }
                 onClick={() =>
                   patch({
                     zones: zone

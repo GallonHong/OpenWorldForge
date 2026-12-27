@@ -52,6 +52,7 @@ import { PlanMcp } from './mcp/PlanMcp';
 import { NatureTools } from './terrain-tools';
 import { CityFlow } from './CityFlow';
 import { CityPanel, CityLayerButtons } from './CityPanel';
+import { townJointExample, refreshJoint } from './joint-edit';
 import { useCity } from './city-edit';
 import './world-planner.css';
 
@@ -108,6 +109,11 @@ export function WorldPlanner({
   const busy = locked || !!city.pending;
   const conflict =
     preview?.nature?.conflicts[0] ??
+    (preview &&
+    doc.city?.joint &&
+    (!preview.city?.joint?.selected || preview.city.joint.approvals.length)
+      ? '联合方案仍待复核，请检查连接与差异。'
+      : undefined) ??
     (preview?.city?.valid === false ? '城市方案有冲突，请打开「城市生成」检查。' : undefined);
   const unsaved = doc !== saved || !!drawing || !!drag || !!city.pending || !!sketch;
   function switchTab(next: typeof tab) {
@@ -122,14 +128,16 @@ export function WorldPlanner({
         select(doc.regions.find((r) => r.enabled && r.kind === 'reserve')?.id);
     }
   }
-  function sampleCity(kind: 'manual' | 'auto' | 'bridge' | 'waterfront' | 'hillside') {
+  function sampleCity(kind: 'joint' | 'manual' | 'auto' | 'bridge' | 'waterfront' | 'hillside') {
     city.setWorkflow(false);
     const example =
-      kind === 'waterfront' || kind === 'hillside'
-        ? townExample(kind)
-        : kind === 'bridge'
-          ? bridgeExample()
-          : cityExample(true, kind);
+      kind === 'joint'
+        ? townJointExample()
+        : kind === 'waterfront' || kind === 'hillside'
+          ? townExample(kind)
+          : kind === 'bridge'
+            ? bridgeExample()
+            : cityExample(true, kind);
     city.setShow({ streets: true, lots: true, buildings: true, entrances: true });
     city.setLabels(true);
     city.discard();
@@ -177,6 +185,12 @@ export function WorldPlanner({
   }
   function commit(next: PlanDocument, id?: number) {
     reset();
+    if (
+      next.city?.joint &&
+      doc.city === next.city &&
+      (doc.regions !== next.regions || doc.nature !== next.nature || doc.seed !== next.seed)
+    )
+      next = { ...next, city: refreshJoint(next.city) };
     setHistory((s) => record(s, { doc: next, selection: id }));
   }
   function select(id?: number) {
@@ -338,6 +352,14 @@ export function WorldPlanner({
             ) : tab === 'city' ? (
               <>
                 <div className="town-samples" role="group" aria-label="推荐城镇">
+                  <ToolButton
+                    label="滨水山城"
+                    icon={Network}
+                    active={doc.regions[0]?.name === '滨水山城' && !!doc.city?.joint}
+                    disabled={busy}
+                    title="载入联合选址示例，替换当前草稿，可撤销"
+                    onClick={() => sampleCity('joint')}
+                  />
                   <ToolButton
                     label="渔港小镇"
                     icon={Anchor}
@@ -609,7 +631,9 @@ export function WorldPlanner({
                     ) : tab === 'city' ? (
                       <span>
                         {city.pending
-                          ? '正在调整。地图保留上次结果，点击「生成城市」生效。'
+                          ? city.plan.joint
+                            ? '地图保留上次结果，请先试排，再应用预览。'
+                            : '正在调整。地图保留上次结果，点击「生成城市」生效。'
                           : doc.city
                             ? waterfront
                               ? '滨水布局 · 没有合适水域时自动改为顺坡布局。点场所名查看用途。'
