@@ -135,6 +135,25 @@ struct NonCopyCell {
 }
 
 #[test]
+fn editor_snapshots_only_detach_written_pages_and_keep_negative_seams_independent() {
+    let mut original = SparseGrid::snapshotting();
+    original.insert([-1, 0, 0], 3);
+    original.insert([16, 0, 0], 7);
+    let mut trial = original.clone();
+    let same = |a: &SparseGrid<i32>, b: &SparseGrid<i32>, page| {
+        std::ptr::eq(a.slots(page).unwrap(), b.slots(page).unwrap())
+    };
+    assert!(same(&original, &trial, [-1, 0, 0]));
+    trial.insert([-1, 0, 0], 4);
+    assert!(!same(&original, &trial, [-1, 0, 0]));
+    assert_eq!(original.get([-1, 0, 0]), Some(&3));
+    assert_eq!(trial.remove([17, 0, 0]), None);
+    assert!(same(&original, &trial, [1, 0, 0]));
+    assert_eq!(original.remove([16, 0, 0]), Some(7));
+    assert_eq!(trial.get([16, 0, 0]), Some(&7));
+}
+
+#[test]
 fn sparse_grid_distinguishes_missing_from_explicit_air() {
     let mut grid: SparseGrid<u8> = SparseGrid::new();
     let coord = [-1, 16, -17];

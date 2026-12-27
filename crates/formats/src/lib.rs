@@ -60,7 +60,7 @@ impl Volume {
         Self {
             source,
             render_center: None,
-            grid: SparseGrid::new(),
+            grid: SparseGrid::snapshotting(),
             states: vec![BlockState::air()],
             counts: vec![0],
             ids: HashMap::new(),
@@ -69,7 +69,7 @@ impl Volume {
             java_entities: Default::default(),
             bedrock_entities: Default::default(),
             bedrock_versions: Default::default(),
-            extraction_losses: SparseGrid::new(),
+            extraction_losses: SparseGrid::snapshotting(),
             entity_cells: BTreeSet::new(),
             min: [i32::MAX; 3],
             max: [i32::MIN; 3],

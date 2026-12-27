@@ -6,6 +6,7 @@
 //! `x + 16 * z + 256 * y`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::{PAGE_EDGE, page_offset};
 
@@ -112,9 +113,54 @@ impl<T> Page<T> {
 /// assert_eq!(grid.remove([0, 0, 0]), Some(4u8));
 /// assert_eq!(grid.get([0, 0, 0]), None);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct SparseGrid<T> {
-    pages: HashMap<[i32; 3], Page<T>>,
+    pages: HashMap<[i32; 3], Arc<Page<T>>>,
+    // Only snapshotting() installs a copy-on-write function. Ordinary grids
+    // can still own and return values that do not implement Clone.
+    detach: Option<Detach<T>>,
+}
+type Detach<T> = fn(&mut Arc<Page<T>>) -> &mut Page<T>;
+
+impl<T: PartialEq> PartialEq for SparseGrid<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.pages == other.pages
+    }
+}
+impl<T: Eq> Eq for SparseGrid<T> {}
+
+impl<T: Clone> Clone for SparseGrid<T> {
+    fn clone(&self) -> Self {
+        let pages = if self.detach.is_some() {
+            self.pages.clone()
+        } else {
+            self.pages
+                .iter()
+                .map(|(&key, p)| (key, Arc::new((**p).clone())))
+                .collect()
+        };
+        Self {
+            pages,
+            detach: self.detach,
+        }
+    }
+}
+impl<T: Clone> SparseGrid<T> {
+    /// Snapshot clones initially share pages. Only writing a shared page
+    /// copies its slots. Used for editor history, mesh and candidate volumes.
+    pub fn snapshotting() -> Self {
+        Self {
+            pages: HashMap::new(),
+            detach: Some(Arc::make_mut),
+        }
+    }
+}
+
+fn writable<T>(page: &mut Arc<Page<T>>, detach: Option<Detach<T>>) -> &mut Page<T> {
+    match detach {
+        Some(copy) => copy(page),
+        None => Arc::get_mut(page).expect("ordinary grids never share their pages"),
+    }
 }
 
 impl<T> Default for SparseGrid<T> {
@@ -135,7 +181,7 @@ impl<T> SparseGrid<T> {
         if occupied == 0 {
             self.pages.remove(&page);
         } else {
-            self.pages.insert(page, Page { slots, occupied });
+            self.pages.insert(page, Arc::new(Page { slots, occupied }));
         }
     }
     /// Creates an empty sparse grid with no allocated pages.
@@ -151,6 +197,7 @@ impl<T> SparseGrid<T> {
     pub fn new() -> Self {
         Self {
             pages: HashMap::new(),
+            detach: None,
         }
     }
 
@@ -191,7 +238,11 @@ impl<T> SparseGrid<T> {
     /// ```
     pub fn insert(&mut self, at: [i32; 3], value: T) -> Option<T> {
         let (page_coord, index) = split(at);
-        let page = self.pages.entry(page_coord).or_insert_with(Page::new);
+        let page = self
+            .pages
+            .entry(page_coord)
+            .or_insert_with(|| Arc::new(Page::new()));
+        let page = writable(page, self.detach);
         let slot = &mut page.slots[usize::from(index)];
         let previous = slot.replace(value);
         if previous.is_none() {
@@ -219,6 +270,8 @@ impl<T> SparseGrid<T> {
     pub fn remove(&mut self, at: [i32; 3]) -> Option<T> {
         let (page_coord, index) = split(at);
         let page = self.pages.get_mut(&page_coord)?;
+        page.slots[usize::from(index)].as_ref()?;
+        let page = writable(page, self.detach);
         let previous = page.slots[usize::from(index)].take()?;
         page.occupied -= 1;
         if page.occupied == 0 {
