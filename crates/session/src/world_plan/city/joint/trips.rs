@@ -1,6 +1,7 @@
 //! Relative daily trips. Use the same source/destination demand for each
 //! proposal. Never count a blank reservation as a functioning business.
 use super::*;
+mod flows;
 
 pub(super) fn demand(role: Use) -> u32 {
     match role {
@@ -117,16 +118,11 @@ impl Trips<'_> {
         one.extend(two.cells.into_iter().skip(1));
         Some(one)
     }
-    fn customer(&mut self, o: &Object, review: &Review, metrics: &mut Metrics) -> Option<Route> {
+    fn customer(&mut self, o: &Object, door: &Door, review: &Review) -> Option<flows::Access> {
         let start = gateway(self.report, o.region_id)?;
-        let goal = *o
-            .doors
-            .iter()
-            .filter(|d| !d.reserved && d.purpose != Purpose::Freight)
-            .min_by_key(|d| d.at[1])?
-            .path
-            .first()?;
+        let goal = *door.path.first()?;
         let direct = self.path(start, goal)?;
+        let shortest = direct.len();
         let count = frontage(review, &direct);
         let mut best = (utility(&direct, count, count > 0), direct, count);
         for other in &review.objects {
@@ -157,23 +153,24 @@ impl Trips<'_> {
                 best = (score, via, fronts);
             }
         }
-        let amount = demand(o.role);
-        metrics.frontages += (best.2 as u32) * amount;
-        if best.2 > 0 {
-            metrics.plaza_trips += amount;
-        }
         let kind = if best.2 > 0 { "plaza" } else { "direct" };
-        let trip = link(
-            &o.id,
+        let extra = best.1.len().saturating_sub(shortest);
+        let weight = (u64::from(door.width) * 100_000 / (1 + exertion(&best.1))).max(1);
+        let mut route = link(
+            &format!("{}-{}-{}", o.id, door.id.len(), door.id),
             &format!("r{}-gateway", o.region_id),
             &o.id,
             kind,
             best.1,
-            amount,
+            0,
         );
-        metrics.walk += (trip.path.len() as u64 - 1) * u64::from(amount);
-        metrics.climb += u64::from(trip.climb) * u64::from(amount);
-        Some(trip)
+        route.door_id = Some(door.id.clone());
+        Some(flows::Access {
+            route,
+            fronts: best.2 as u32,
+            extra,
+            weight,
+        })
     }
     fn freight(&mut self, r: &Relation, o: &Object, review: &Review) -> Option<Route> {
         let gate = gateway(self.report, o.region_id)?;
@@ -231,14 +228,20 @@ impl Trips<'_> {
                 best = Some(path);
             }
         }
-        Some(link(
+        let mut route = link(
             &format!("delivery-{}", r.id),
             &o.id,
             "delivery-gate",
             "freight",
             best?,
-            6,
-        ))
+            0,
+        );
+        route.door_id = o
+            .doors
+            .iter()
+            .find(|d| route.path.first() == Some(&d.at))
+            .map(|d| d.id.clone());
+        Some(route)
     }
 }
 #[allow(clippy::too_many_arguments)]
@@ -257,12 +260,13 @@ pub(super) fn assess(
         budget,
         stop,
     };
+    flows::through(review, metrics);
     let mut reachable_shops = 0;
     for o in &review.objects {
         if stop.stopped() {
             return Err(CANCELLED.into());
         }
-        let amount = demand(o.role);
+        let amount = flows::daily(o);
         if amount == 0 {
             metrics.unknown += 1;
             continue;
@@ -271,15 +275,29 @@ pub(super) fn assess(
             metrics.unreachable += amount;
             continue;
         }
-        if let Some(trip) = trips.customer(o, review, metrics) {
-            metrics.reachable += amount;
-            if matches!(o.role, Use::Market | Use::Tavern | Use::Shop) {
-                reachable_shops += 1;
-            }
-            review.routes.push(trip);
-        } else {
+        let choices = o
+            .doors
+            .iter()
+            .filter(|d| {
+                !d.reserved
+                    && match o.role {
+                        Use::House => matches!(d.purpose, Purpose::Resident | Purpose::Public),
+                        _ => matches!(d.purpose, Purpose::Customer | Purpose::Public),
+                    }
+            })
+            .filter_map(|d| trips.customer(o, d, review))
+            .collect::<Vec<_>>();
+        if choices.is_empty() {
             metrics.unreachable += amount;
+            continue;
         }
+        metrics.reachable += amount;
+        if matches!(o.role, Use::Market | Use::Tavern | Use::Shop) {
+            reachable_shops += 1;
+        }
+        review
+            .routes
+            .extend(flows::assign(choices, amount, metrics));
     }
     let mut notes = vec![];
     let mut preference = 0;
@@ -392,6 +410,34 @@ pub(super) fn assess(
             notes.push(text.into());
         }
     }
+    // Register an observed delivery route even when the author did not
+    // explicitly mark it as required. An unmarked bay is never invented.
+    for o in &review.objects {
+        if o.state != State::Open
+            || !o
+                .doors
+                .iter()
+                .any(|d| !d.reserved && d.purpose == Purpose::Freight)
+            || spec
+                .relations
+                .iter()
+                .any(|r| r.object_id == o.id && r.kind == RelationKind::FreightOutside)
+        {
+            continue;
+        }
+        let silent = Relation {
+            id: format!("auto:{}", o.id),
+            object_id: o.id.clone(),
+            kind: RelationKind::FreightOutside,
+            required: false,
+            entrance_id: None,
+            side: None,
+        };
+        if let Some(r) = trips.freight(&silent, o, review) {
+            review.routes.push(r);
+        }
+    }
+    flows::deliveries(review, metrics);
     if stop.stopped() {
         return Err(CANCELLED.into());
     }
@@ -421,12 +467,14 @@ pub(super) fn assess(
         + i64::from(metrics.plaza_trips) * 8
         + preference * 250
         - i64::from(metrics.freight_crossings) * 14
+        - i64::from(metrics.freight_unserved) * 24
+        - (metrics.steep_steps as i64) / 3
         - (metrics.walk as i64 + metrics.climb as i64 * 2) / 6
         - i64::from(metrics.earthwork) * 2;
     notes.insert(
         0,
         format!(
-            "全天预计可达 {} 人次，未接通 {} 人次；{} 处商业入口可达，经公共平台 {} 人次。",
+            "全天预计可达 {} 人次，未接通 {} 人次。{} 处商业入口可达，经公共平台 {} 人次。",
             metrics.reachable, metrics.unreachable, reachable_shops, metrics.plaza_trips
         ),
     );

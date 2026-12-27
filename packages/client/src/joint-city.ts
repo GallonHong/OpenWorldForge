@@ -53,6 +53,12 @@ export type JointMetrics = {
   unknown: number;
   frontages: number;
   plazaTrips: number;
+  throughTrips: number;
+  indoorTrips: number;
+  freightTrips: number;
+  freightUnserved: number;
+  steepSteps: number;
+  detour: number;
   walk: number;
   climb: number;
   freightCrossings: number;
@@ -104,6 +110,7 @@ export type JointRoute = {
   to: string;
   kind: 'indoor' | 'outdoor' | 'removed' | 'freight' | 'plaza' | 'direct' | 'shortcut';
   path: XYZ[];
+  doorId?: string;
   climb: number;
   demand: number;
 };
@@ -337,7 +344,14 @@ export function isJointReview(r: JointReview) {
           o.doors.every((d) => xyz(d.at) && faces.includes(d.face) && d.path.every(xyz)),
       ) &&
       unique(r.routes, 512, (p) => p.id) &&
-      r.routes.every((p) => p.path.length > 0 && p.path.every(xyz) && Number.isFinite(p.demand)) &&
+      r.routes.every(
+        (p) =>
+          p.path.length > 0 &&
+          p.path.every(xyz) &&
+          Number.isSafeInteger(p.demand) &&
+          p.demand >= 0 &&
+          (p.doorId === undefined || id(p.doorId)),
+      ) &&
       r.relations.every(
         (p) =>
           id(p.id) && ['met', 'conflict', 'unknown'].includes(p.status) && (!p.at || xyz(p.at)),

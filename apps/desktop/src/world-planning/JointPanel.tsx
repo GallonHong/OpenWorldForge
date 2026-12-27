@@ -61,10 +61,19 @@ function Alternatives({ review, editor: e }: { review: JointReview; editor: City
                 可达 {m.reachable} · 未通 {m.unreachable} · 未知 {m.unknown}
               </div>
               <div>
-                沿街店面 {m.frontages} · 经广场 {m.plazaTrips} · 捷径 {m.shortcuts}
+                经过店面 {m.frontages} 人次 · 经广场 {m.plazaTrips} 人次 · 捷径 {m.shortcuts} 条
               </div>
               <div>
-                步行 {m.walk} · 爬升 {m.climb} · 货运交叉 {m.freightCrossings}
+                步行 {m.walk} 格 · 绕行 {m.detour} 格 · 爬升 {m.climb} 格 · 连续陡阶 {m.steepSteps}{' '}
+                级
+              </div>
+              <div>
+                公共穿行 {m.throughTrips} 人次 · 室内 {m.indoorTrips} · 室外{' '}
+                {m.throughTrips - m.indoorTrips}
+              </div>
+              <div>
+                送货 {m.freightTrips} 趟 · 未接通 {m.freightUnserved} 趟 · 与行人交叉{' '}
+                {m.freightCrossings} 格
               </div>
               <div>
                 挖填 {m.earthwork} · 保护区变化 {m.protectedChanges} · 外围变化 {m.unrelatedChanges}
@@ -372,6 +381,8 @@ function Routes({ review, editor: e }: { review: JointReview; editor: CityEditor
           >
             <b>{routeNames[r.kind]}</b> · {r.path.length - 1} 步 · 上升 {r.climb} 格 · 预计{' '}
             {r.demand}
+            {r.kind === 'freight' ? ' 趟' : ' 人次'}
+            {r.doorId && ' · ' + r.doorId}
             <small>
               {r.path[0]?.join(', ')} → {r.path.at(-1)?.join(', ')}
             </small>

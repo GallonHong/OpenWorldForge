@@ -158,6 +158,7 @@ pub(super) fn route(id: &str, kind: &'static str, path: Vec<Pos>, demand: u32) -
         from: format!("{id}-lower"),
         to: format!("{id}-upper"),
         kind,
+        door_id: None,
         path,
         climb,
         demand,

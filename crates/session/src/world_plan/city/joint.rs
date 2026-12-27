@@ -347,8 +347,25 @@ pub(super) fn solve(
                     return Err(error);
                 }
             };
-            if metrics.protected_changes != 0 || metrics.unrelated_changes != 0 {
-                return Err("方案超出保护范围".into());
+            // Judge every modified ground column and authored output, including
+            // trestles, sidewalks and manual strokes outside the road centre.
+            let changed = next
+                .iter()
+                .zip(cells.iter())
+                .enumerate()
+                .filter(|(_, (after, before))| after != before)
+                .map(|(i, _)| coord(i))
+                .chain(report.writes.keys().map(|&at| xz(at)));
+            let conflicts = changed
+                .filter(|&p| blocked(p) || index(p).is_some_and(|i| cells[i].protected))
+                .collect::<BTreeSet<_>>();
+            metrics.protected_changes = conflicts.len() as u32;
+            if let Some(&p) = conflicts.first() {
+                blocker = Some(p);
+                return Err(format!(
+                    "规划会覆盖 {} 列保留地形，请先核对位置 {p:?}",
+                    conflicts.len()
+                ));
             }
             report.joint = Some(review);
             Ok((report, next, metrics, score, why))

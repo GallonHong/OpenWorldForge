@@ -1,4 +1,5 @@
 use super::*;
+mod replay;
 pub(super) fn sample() -> Value {
     serde_json::from_str(include_str!(
         "../../../../../../contracts/world-joint.example.json"
@@ -82,6 +83,25 @@ fn freight_uses_a_distinct_curb_and_rechecks_its_actual_headroom() {
     assert_eq!(restricted["joint"]["relations"][3]["status"], "met");
     scoped["city"]["joint"]["relations"][3]["kind"] = json!("outdoor");
     assert!(compute(&scoped).is_err());
+    let mut repeated = v.clone();
+    repeated["city"]["joint"]["relations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"another-instruction","objectId":"r1-shop","kind":"freightOutside","required":true,
+        }));
+    let verified = city(&repeated);
+    let allocated = verified["joint"]["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["kind"] == "freight")
+        .map(|t| t["demand"].as_u64().unwrap())
+        .sum::<u64>();
+    assert_eq!(
+        allocated, 4,
+        "a second constraint must not duplicate supply traffic"
+    );
     let mut missing = v.clone();
     missing["city"]["joint"]["relations"][3]["entranceId"] = json!("not-marked");
     assert_eq!(compute(&missing).unwrap()["valid"], false);
@@ -94,6 +114,21 @@ fn harbor_geometry() {
     assert_eq!(joint["rules"], "owf-joint-2");
     let routes = joint["routes"].as_array().unwrap();
     assert_eq!(joint["alternatives"].as_array().unwrap().len(), 3);
+    let visitor_trips = routes
+        .iter()
+        .filter(|r| {
+            r["to"] == "r1-market" && matches!(r["kind"].as_str(), Some("plaza" | "direct"))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(visitor_trips.len(), 2);
+    assert_ne!(visitor_trips[0]["doorId"], visitor_trips[1]["doorId"]);
+    assert_eq!(
+        visitor_trips
+            .iter()
+            .map(|t| t["demand"].as_u64().unwrap())
+            .sum::<u64>(),
+        54
+    );
     let mut ends = vec![];
     for kind in ["indoor", "outdoor", "removed"] {
         let path = routes.iter().find(|r| r["kind"] == kind).unwrap()["path"]
@@ -103,6 +138,28 @@ fn harbor_geometry() {
         assert!(path.len() >= 10);
     }
     assert!(ends.windows(2).all(|w| w[0] == w[1]));
+    let through = routes
+        .iter()
+        .filter(|t| matches!(t["kind"].as_str(), Some("indoor" | "outdoor" | "removed")))
+        .map(|t| t["demand"].as_u64().unwrap())
+        .sum::<u64>();
+    assert_eq!(
+        through, 18,
+        "three independent proofs have one shared demand"
+    );
+    for a in joint["alternatives"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["valid"] == true)
+    {
+        let m = &a["metrics"];
+        assert_eq!(m["throughTrips"], through);
+        assert_eq!(
+            m["reachable"].as_u64().unwrap() + m["unreachable"].as_u64().unwrap(),
+            126
+        );
+    }
     assert!(
         joint["objects"]
             .as_array()
@@ -285,6 +342,18 @@ fn shutter_then_remove_the_hall_and_recheck_original_outside_addresses() {
                 .iter()
                 .any(|r| r["kind"] == "indoor")
         );
+        let active = if state == "removed" {
+            "removed"
+        } else {
+            "outdoor"
+        };
+        let outside = map["joint"]["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == active)
+            .unwrap();
+        assert_eq!(outside["demand"], 18);
         if state == "removed" {
             assert!(!map["joint"]["changes"].as_array().unwrap().is_empty());
         }
