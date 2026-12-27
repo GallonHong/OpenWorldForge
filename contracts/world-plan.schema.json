@@ -461,6 +461,7 @@
       "additionalProperties": false,
       "required": ["mode", "width", "zones", "streets", "assets"],
       "properties": {
+        "joint": { "$ref": "#/$defs/jointCity" },
         "mode": {
           "enum": ["auto", "semi", "manual"]
         },
@@ -550,6 +551,285 @@
           "streets": {
             "type": "array",
             "minItems": 1
+          }
+        }
+      }
+    },
+    "jointId": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+    },
+    "jointUse": {
+      "enum": ["market", "tavern", "house", "shop", "school", "station", "lookout", "unknown"]
+    },
+    "jointBuilding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "regionId", "use"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/jointId"
+        },
+        "regionId": {
+          "$ref": "#/$defs/u32"
+        },
+        "use": {
+          "$ref": "#/$defs/jointUse"
+        },
+        "anchor": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": -64,
+            "maximum": 63
+          }
+        },
+        "facing": {
+          "enum": ["-X", "+X", "-Z", "+Z"]
+        },
+        "assetId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "state": {
+          "enum": ["open", "closed", "removed"]
+        }
+      },
+      "dependentRequired": {
+        "assetId": ["version"],
+        "version": ["assetId"]
+      },
+      "if": {
+        "required": ["locked"],
+        "properties": {
+          "locked": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": ["anchor"]
+      }
+    },
+    "jointDoor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "local", "face", "purpose", "width", "height"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/jointId"
+        },
+        "local": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          }
+        },
+        "face": {
+          "enum": ["-X", "+X", "-Z", "+Z"]
+        },
+        "purpose": {
+          "enum": ["customer", "freight", "resident", "public"]
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 8
+        },
+        "streetId": {
+          "$ref": "#/$defs/jointId"
+        }
+      }
+    },
+    "jointBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "assetId", "version", "digest", "use", "entrances"],
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "assetId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9:_-]{1,128}$"
+        },
+        "use": {
+          "$ref": "#/$defs/jointUse"
+        },
+        "entrances": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/jointDoor"
+          }
+        }
+      }
+    },
+    "jointRelation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "objectId", "kind", "required"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/jointId"
+        },
+        "objectId": {
+          "$ref": "#/$defs/jointId"
+        },
+        "kind": {
+          "enum": ["lowerPier", "upperStreet", "freightOutside", "outdoor", "facePlaza"]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "entranceId": {
+          "$ref": "#/$defs/jointId"
+        },
+        "side": {
+          "enum": ["-X", "+X", "-Z", "+Z"]
+        }
+      }
+    },
+    "jointCity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "program"],
+      "properties": {
+        "local": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["strategy", "digest", "focus", "program"],
+          "properties": {
+            "strategy": { "enum": ["split", "realign", "terrace"] },
+            "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "focus": { "$ref": "#/$defs/jointId" },
+            "program": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 24,
+              "items": { "$ref": "#/$defs/jointBuilding" }
+            }
+          }
+        },
+        "version": {
+          "const": 1
+        },
+        "program": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 24,
+          "items": {
+            "$ref": "#/$defs/jointBuilding"
+          }
+        },
+        "assets": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/jointBinding"
+          }
+        },
+        "protected": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 64,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "prefixItems": [
+                {
+                  "type": "integer",
+                  "minimum": -64,
+                  "maximum": 63
+                },
+                {
+                  "type": "integer",
+                  "minimum": -2048,
+                  "maximum": 2048
+                },
+                {
+                  "type": "integer",
+                  "minimum": -64,
+                  "maximum": 63
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/jointRelation"
+          }
+        },
+        "selected": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["strategy", "digest"],
+          "properties": {
+            "strategy": {
+              "enum": ["split", "realign", "terrace"]
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        },
+        "approvals": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 24,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "digest"],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/jointId"
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
           }
         }
       }

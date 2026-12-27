@@ -1,0 +1,236 @@
+use super::*;
+fn sample() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../../../contracts/world-joint.example.json"
+    ))
+    .unwrap()
+}
+fn city(v: &Value) -> Value {
+    let out = compute(v).unwrap();
+    assert_eq!(out["valid"], true, "{}", out["joint"]["alternatives"]);
+    out
+}
+#[test]
+fn harbor_geometry() {
+    let v = sample();
+    let result = city(&v);
+    let joint = &result["joint"];
+    let routes = joint["routes"].as_array().unwrap();
+    assert_eq!(joint["alternatives"].as_array().unwrap().len(), 3);
+    let mut ends = vec![];
+    for kind in ["indoor", "outdoor", "removed"] {
+        let path = routes.iter().find(|r| r["kind"] == kind).unwrap()["path"]
+            .as_array()
+            .unwrap();
+        ends.push((path.first(), path.last()));
+        assert!(path.len() >= 10);
+    }
+    assert!(ends.windows(2).all(|w| w[0] == w[1]));
+    assert!(
+        joint["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["level"] == "L1" && o["doors"][0]["reserved"] == true)
+    );
+    assert!(
+        joint["relations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] == "met"),
+        "{}",
+        joint["relations"]
+    );
+    let _ = blueprint(doc(&v), &Stop::default()).unwrap();
+}
+fn fixture(sealed: bool) -> Value {
+    let mut d = sample();
+    let asset: Value = serde_json::from_str(include_str!(
+        "../../../../../../contracts/world-joint-assets.example.json"
+    ))
+    .unwrap();
+    let c = &mut d["city"];
+    c["assets"] = json!([asset["asset"]]);
+    c["joint"]["assets"] = json!([asset["meta"]]);
+    c["joint"]["program"][0]["assetId"] = asset["asset"]["id"].clone();
+    c["joint"]["program"][0]["version"] = json!(1);
+    if sealed {
+        let blocks = c["assets"][0]["blocks"].as_array_mut().unwrap();
+        blocks.extend([json!([1, 9, 10, 0]), json!([1, 10, 10, 0])]);
+    }
+    d
+}
+#[test]
+fn sealed_market_needs_fresh_approval_before_real_export() {
+    let original = fixture(true);
+    let result = city(&original);
+    let check = &result["joint"]["approvals"][0];
+    assert_eq!(check["cells"].as_array().unwrap().len(), 2);
+    assert_eq!(result["joint"]["changes"].as_array().unwrap().len(), 2);
+    assert!(
+        blueprint(doc(&original), &Stop::default())
+            .err()
+            .unwrap()
+            .contains("先核对")
+    );
+    let mut approved = original.clone();
+    approved["city"]["joint"]["approvals"] = json!([{"id":check["id"],"digest":check["digest"]}]);
+    blueprint(doc(&approved), &Stop::default()).unwrap();
+    let mut different = approved.clone();
+    different["seed"] = json!(63825);
+    let rejected = compute(&different).unwrap();
+    assert_eq!(rejected["valid"], false);
+    assert_eq!(original["city"]["assets"], approved["city"]["assets"]);
+    assert!(original["city"]["joint"].get("approvals").is_none());
+}
+#[test]
+fn no_guessing_another_door_or_ignoring_a_mandatory_relation() {
+    let mut d = fixture(false);
+    d["city"]["joint"]["assets"][0]["entrances"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let bad = compute(&d).unwrap();
+    assert_eq!(bad["valid"], false);
+    assert!(
+        bad["joint"]["relations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["status"] == "conflict" && r["at"].as_array().unwrap().len() == 3)
+    );
+    assert!(bad["issues"][0]["at"].is_array());
+    assert!(bad["joint"]["routes"].as_array().unwrap().is_empty());
+}
+#[test]
+fn stale_candidate_unsupported_recipe_and_wrong_permissions_are_refused() {
+    let mut v = fixture(false);
+    let spec = &mut v["city"]["joint"];
+    spec["selected"] = json!({"strategy":"split","digest":"0".repeat(64)});
+    assert!(compute(&v).unwrap_err().contains("重新比较"));
+    for kind in 0..6 {
+        let mut v = fixture(false);
+        let s = &mut v["city"]["joint"];
+        match kind {
+            0 => s["assets"][0]["entrances"][0]["face"] = json!("+Z"),
+            1 => s["assets"][0]["entrances"][1]["id"] = json!("lower"),
+            2 => s["assets"][0]["entrances"][0]["height"] = json!(9),
+            3 => s["protected"] = json!([[[0, 0, 0], [64, 5, 4]]]),
+            4 => s["program"][1]["id"] = json!("r1-market"),
+            _ => s["version"] = json!(99),
+        }
+        assert!(compute(&v).is_err());
+    }
+}
+fn action(v: &mut Value, old: &Value, n: usize, key: &str, value: Value) {
+    let preview = &old["joint"];
+    let selected = preview["alternatives"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == preview["selected"])
+        .unwrap();
+    let s = &mut v["city"]["joint"];
+    s["local"] = json!({"program":s["program"],"focus":s["program"][n]["id"],"strategy":selected["strategy"],"digest":preview["digest"]});
+    s["program"][n][key] = value;
+}
+#[test]
+fn local_adjustment_matches_actual_voxels_and_leaves_other_objects_untouched() {
+    let mut v = sample();
+    let before = city(&v);
+    let old = before["joint"]["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == "r1-tavern")
+        .unwrap();
+    let face = if old["doors"][0]["face"] == "+X" {
+        "-Z"
+    } else {
+        "+X"
+    };
+    action(&mut v, &before, 1, "facing", json!(face));
+    let solved = city(&v);
+    let new = &solved["joint"];
+    let changes = new["changes"].as_array().unwrap();
+    assert!(!changes.is_empty());
+    assert!(
+        changes
+            .iter()
+            .all(|v| v["owner"] == "r1-tavern" && v["before"] != v["after"])
+    );
+    assert_eq!(new["alternatives"][0]["metrics"]["unrelatedChanges"], 0);
+    let in_use = new["objects"].as_array().unwrap();
+    for o in before["joint"]["objects"].as_array().unwrap() {
+        let after = in_use.iter().find(|n| n["id"] == o["id"]).unwrap();
+        if o["id"] != "r1-tavern" {
+            assert_eq!(o, after);
+        } else {
+            assert_eq!(after["doors"][0]["face"], face);
+            assert_eq!(after["origin"], old["origin"]);
+        }
+    }
+    let mut bad = v.clone();
+    bad["city"]["joint"]["program"][2]["state"] = json!("removed");
+    assert!(compute(&bad).unwrap_err().contains("同一建筑"));
+    bad = v.clone();
+    bad["seed"] = json!(1234);
+    assert!(compute(&bad).is_err());
+}
+#[test]
+fn shutter_then_remove_the_hall_and_recheck_original_outside_addresses() {
+    let mut v = sample();
+    let mut map = city(&v);
+    let route = |m: &Value| {
+        m["joint"]["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["kind"] == "outdoor")
+            .unwrap()["path"]
+            .clone()
+    };
+    let original = route(&map);
+    for state in ["closed", "removed"] {
+        action(&mut v, &map, 0, "state", json!(state));
+        map = city(&v);
+        let back = route(&map);
+        assert_eq!(original[0], back[0]);
+        assert_eq!(
+            original.as_array().unwrap().last(),
+            back.as_array().unwrap().last()
+        );
+        assert!(
+            !map["joint"]["routes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["kind"] == "indoor")
+        );
+        if state == "removed" {
+            assert!(!map["joint"]["changes"].as_array().unwrap().is_empty());
+        }
+    }
+}
+#[test]
+fn compiled_mesh_fails_when_the_stair_or_door_is_physically_blocked() {
+    let stop = Stop::default();
+    let solution = PlanCache::default().solve(doc(&sample()), &stop).unwrap();
+    let volume = solution.volume(&stop).unwrap();
+    let report = solution.city.unwrap();
+    let views = report.joint.as_ref().unwrap();
+    let (upper, stairs) = {
+        let info = serde_json::to_value(views).unwrap();
+        let top: Pos =
+            serde_json::from_value(info["objects"][0]["doors"][1]["at"].clone()).unwrap();
+        let path: Vec<Pos> = serde_json::from_value(info["routes"][0]["path"].clone()).unwrap();
+        (top, path)
+    };
+    let mut cut = volume.clone();
+    cut.grid.remove(stairs[stairs.len() / 2]);
+    assert!(joint::verify_final(views, &cut, &stop).is_err());
+    let mut blocked = volume;
+    blocked.grid.insert([upper[0], upper[1] + 1, upper[2]], 1);
+    assert!(joint::verify_final(views, &blocked, &stop).is_err());
+}

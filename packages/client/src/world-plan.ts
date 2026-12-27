@@ -15,7 +15,7 @@ import { isPlanNature, isNaturePreview, type PlanNature, type NaturePreview } fr
 import { isCityPlan, isCityPreview, type CityPlan, type CityPreview } from './city-plan';
 export * from './plan-nature';
 export * from './city-plan';
-export { readCityAsset } from './city-asset';
+export * from './city-asset';
 
 // Region vertices are integral grid edges. +X is east, +Z south.
 export type GridPoint = [number, number];

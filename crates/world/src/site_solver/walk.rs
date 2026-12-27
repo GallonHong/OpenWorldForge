@@ -189,8 +189,25 @@ impl Network {
         budget: &mut usize,
         stop: impl Fn() -> bool,
     ) -> Result<Path, Error> {
-        self.accessible(a, user)?;
-        self.accessible(b, user)?;
+        self.path_where(a, b, user, budget, stop, |_| true)
+    }
+    /// A role-specific exclusion such as a pedestrian plaza. Both endpoints
+    /// are checked too. Never treat an excluded endpoint as a viable trip.
+    pub fn path_where(
+        &self,
+        a: Point,
+        b: Point,
+        user: Traveller,
+        budget: &mut usize,
+        stop: impl Fn() -> bool,
+        admit: impl Fn(Point) -> bool,
+    ) -> Result<Path, Error> {
+        for p in [a, b] {
+            self.accessible(p, user)?;
+            if !admit(p) {
+                return Err(failure(p, "路线端点位于避让区"));
+            }
+        }
         let mut best = BTreeMap::from([(a, (0u32, a))]);
         let mut queue = BinaryHeap::from([Reverse((0u32, a))]);
         let mut nearest = (distance(a, b), a);
@@ -238,7 +255,10 @@ impl Network {
             for dir in DIRS {
                 for dy in [0, 1, -1] {
                     let Some(q) = add(p, dir, dy) else { continue };
-                    if !self.nodes.contains_key(&q) || self.allowed_step(p, q, user).is_err() {
+                    if !self.nodes.contains_key(&q)
+                        || !admit(q)
+                        || self.allowed_step(p, q, user).is_err()
+                    {
                         continue;
                     }
                     let next = cost

@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "seed": 1898,
+  "regions": [
+    {
+      "id": 1,
+      "name": "滨水山城",
+      "kind": "reserve",
+      "enabled": true,
+      "boundary": "exact",
+      "deviation": 0,
+      "feather": 0,
+      "seed": 1899,
+      "height": 30,
+      "level": 64,
+      "depth": 7,
+      "density": 30,
+      "outer": [
+        [-16, -56],
+        [59, -56],
+        [59, 56],
+        [-16, 56]
+      ],
+      "holes": []
+    }
+  ],
+  "city": {
+    "mode": "auto",
+    "width": 5,
+    "assets": [],
+    "streets": [],
+    "zones": [
+      {
+        "regionId": 1,
+        "style": "waterfront",
+        "spacing": 28,
+        "lotWidth": 8,
+        "depth": 9,
+        "paving": "town",
+        "landmarks": true
+      }
+    ],
+    "joint": {
+      "version": 1,
+      "program": [
+        {
+          "id": "r1-market",
+          "regionId": 1,
+          "use": "market"
+        },
+        {
+          "id": "r1-tavern",
+          "regionId": 1,
+          "use": "tavern"
+        },
+        {
+          "id": "r1-house",
+          "regionId": 1,
+          "use": "house"
+        },
+        {
+          "id": "r1-shop",
+          "regionId": 1,
+          "use": "shop"
+        }
+      ],
+      "relations": [
+        {
+          "id": "outside",
+          "objectId": "r1-market",
+          "kind": "outdoor",
+          "required": true
+        },
+        {
+          "id": "upper",
+          "objectId": "r1-market",
+          "kind": "upperStreet",
+          "required": true
+        },
+        {
+          "id": "waterside",
+          "objectId": "r1-market",
+          "kind": "lowerPier",
+          "required": false
+        }
+      ]
+    }
+  }
+}

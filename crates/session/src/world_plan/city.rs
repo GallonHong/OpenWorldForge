@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod bridge;
+mod joint;
+pub(super) use joint::local;
 mod landmarks;
 mod lots;
 pub(super) use lots::FitCache;
@@ -41,9 +43,13 @@ type Pos = [i32; 3];
 const MAX_OPS: Budget = Budget::new(4_194_304, 65_536);
 const DIRS: [Point; 4] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct City {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    joint: Option<joint::Spec>,
+    #[serde(skip)]
+    guidance: Option<joint::Guidance>,
     mode: Mode,
     zones: Vec<Zone>,
     streets: Vec<Stroke>,
@@ -55,7 +61,7 @@ pub(super) struct City {
     width: u8,
 }
 
-#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Pin {
     lot_id: String,
@@ -64,7 +70,7 @@ struct Pin {
     rotation: u16,
     origin: Pos,
 }
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Mode {
     Auto,
@@ -72,7 +78,7 @@ enum Mode {
     Manual,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Zone {
     region_id: u32,
@@ -84,7 +90,7 @@ struct Zone {
     #[serde(default)]
     landmarks: bool,
 }
-#[derive(Deserialize, Copy, Clone, Eq, PartialEq)]
+#[derive(Serialize, Deserialize, Copy, Clone, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Style {
     Grid,
@@ -92,7 +98,7 @@ enum Style {
     Hillside,
     Oldtown,
 }
-#[derive(Deserialize, Copy, Clone)]
+#[derive(Serialize, Deserialize, Copy, Clone)]
 #[serde(rename_all = "lowercase")]
 enum Paving {
     Town,
@@ -100,7 +106,7 @@ enum Paving {
     Brick,
     Gravel,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stroke {
     id: u32,
@@ -167,6 +173,10 @@ struct Issue {
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Report {
+    #[serde(skip)]
+    guidance: Option<joint::Guidance>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    joint: Option<joint::Review>,
     streets: Vec<Street>,
     road_cells: BTreeSet<Point>,
     junctions: Vec<Pos>,
@@ -225,12 +235,18 @@ impl Report {
                 .map(|i| i.message.clone())
                 .unwrap_or("街区有未解决的冲突".into()));
         }
+        if self.joint.as_ref().is_some_and(|j| j.awaiting_approval()) {
+            return Err("部分入口需要改动建筑内部，请先核对方块差异。原草稿保持不变。".into());
+        }
         for (&at, state) in &self.writes {
             if stop.stopped() {
                 return Err(CANCELLED.into());
             }
             let id = volume.register(state.clone())?;
             volume.put(at, id)?;
+        }
+        if let Some(review) = &self.joint {
+            joint::verify_final(review, volume, stop)?;
         }
         // Check the final voxel result, not merely a route in the 2D projection.
         for (&at, row) in &self.deck {
@@ -315,6 +331,21 @@ pub(super) fn plan(
     cache: &mut FitCache,
     stop: &Stop,
 ) -> Result<Report, String> {
+    if let Some(spec) = cfg.joint.take() {
+        return joint::solve(cfg, spec, seed, areas, cells, &protect, cache, stop);
+    }
+    plan_base(cfg, seed, areas, cells, &protect, cache, stop)
+}
+
+fn plan_base(
+    mut cfg: City,
+    seed: u32,
+    areas: &[Compiled],
+    cells: &mut [LandscapeColumn],
+    protect: &dyn Fn(Point) -> bool,
+    cache: &mut FitCache,
+    stop: &Stop,
+) -> Result<Report, String> {
     if cfg.zones.is_empty()
         || cfg.zones.len() > 12
         || cfg.streets.len() > 32
@@ -365,6 +396,7 @@ pub(super) fn plan(
         return Err("手绘路线需有 2 至 64 个有效点，连续点不能重复".into());
     }
     let mut report = Report {
+        guidance: cfg.guidance.clone(),
         valid: true,
         ..Default::default()
     };
@@ -437,7 +469,9 @@ pub(super) fn plan(
     }
     let ground = snapshot(seed, &next, &protect, stop)?;
     lots::divide(&owners, &ground, &mut report, stop)?;
-    lots::populate(&cfg, shops, &ground, &mut next, &mut report, cache, stop)?;
+    if cfg.guidance.is_none() || !cfg.pins.is_empty() {
+        lots::populate(&cfg, shops, &ground, &mut next, &mut report, cache, stop)?;
+    }
     for pin in &cfg.pins {
         if !report.buildings.iter().any(|b| {
             b.lot_id == pin.lot_id

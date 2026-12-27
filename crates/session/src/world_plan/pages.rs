@@ -200,7 +200,13 @@ impl PlanCache {
         }
         // Only pristine source pages belong in the cache. A moved street must
         // reveal its underlying terrain instead of reusing yesterday's asphalt.
-        let city = city
+        let prior = city
+            .as_ref()
+            .map(city::local::reference)
+            .transpose()?
+            .flatten();
+        let reference_cells = prior.as_ref().map(|_| cells.clone());
+        let mut city = city
             .map(|cfg| {
                 city::plan(
                     cfg,
@@ -213,7 +219,8 @@ impl PlanCache {
                 )
             })
             .transpose()?;
-        let nature = nature::apply(nature, &mut cells, stop)?;
+        let setup = nature;
+        let nature = nature::compose(setup.as_ref(), &mut cells, stop)?;
         stats.painted = cells.iter().filter(|c| c.material.is_some()).count();
         stats.trees = cells.iter().filter(|c| c.tree).count();
         if areas
@@ -226,6 +233,36 @@ impl PlanCache {
                 crate::landscape_mesh::resolve_details(&mut cells, || stop.stopped())?;
             stats.plants = Some(plants);
             stats.decorations = Some(decorations);
+        }
+        if let (Some((source, focus)), Some(mut previous), Some(report)) =
+            (prior, reference_cells, &mut city)
+            && report.valid
+            && !city::local::pending(report)
+        {
+            let reference = city::plan(
+                source,
+                seed,
+                &areas,
+                &mut previous,
+                |p| nature::protected(&setup, p),
+                &mut city::FitCache::default(),
+                stop,
+            )?;
+            if !reference.valid {
+                return Err("此前的街区无法重新验证，请恢复上一份有效草稿".into());
+            }
+            let old_nature = nature::compose(setup.as_ref(), &mut previous, stop)?;
+            if areas
+                .iter()
+                .any(|a| a.graph.as_ref().is_some_and(|g| g.has_details()))
+            {
+                crate::landscape_mesh::resolve_details(&mut previous, || stop.stopped())?;
+            }
+            let mut old = nature::volume(&previous, old_nature.as_ref(), stop)?;
+            reference.construct(&mut old, stop)?;
+            let mut new = nature::volume(&cells, nature.as_ref(), stop)?;
+            report.construct(&mut new, stop)?;
+            city::local::validate(reference, report, &focus, old, new, stop)?;
         }
         let mut state = self.0.lock().map_err(|_| UNAVAILABLE)?;
         if stop.stopped() || state.ticket != ticket {

@@ -1,4 +1,7 @@
 import { townHouses, isTownHouse } from './town-houses';
+import { isJointReview, isJointSpec, type JointSpec, type JointReview } from './joint-city';
+import { isCityAssetMeta } from './city-asset';
+export * from './joint-city';
 export { isTownHouse };
 import fixture from '../../../contracts/world-city.example.json';
 import type { GridPoint, PlanDocument, PlanRegion } from './world-plan';
@@ -33,6 +36,7 @@ export interface CityAsset {
 }
 export type CityPin = Pick<CityBuilding, 'lotId' | 'assetId' | 'version' | 'origin' | 'rotation'>;
 export interface CityPlan {
+  joint?: JointSpec;
   pins?: CityPin[];
   mode: 'auto' | 'semi' | 'manual';
   zones: CityZone[];
@@ -100,6 +104,7 @@ function validGrade(g: StreetGrade) {
   );
 }
 export interface CityPreview {
+  joint?: JointReview;
   places?: CityPlace[];
   streets: {
     tier?: StreetTier;
@@ -200,7 +205,8 @@ export const cityWidths = [3, 5, 7, 9, 11, 13];
 export function isCityPlan(value: unknown): value is CityPlan {
   const g = value as CityPlan;
   return (
-    object(g, ['mode', 'zones', 'streets', 'assets', 'omit', 'width', 'pins']) &&
+    object(g, ['mode', 'zones', 'streets', 'assets', 'omit', 'width', 'pins', 'joint']) &&
+    (!Object.hasOwn(g, 'joint') || isJointSpec(g.joint, g, isCityAssetMeta)) &&
     ['auto', 'semi', 'manual'].includes(g.mode) &&
     cityWidths.includes(g.width) &&
     list(
@@ -260,6 +266,7 @@ export function isCityPreview(value: unknown): value is CityPreview {
   const c = value as CityPreview;
   if (
     !c ||
+    (Object.hasOwn(c, 'joint') && (!c.joint || !isJointReview(c.joint))) ||
     typeof c.valid !== 'boolean' ||
     !list(c.roadCells, 16384, xz) ||
     !list(c.junctions, 16384, xyz) ||

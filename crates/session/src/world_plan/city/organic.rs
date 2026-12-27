@@ -246,7 +246,12 @@ pub(super) fn generate(lines: &mut Lines<'_, '_>, z: &Zone, width: u8) -> Result
             } else {
                 9 * (s.y - terrace).abs() + shift
             };
-            Some(price.min(150))
+            let access = lines
+                .report
+                .guidance
+                .as_ref()
+                .map_or(0, |guidance| guidance.cost(z.region_id, p, width));
+            Some((price + access).clamp(0, 150))
         })?;
         if best.as_ref().is_none_or(|(n, _, _)| score < *n) {
             best = Some((score, path, axis));

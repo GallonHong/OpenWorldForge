@@ -8,7 +8,7 @@ use owf_world::{
     tools::{Mirror, RotationY, Selection, transform_block_state},
 };
 
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Asset {
     pub(super) id: String,
@@ -20,7 +20,7 @@ pub(super) struct Asset {
     pub(super) palette: Vec<String>,
     pub(super) blocks: Vec<[usize; 4]>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Door {
     pub(super) local: Pos,
@@ -540,6 +540,9 @@ pub(super) fn populate(
     for lot in &mut report.lots {
         if stop.stopped() {
             return Err(CANCELLED.into());
+        }
+        if cfg.guidance.is_some() && !cfg.pins.iter().any(|p| p.lot_id == lot.id) {
+            continue;
         }
         if cfg.omit.contains(&lot.id) {
             lot.reason = "已跳过".into();

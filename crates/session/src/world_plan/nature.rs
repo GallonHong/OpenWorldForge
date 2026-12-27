@@ -223,8 +223,16 @@ fn valid_reed(cells: &[LandscapeColumn], i: usize) -> bool {
             .any(|j| !cells[j].leak && cells[j].surface.and_then(|v| v.water()) == Some(s.ground()))
 }
 
-pub(super) fn apply(
+#[cfg(test)]
+fn apply(
     nature: Option<Prepared>,
+    cells: &mut [LandscapeColumn],
+    stop: &Stop,
+) -> Result<Option<Report>, String> {
+    compose(nature.as_ref(), cells, stop)
+}
+pub(super) fn compose(
+    nature: Option<&Prepared>,
     cells: &mut [LandscapeColumn],
     stop: &Stop,
 ) -> Result<Option<Report>, String> {
@@ -296,7 +304,7 @@ pub(super) fn apply(
         }
     }
     if let Some(path) = &plan.config.sweep {
-        match path.solve(&plan, cells, &report, stop) {
+        match path.solve(plan, cells, &report, stop) {
             Ok(changes) => {
                 let mut touched = BTreeSet::new();
                 for change in &changes.intents {

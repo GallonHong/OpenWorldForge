@@ -1,6 +1,7 @@
 use super::*;
 use crate::world_plan::{Document, PlanCache, blueprint, map};
 use serde_json::{Value, json};
+mod joint_cases;
 mod terrain;
 
 fn example() -> Value {
