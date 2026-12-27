@@ -73,6 +73,7 @@ import {
   assetInput,
   buildBrushTerrainAction,
   terrainFeedbackFor,
+  streetFeedbackFor,
   computeDefaultTerrainPlacement,
   createDefaultTerrainDocument,
   WebTerrainSession,
@@ -134,7 +135,15 @@ import { BlockPanel, WorldPanel, type LoadedWorld } from './WorldPanels';
 import { Workspace, useWorkspace, Detachable } from './Workspace';
 import { ProjectSave, type SaveLocation } from './editor/ProjectSave';
 import { exportWorldCopy, type WorldCopy } from '../../../packages/client/src/world-export';
-import { EditPanel, ConfirmEdit, targetBox, adjacentBlock, type EditCommands } from './EditPanel';
+import {
+  EditPanel,
+  ConfirmEdit,
+  targetBox,
+  adjacentBlock,
+  brushes,
+  type EditCommands,
+} from './EditPanel';
+import { GroupMotion } from './editor/GroupMotion';
 import { AssetPanel } from './AssetPanel';
 import { ProjectTemplatesWorkbench } from './project-templates';
 import {
@@ -156,6 +165,7 @@ import { isWorldFile, readWorldDrop } from './world-browser/world-launch';
 import { ExtractionStudio } from './extraction/ExtractionStudio';
 import { recognitionSample } from '../../../packages/client/src/extraction/recognition-samples';
 import { digest as sourceDigest } from '../../../packages/client/src/world-browser/source';
+import { flushSelectionJournal } from './extraction/selection-journal';
 import {
   slot as extractionSlot,
   exampleShops,
@@ -226,6 +236,7 @@ function App() {
   const [world, setWorld] = useState<LoadedWorld>();
   const pointerStart = useRef<[number, number] | undefined>(undefined);
   const [sourceKey, setSourceKey] = useState('');
+  const [selectionOrigin, setSelectionOrigin] = useState<string>();
   const [browser, setBrowser] = useState<{
     mode: WorldMode;
     title?: string;
@@ -359,7 +370,10 @@ function App() {
       )
         return false;
       lockClose(true);
-      const ok = await drafts.flush().catch(() => false);
+      const ok = await Promise.all([drafts.flush(), flushSelectionJournal()]).then(
+        ([saved]) => saved,
+        () => false,
+      );
       if (!ok) {
         lockClose(false);
         setLoadError('草稿保存失败，已保留窗口。请重试或另存工程。');
@@ -415,6 +429,7 @@ function App() {
           }
         : undefined,
     sourceKey: edit ? sourceKey : '',
+    selectionOrigin,
     revision: edit?.revision ?? 0,
     enabled: !!(
       annotation &&
@@ -613,7 +628,11 @@ function App() {
         setWorld({ ...world, data });
         setBlock(null);
       } else {
-        switchWorld({ input: { name: project.source.name, bytes: new Uint8Array() }, data }, true);
+        switchWorld(
+          { input: { name: project.source.name, bytes: new Uint8Array() }, data },
+          true,
+          fork ? undefined : project.source.sourceId,
+        );
       }
       live.current = next;
       if (!continuing && !reconnecting && viewer.current) {
@@ -857,9 +876,14 @@ function App() {
   terrainFeedback.current = async (stroke) => {
     if (!edit || !desktop || busy || activeTerrainPending) return null;
     if (terrainCapture.current) {
-      const { terrainIntent } = terrainCapture.current as {
+      const { terrainIntent, streetIntent } = terrainCapture.current as {
         terrainIntent?: (s: TerrainStrokeEvent) => ReturnType<typeof buildBrushTerrainAction>;
+        streetIntent?: (s: TerrainStrokeEvent) => Parameters<typeof streetFeedbackFor>[1] | null;
       };
+      if (streetIntent) {
+        const request = streetIntent(stroke);
+        return request ? streetFeedbackFor(edit.token, request) : null;
+      }
       return terrainIntent ? terrainFeedbackFor(edit.token, terrainIntent(stroke)) : null;
     }
     if (planSection !== '地形') return null;
@@ -1090,6 +1114,11 @@ function App() {
       setView('iso');
       setPoses({});
     }
+    if (action.action === 'repair') {
+      setNotice('已替换 1 格 · Ctrl + Z 撤销');
+      const at = action.stroke.min;
+      selection.show({ min: at, max: at }, undefined);
+    }
     if (action.action === 'build')
       setNotice(
         (action.stroke.mode === 'place' ? '已放置 ' : '已擦除 ') +
@@ -1206,6 +1235,7 @@ function App() {
       const folder = where?.folder ?? world.input.projectFolder;
       const name = where?.name ?? world.input.projectName ?? edit.project?.displayName;
       const path = await saveCopy(edit.token, folder, name);
+      setSelectionOrigin(undefined);
       if (name) rememberProject(name, path, folder);
       setExported(undefined);
       setDialog(undefined);
@@ -1261,7 +1291,8 @@ function App() {
   async function returnHome() {
     if (!busy && (await mayLeave())) switchWorld();
   }
-  function switchWorld(next?: LoadedWorld, keepBrowser = false) {
+  function switchWorld(next?: LoadedWorld, keepBrowser = false, origin?: string) {
+    setSelectionOrigin(origin);
     dropTask.current?.abort();
     returnFiles.current = undefined;
     if (!keepBrowser) {
@@ -1331,6 +1362,7 @@ function App() {
     request: Promise<VoxelInput> | VoxelInput,
     slice?: Slice,
     showGraph = false,
+    fromLauncher = false,
   ) {
     if (busy || !(await mayLeave())) {
       void Promise.resolve(request).catch(() => {});
@@ -1340,15 +1372,30 @@ function App() {
     setLoadError('');
     try {
       const input = await request;
-      const data = await loadPreview(input, slice);
-      switchWorld({
-        input: data.edit?.project ? { ...input, name: data.edit.project.displayName } : input,
-        data,
-        slice,
-      });
+      const original =
+        !input.draftKey &&
+        !input.projectFolder &&
+        !input.projectName &&
+        /\.(schem|litematic|nbt|mcstructure|mca)$/i.test(input.name);
+      // A pristine source may resume annotation. Independent projects and
+      // autosaved revisions always retain their own random draft identity.
+      const [data, origin] = await Promise.all([
+        loadPreview(input, slice),
+        original ? sourceDigest(input.bytes) : undefined,
+      ]);
+      switchWorld(
+        {
+          input: data.edit?.project ? { ...input, name: data.edit.project.displayName } : input,
+          data,
+          slice,
+        },
+        false,
+        origin,
+      );
       if (showGraph) setDialog('街区生成图');
       else if (dialog === '新建工程' || dialog === '最近工程') setDialog(undefined);
     } catch (reason) {
+      if (fromLauncher) closeBrowser();
       setLoadError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setBusy(false);
@@ -1455,6 +1502,8 @@ function App() {
             area: planSection !== '地形',
             flattenTarget: terrainFlattenTarget,
             openPath: () => !!(terrainCapture.current as { openPath?: boolean } | null)?.openPath,
+            handles: () =>
+              (terrainCapture.current as { handles?: [number, number][] } | null)?.handles,
             brushRadius: () =>
               (terrainCapture.current as { brushRadius?: number } | null)?.brushRadius,
             radius: terrainRadius,
@@ -1623,6 +1672,17 @@ function App() {
     return () => window.removeEventListener('keydown', keydown);
   });
 
+  const replacement = materials.current
+    ? { id: materials.current.id, properties: materials.current.properties }
+    : brushes[materials.preset]?.[1];
+  const replacementName = materials.name ?? brushes[materials.preset]?.[0] ?? '当前方块';
+  function repair(at: XYZ) {
+    if (!edit || busy || pending || !replacement) return;
+    void run(
+      { action: 'repair', stroke: { min: at, max: at, brush: replacement } },
+      materials.current ?? undefined,
+    );
+  }
   function enterGroup(hit: BlockHit | null) {
     if (!edit || !hit || pending || busy) return;
     const group = groupAt(edit, hit.at);
@@ -2610,10 +2670,7 @@ function App() {
               host={host}
               onExtract={inspectBuilding}
               onClose={closeBrowser}
-              onFile={(file: File) => {
-                closeBrowser();
-                void openWorld(fileInput(file));
-              }}
+              onFile={(file: File) => void openWorld(fileInput(file), undefined, false, true)}
             />
           )}
           {edit?.worldProject && !overlay && floor.controls}
@@ -2627,6 +2684,14 @@ function App() {
                 {annotation ? (
                   <>
                     <SelectionActions selection={picked} />
+                    <GroupMotion
+                      canvas={canvas.current}
+                      viewer={viewer.current}
+                      data={edit}
+                      selection={picked}
+                      blocked={busy || !!pending}
+                      run={run}
+                    />
                     <button disabled={!picked.count} onClick={() => setDetailOpen(true)}>
                       选区详情
                     </button>
@@ -2639,6 +2704,25 @@ function App() {
                         {world?.data.palette[block.state]?.id?.replace('minecraft:', '')} ·{' '}
                         {block.at.join(', ')}
                       </span>
+                    )}
+                    {block && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void materials.sample(block.at)}
+                        >
+                          取样
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || !replacement}
+                          title={'用' + replacementName + '替换这一格，可撤销'}
+                          onClick={() => repair(block.at)}
+                        >
+                          换成{replacementName}
+                        </button>
+                      </>
                     )}
                     {inGroup && (
                       <button
@@ -3002,6 +3086,16 @@ function App() {
                     },
                   },
                   {
+                    label: '取样方块',
+                    disabled: busy || !!pending,
+                    run: () => void materials.sample(context.hit!.at),
+                  },
+                  {
+                    label: '换成' + replacementName,
+                    disabled: busy || !!pending || !replacement,
+                    run: () => repair(context.hit!.at),
+                  },
+                  {
                     label: '智能选择建筑',
                     disabled: busy || !!pending,
                     run: () => {
@@ -3010,7 +3104,20 @@ function App() {
                     },
                   },
                   ...(groupAt(edit, context.hit.at)
-                    ? [{ label: '编辑此组', run: () => enterGroup(context.hit) }]
+                    ? [
+                        {
+                          label: '选中整栋',
+                          disabled: busy || !!pending,
+                          run: () => {
+                            const pickedGroup = groupAt(edit, context.hit!.at);
+                            if (pickedGroup) {
+                              startSelection('single');
+                              void picked.selectGroup(pickedGroup.cells);
+                            }
+                          },
+                        },
+                        { label: '编辑此组', run: () => enterGroup(context.hit) },
+                      ]
                     : []),
                 ]
               : []),

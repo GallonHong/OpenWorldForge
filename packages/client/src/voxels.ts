@@ -147,6 +147,7 @@ export type EditAction =
       };
     }
   | { action: 'hotbar'; index: number; record: MaterialSelectionRecord | null }
+  | { action: 'repair'; stroke: PaintStroke }
   | { action: 'masked'; stroke: PaintStroke; selection: import('./selection-mask').SelectionSpec }
   | { action: 'district'; op: DistrictRequest }
   | { action: 'road'; op: RoadSpec }

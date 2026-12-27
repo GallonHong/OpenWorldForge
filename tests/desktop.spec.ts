@@ -19,8 +19,75 @@ import { verifyNatureFlow } from './nature-flow';
 import { writeExtractionFixture } from './world-extraction-fixture';
 import { verifyLiveWorld } from './editor-world-flow';
 import { verifyEditorLodFlow } from './editor-lod-flow';
-import { verifySelectionJourney } from './selection-journey';
+import {
+  verifySelectionJourney,
+  verifyWorldSelection,
+  verifySelectionRestart,
+} from './selection-journey';
+import { verifyEditorInteractions, verifyPanelReturn } from './editor-interaction-flow';
+import { verifyDraftAndSync } from './editor-recovery-flow';
+import { verifyRepairAndMotion } from './editor-repair-motion';
+
+test('editor productization · repair one brick and drag exact group in main view', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(120000);
+  await withDesktop(info.outputPath('profile'), (page) => verifyRepairAndMotion(page));
+});
 import { verifyEditorLandscapeFlow } from './editor-landscape-flow';
+import { verifyJointCityFlow } from './joint-city-flow';
+import { verifyWorldLaunch } from './world-launch-flow';
+
+test('editor productization · resume point annotations on the same unchanged source', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(170000);
+  for (const phase of ['mark', 'restore'] as const)
+    await withDesktop(info.outputPath('profile'), (page) =>
+      verifySelectionRestart(page, info.outputPath('restart-world'), phase),
+    );
+});
+
+test('editor productization · offline drafts across restarts and non-destructive version sync', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(200000);
+  await verifyDraftAndSync(withDesktop, info.outputDir);
+});
+
+test('editor productization · narrow viewport, keyboard, pointer focus and spectator', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(180000);
+  await withDesktop(info.outputPath('profile'), (page) =>
+    verifyEditorInteractions(page, info.outputPath('input')),
+  );
+  await withDesktop(info.outputPath('profile'), verifyPanelReturn);
+});
+for (const known of [false, true]) {
+  test(
+    'editor productization · cross-window building selection and groups ' +
+      (known ? 'known air' : 'sparse pages'),
+    async ({}, info) => {
+      test.skip(process.platform !== 'win32', 'Windows desktop only');
+      test.setTimeout(150000);
+      await withDesktop(info.outputPath('profile'), (page) =>
+        verifyWorldSelection(page, info.outputPath('cross-window-world'), known),
+      );
+    },
+  );
+}
+test('editor productization · unified launcher, library and reconnect', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(180000);
+  await withDesktop(info.outputPath('profile'), (page) =>
+    verifyWorldLaunch(page, info.outputPath('source')),
+  );
+});
+
+test('P1-56 · joint town with MCP frames, replacement review and street alternatives', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(300000);
+  await withDesktop(info.outputPath('joint-profile'), (page) =>
+    verifyJointCityFlow(page, info.outputPath('joint-city.png')),
+  );
+});
 
 test('editor productization · smart and manual selection with detached details', async ({}, info) => {
   test.skip(process.platform !== 'win32', 'Windows desktop only');
@@ -259,6 +326,7 @@ test('Tauri IPC and dock restore', async ({}, testInfo) => {
       picker.setInputFiles({ name, mimeType: 'application/octet-stream', buffer });
     const chooser = page.waitForEvent('filechooser');
     await page.getByRole('button', { name: '打开世界', exact: true }).click();
+    await page.getByRole('button', { name: '打开工程、结构或区域', exact: true }).click();
     await (
       await chooser
     ).setFiles({
@@ -3765,6 +3833,7 @@ if (process.env.OWF_LEGACY_VIEW && process.env.OWF_P0_JAVA_ROOT) {
     await withDesktop(info.outputPath('old-region'), async (page) => {
       const chooser = page.waitForEvent('filechooser');
       await page.getByRole('button', { name: '打开世界', exact: true }).click();
+      await page.getByRole('button', { name: '打开工程、结构或区域', exact: true }).click();
       await (await chooser).setFiles(region);
       await expect(page.getByText(basename(region), { exact: false }).first()).toBeVisible({
         timeout: 30000,

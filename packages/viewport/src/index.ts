@@ -2,9 +2,16 @@ import * as T from 'three';
 import type { LodStats } from './lod';
 import { smartMask, selectionTool, visibleCells, type SmartSelection } from './smart-selection';
 import { TerrainTrail } from './terrain-trail';
+import { terrainHandles } from './terrain-handles';
 import { terrainOverlay, terrainQueue } from './terrain-feedback';
 export type { SmartSelection } from './smart-selection';
-import { horizonPoint, horizonMesh, type HorizonTile } from './horizon';
+import {
+  horizonPoint,
+  horizonMesh,
+  horizonWindow,
+  handoffHorizon,
+  type HorizonTile,
+} from './horizon';
 export type { HorizonTile } from './horizon';
 export type { LodStats } from './lod';
 import type { Workplane } from './workplane';
@@ -16,7 +23,7 @@ import { createStudy, type SceneId, type PartId } from './study';
 import { viewMenu } from './view-menu';
 import { attachFlight } from './flight';
 import { attachBuild, buildTarget, type BuildEvents } from './build-stroke';
-import { getInputSettings } from './input-settings';
+import { getInputSettings, keyLabel } from './input-settings';
 export type { BuildStroke, BuildEvents } from './build-stroke';
 import type { VoxelPreview, Selection, XYZ } from '@owf/client';
 import type { PackSource } from '@owf/client';
@@ -45,6 +52,7 @@ export type CameraFrame = { view: View; eye: XYZ; target: XYZ; zoom: number; fov
 export type Mode = 'select' | 'pan' | 'zoom';
 export type Display = 'lit' | 'unlit' | 'wire';
 export type TerrainBrushConfig = {
+  handles?: () => [number, number][] | undefined;
   area?: boolean;
   openPath?: () => boolean;
   brushRadius?: () => number | undefined;
@@ -55,6 +63,8 @@ export type TerrainBrushConfig = {
   falloff: 'linear' | 'smooth';
 };
 export type TerrainStrokeEvent = {
+  /** Upward pointer movement in CSS pixels; independent of the XZ projection. */
+  dragY?: number;
   start: [number, number];
   end: [number, number];
   hitY: number;
@@ -107,7 +117,12 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   const model = createStudy();
   let voxels: ReturnType<typeof buildVoxels> | undefined;
   let horizon: ReturnType<typeof horizonMesh> | undefined;
+  let liveWindow: ReturnType<typeof horizonWindow>;
+  let horizonBatch: readonly HorizonTile[] | undefined;
+  let collectHorizon: ((cx: number, cz: number) => readonly HorizonTile[]) | undefined;
   function clearHorizon() {
+    horizonBatch = undefined;
+    collectHorizon = undefined;
     if (!horizon) return;
     scene.remove(horizon);
     horizon.geometry.dispose();
@@ -173,6 +188,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   scene.add(frameBox, fillBox, lockedBox, aimed);
   const mask = maskOverlay(scene);
   const annotation = smartMask(scene);
+  const groupPreview = smartMask(scene);
   let maskSummary: MaskSummary | null = null;
   let boxing = false;
   let modeWhenBoxing: SelectionGesture = 'replace';
@@ -199,6 +215,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   let brushStartWorld: [number, number] | null = null;
   let brushStartScene: T.Vector3 | null = null;
   let brushStartY = 64;
+  let terrainStartScreenY = 0;
   let activeMode: Mode = 'select';
   const terrainGizmo = new T.Group();
   const ringSegments = 48;
@@ -246,6 +263,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     smooth: 0xc084fc,
   };
   const earthwork = terrainOverlay(scene);
+  const handles = terrainHandles(scene);
   let brushConflict = false;
   const feedback = terrainQueue(
     (stroke) => options.onTerrainFeedback?.(stroke) ?? Promise.resolve(null),
@@ -327,7 +345,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     if (id !== undefined) render();
     return id !== undefined;
   }
-  function trace(pt: { world: [number, number]; scene: T.Vector3 }) {
+  function trace(pt: { world: [number, number]; scene: T.Vector3 }, dragY: number) {
     if (!trail || !voxels) return;
     try {
       trail.add(pt.world);
@@ -362,7 +380,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
         const samples = path.samples.slice();
         const last = samples.at(-1)!;
         if (last[0] !== end[0] || last[1] !== end[1]) samples.push(end);
-        return { samples, start: samples[0]!, end, hitY };
+        return { samples, start: samples[0]!, end, hitY, dragY };
       });
     }
     trailVertices.needsUpdate = true;
@@ -386,7 +404,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
         cancelTerrain();
         return;
       }
-      trace(pt);
+      trace(pt, terrainStartScreenY - e.clientY);
     }
     render();
   }
@@ -411,6 +429,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     brushStartWorld = pt.world;
     brushStartScene = pt.scene.clone();
     brushStartY = pt.hitY;
+    terrainStartScreenY = e.clientY;
     if ((canvas.ownerDocument ?? document).pointerLockElement !== canvas)
       canvas.setPointerCapture(e.pointerId);
     updateBrushGizmo(pt.scene);
@@ -419,7 +438,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       terrainBrush.area ? (terrainBrush.brushRadius?.() ?? 2) : terrainBrush.radius,
     );
     trailLength = 0;
-    trace(pt);
+    trace(pt, 0);
     render();
   }
   function terrainUp(e: PointerEvent) {
@@ -441,7 +460,13 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       const endWorld = pt ? pt.world : path.samples.at(-1)!;
       try {
         const samples = path.finish(endWorld);
-        options.onTerrainStroke?.({ start: sWorld, end: endWorld, hitY, samples });
+        options.onTerrainStroke?.({
+          start: sWorld,
+          end: endWorld,
+          hitY,
+          samples,
+          dragY: terrainStartScreenY - e.clientY,
+        });
       } catch (error) {
         options.onTerrainError?.(String(error));
       }
@@ -671,8 +696,9 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   function refreshAim() {
     aimed.visible = false;
     if (!aimActive) return;
+    const release = keyLabel(getInputSettings().keys.release);
     if (!voxels || previewing) {
-      flight.hint(previewing ? '预览中 · Tab 操作面板' : 'Tab 释放鼠标');
+      flight.hint(previewing ? '预览中 · ' + release + ' 操作面板' : release + ' 释放鼠标');
       return;
     }
     raycaster.setFromCamera(new T.Vector2(0, 0), camera);
@@ -704,10 +730,12 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       aimed.box.expandByScalar(0.012);
       aimed.visible = true;
     }
-    flight.hint(at ? label + ' · ' + at.join(' ') : '瞄准方块 · Tab 释放鼠标');
+    flight.hint(at ? label + ' · ' + at.join(' ') : '瞄准方块 · ' + release + ' 释放鼠标');
   }
+  let queuedScene = false;
   const render = () => {
     camera.updateMatrixWorld();
+    handles.show(voxels, terrainBrush?.handles?.());
     refreshAim();
     const stats =
       voxels?.updateLod(
@@ -725,7 +753,22 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       lodStats = stats;
       options.onLodChange?.({ ...stats });
     }
-    renderer.render(scene, camera);
+    // Installing one editor window may also rebase, restore the camera and
+    // refresh controls in the same turn. Submit only its final state to WebGL.
+    // Camera state, CPU hits, selection passes and isolated captures stay live.
+    if (liveWindow) {
+      if (!queuedScene) {
+        queuedScene = true;
+        queueMicrotask(() => {
+          if (!queuedScene) return;
+          queuedScene = false;
+          renderer.render(scene, camera);
+        });
+      }
+    } else {
+      queuedScene = false;
+      renderer.render(scene, camera);
+    }
     publishCamera();
     options.onRotate(
       axes.map((axis) => axis.clone().transformDirection(camera.matrixWorldInverse)),
@@ -859,6 +902,13 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     canvas.focus({ preventScroll: true });
   }
   function moveOrbit(e: PointerEvent) {
+    if (
+      down &&
+      e.isPrimary &&
+      !flight.aim() &&
+      Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4
+    )
+      down = null;
     if (!orbit || orbit.id !== e.pointerId) return;
     orbit.dragged ||= Math.hypot(e.clientX - orbit.x, e.clientY - orbit.y) > 4;
     if (!orbit.dragged) e.stopImmediatePropagation();
@@ -1025,6 +1075,28 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       annotation.show(value, voxels);
       render();
     },
+    // Moving the tinted overlay never changes the real voxel model or hit rays.
+    groupGhost(cells: readonly XYZ[] | null, delta: XYZ) {
+      if (cells !== null) {
+        groupPreview.show(
+          cells.length ? new Map(cells.map((p) => [p.join(','), 0x4deab0])) : null,
+          voxels,
+        );
+      }
+      groupPreview.move(delta);
+      render();
+    },
+    pointOnLevel(clientX: number, clientY: number, level: number): XYZ | null {
+      if (!voxels || previewing || !cast({ clientX, clientY }, true)) return null;
+      const plane = new T.Plane(new T.Vector3(0, 1, 0), voxels.anchor.y - level - 0.5);
+      const hit = raycaster.ray.intersectPlane(plane, new T.Vector3());
+      if (!hit) return null;
+      const x = Math.floor(hit.x + voxels.anchor.x),
+        z = Math.floor(hit.z + voxels.anchor.z);
+      return [x, z].every((k) => Number.isInteger(k) && k >= -2147483648 && k <= 2147483647)
+        ? [x, level, z]
+        : null;
+    },
     horizonPointAt(clientX: number, clientY: number) {
       if (horizon && voxels && cast({ clientX, clientY }, true))
         return horizonPoint(horizon, raycaster, voxels.anchor);
@@ -1081,7 +1153,16 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       const next = world
         ? buildVoxels(world, render, preserve === true ? voxels?.anchor : undefined, plane)
         : undefined;
+      const destination = horizonWindow(world);
+      const carry =
+        preserve === 'rebase' ? handoffHorizon(liveWindow, destination, collectHorizon) : [];
+      liveWindow = destination;
       clearHorizon();
+      if (next && carry.length) {
+        horizon = horizonMesh(carry, next.anchor);
+        horizonBatch = carry;
+        scene.add(horizon);
+      }
       if (voxels && next && preserve === 'rebase') {
         // A streamed window can have a different local origin. Keep the orbit
         // centre and eye in world space, including while right-button flying.
@@ -1097,6 +1178,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
         voxels.dispose();
       }
       voxels = next;
+      groupPreview.show(null);
       if (!preserve) annotation.show(null);
       else annotation.refresh(next);
       buildBounds = next?.workplane ? plane : undefined;
@@ -1154,8 +1236,22 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     },
     setView,
     setSpeed: flight.setSpeed,
-    setHorizon(tiles: readonly HorizonTile[]) {
+    setHorizon(
+      tiles: readonly HorizonTile[],
+      collect?: (cx: number, cz: number) => readonly HorizonTile[],
+    ) {
       if (!horizon && !tiles.length) return;
+      // A post-install editor refresh may immediately follow a warm handoff.
+      // Only immutable WorldMeshes entries are eligible for this shortcut.
+      if (
+        collect &&
+        horizon &&
+        horizonBatch?.length === tiles.length &&
+        tiles.every((t, i) => t === horizonBatch![i])
+      ) {
+        collectHorizon = collect;
+        return;
+      }
       clearHorizon();
       if (voxels && tiles.length) {
         const far = Math.max(controls.maxDistance + 1200, perspective.far, ortho.far);
@@ -1165,6 +1261,8 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
           perspective.updateProjectionMatrix();
         }
         horizon = horizonMesh(tiles, voxels.anchor);
+        if (collect) horizonBatch = tiles;
+        collectHorizon = collect;
         scene.add(horizon);
       }
       render();
@@ -1295,10 +1393,12 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
     dispose() {
+      queuedScene = false;
       fallbackMenu.close();
       inputLifetime.abort();
       smart.cancel();
       annotation.dispose();
+      groupPreview.dispose();
       clearHorizon();
       build.dispose();
       if (timer !== undefined) clearTimeout(timer);
@@ -1323,6 +1423,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       dragLineMat.dispose();
       feedback.cancel();
       earthwork.dispose();
+      handles.dispose();
       window.removeEventListener('blur', cancelSelectionDrag);
       canvas.removeEventListener('pointercancel', finish, true);
       mask.dispose();

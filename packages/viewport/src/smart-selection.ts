@@ -138,6 +138,9 @@ export function smartMask(scene: T.Scene) {
   }
   return {
     show,
+    move(delta: XYZ) {
+      mesh?.position.fromArray(delta);
+    },
     refresh(world?: World) {
       show(cells, world);
     },
