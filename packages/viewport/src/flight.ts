@@ -33,11 +33,12 @@ const views = new Set<HTMLCanvasElement>();
 function ownsKeyboard(canvas: HTMLCanvasElement, e: KeyboardEvent) {
   const el = e.target as HTMLElement | null;
   if (el?.closest?.('input,select,textarea,[role=menu],[contenteditable=true]')) return false;
-  const modal = document.querySelectorAll?.('dialog:modal');
+  const owner = canvas.ownerDocument ?? document;
+  const modal = owner.querySelectorAll?.('dialog:modal');
   const top = modal?.item(modal.length - 1);
   if (top && !top.contains(canvas)) return false;
-  if (document.activeElement === canvas) return true;
-  const list = [...views].reverse();
+  if (owner.activeElement === canvas) return true;
+  const list = [...views].filter((v) => v.ownerDocument === canvas.ownerDocument).reverse();
   return (
     list.find(
       (c) =>
@@ -79,6 +80,9 @@ export function attachFlight(
   let cross: HTMLDivElement | undefined;
   const abort = new AbortController(),
     capture = { signal: abort.signal, capture: true };
+  let owner = canvas.ownerDocument ?? document;
+  let controlsWindow = owner.defaultView ?? window;
+  let bindings = new AbortController();
   views.add(canvas);
   function claim() {
     views.delete(canvas);
@@ -96,12 +100,12 @@ export function attachFlight(
       return;
     }
     if (!cross) {
-      cross = document.createElement('div');
+      cross = owner.createElement('div');
       cross.setAttribute('aria-hidden', 'true');
       cross.dataset.viewportReticle = '';
       cross.style.cssText =
         'position:fixed;z-index:40;pointer-events:none;width:17px;height:17px;transform:translate(-50%,-50%);filter:drop-shadow(0 0 2px black);background:linear-gradient(white,white) center/100% 2px no-repeat,linear-gradient(white,white) center/2px 100% no-repeat';
-      (canvas.closest('dialog') ?? document.body).append(cross);
+      (canvas.closest('dialog') ?? owner.body).append(cross);
     }
     const r = canvas.getBoundingClientRect();
     cross.style.left = r.left + r.width / 2 + 'px';
@@ -109,7 +113,7 @@ export function attachFlight(
   }
   function unlock() {
     locked = false;
-    if (document.pointerLockElement === canvas) document.exitPointerLock?.();
+    if (owner.pointerLockElement === canvas) owner.exitPointerLock?.();
   }
   function lock() {
     // WebViews without pointer lock still support look while over the viewport.
@@ -121,7 +125,8 @@ export function attachFlight(
   }
   function change(value: boolean) {
     if (!value) {
-      if (frame) cancelAnimationFrame(frame);
+      if (frame)
+        (controlsWindow.cancelAnimationFrame?.bind(controlsWindow) ?? cancelAnimationFrame)(frame);
       frame = 0;
       keys.clear();
     }
@@ -194,7 +199,7 @@ export function attachFlight(
     stepFlight(camera, keys, speeds[speed]!, (now - last) / 1000);
     last = now;
     options.update();
-    frame = requestAnimationFrame(tick);
+    frame = controlsWindow.requestAnimationFrame?.(tick) ?? requestAnimationFrame(tick);
   }
   function moveKeys() {
     if (right) right.moved = true;
@@ -202,7 +207,7 @@ export function attachFlight(
     for (const code of held) keys.add(code);
     if (!frame) {
       last = performance.now();
-      frame = requestAnimationFrame(tick);
+      frame = controlsWindow.requestAnimationFrame?.(tick) ?? requestAnimationFrame(tick);
     }
   }
   function consume(e: Event) {
@@ -268,7 +273,7 @@ export function attachFlight(
     if (e.buttons !== 2) return;
     options.interrupt();
     canvas.focus({ preventScroll: true });
-    if (document.pointerLockElement !== canvas) canvas.setPointerCapture(e.pointerId);
+    if (owner.pointerLockElement !== canvas) canvas.setPointerCapture(e.pointerId);
     right = {
       id: e.pointerId,
       x: e.clientX,
@@ -355,10 +360,10 @@ export function attachFlight(
     stop();
   }
   function hidden() {
-    if (document.hidden) stop();
+    if (owner.hidden) stop();
   }
   function pointerlock() {
-    if (document.pointerLockElement === canvas) {
+    if (owner.pointerLockElement === canvas) {
       if (aim()) locked = true;
       else unlock();
     } else if (locked) stop();
@@ -372,12 +377,29 @@ export function attachFlight(
   canvas.addEventListener('wheel', wheel, { ...capture, passive: false });
   canvas.addEventListener('focus', claim, capture);
   canvas.addEventListener('blur', blur, capture);
-  document.addEventListener('pointerlockchange', pointerlock, capture);
-  document.addEventListener('visibilitychange', hidden, capture);
-  window.addEventListener('blur', stop, capture);
-  window.addEventListener('keydown', keydown, capture);
-  window.addEventListener('keyup', keyup, capture);
-  window.addEventListener('resize', marker, capture);
+  function bindOwner() {
+    bindings.abort();
+    stop();
+    options.interrupt();
+    owner = canvas.ownerDocument ?? document;
+    controlsWindow = owner.defaultView ?? window;
+    bindings = new AbortController();
+    connect();
+    marker();
+  }
+  function connect() {
+    const opts = { capture: true, signal: bindings.signal };
+    owner.addEventListener('pointerlockchange', pointerlock, opts);
+    owner.addEventListener('visibilitychange', hidden, opts);
+    owner.addEventListener('visibilitychange', options.interrupt, opts);
+    controlsWindow.addEventListener('blur', stop, opts);
+    controlsWindow.addEventListener('blur', options.interrupt, opts);
+    controlsWindow.addEventListener('keydown', keydown, opts);
+    controlsWindow.addEventListener('keyup', keyup, opts);
+    controlsWindow.addEventListener('resize', marker, opts);
+  }
+  connect();
+  canvas.addEventListener('owf-owner-change', bindOwner, capture);
   const unbind = subscribeInputSettings(() => {
     stop();
     options.interrupt();
@@ -392,6 +414,7 @@ export function attachFlight(
     temporary: () => !!right,
     dispose() {
       unbind();
+      bindings.abort();
       views.delete(canvas);
       stop();
       abort.abort();

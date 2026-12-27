@@ -19,6 +19,7 @@
         "minHeight": 520,
         "backgroundColor": "#15191f",
         "dragDropEnabled": false,
+        "onNewWindow": { "action": "allowTauriWindow", "urls": ["about:blank"] },
         "center": true
       }
     ],

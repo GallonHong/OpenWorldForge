@@ -264,7 +264,8 @@ export function attachBuild({
     const lock = show(e);
     if (!lock) return;
     canvas.focus({ preventScroll: true });
-    if (document.pointerLockElement !== canvas) canvas.setPointerCapture(e.pointerId);
+    if ((canvas.ownerDocument ?? document).pointerLockElement !== canvas)
+      canvas.setPointerCapture(e.pointerId);
     const mode = primary(e.shiftKey);
     active = {
       mode,
@@ -365,8 +366,7 @@ export function attachBuild({
   );
   for (const type of ['pointercancel', 'lostpointercapture', 'blur', 'wheel'])
     canvas.addEventListener(type, cancel, opts);
-  window.addEventListener('blur', cancel, opts);
-  document.addEventListener('visibilitychange', cancel, opts);
+
   return {
     cancel,
     tap,

@@ -3,6 +3,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type PointerEvent,
   type ReactNode,
 } from 'react';
@@ -18,10 +19,42 @@ import {
   type PanelId,
   type Side,
 } from './layout';
-import type { MenuAction } from '@owf/ui';
+import { installDialogHost, type MenuAction } from '@owf/ui';
 import './workspace.css';
+import { Detachable } from './workspace/Detachable';
+import { panelStore, clearPositions } from './workspace/panel-window';
+export { Detachable };
+const workbenches = new Set([
+  '世界规划',
+  '三维规划预览',
+  '街区生成图',
+  '选址与智能放置',
+  '方块库',
+  '资源包管理',
+  '智能识别工作台',
+  '单栋提取',
+  '人工基准',
+  '多选与带孔编辑',
+  '视口与按键',
+  '新建工程',
+  '最近工程与草稿',
+  '导出新结构',
+  '操作记录',
+  '运行信息',
+  '操作指南',
+]);
+function WorkbenchFrame({ title, children }: { title: string; children: ReactNode }) {
+  if (!workbenches.has(title) && !title.includes('工作台')) return <>{children}</>;
+  return (
+    <Detachable id={'studio-' + title} title={title} width={1180} height={760}>
+      {children}
+    </Detachable>
+  );
+}
+installDialogHost(WorkbenchFrame);
 
 export function useWorkspace() {
+  const floating = useSyncExternalStore(panelStore.listen, panelStore.read, panelStore.read);
   const [layout, setLayout] = useState(readLayout);
   const [unsaved, setUnsaved] = useState(false);
   const [visible, setVisible] = useState(() => window.innerWidth > 740);
@@ -73,9 +106,34 @@ export function useWorkspace() {
       run: () => save({ ...layout, dock: 'split' }),
     },
     { label: '交换面板位置', run: () => save({ ...layout, first: other(layout.first) }) },
-    { label: '重置工作区布局', run: () => save(defaultLayout) },
+    {
+      label: '重置工作区布局',
+      run: () => {
+        panelStore.recover();
+        clearPositions();
+        save(defaultLayout);
+      },
+    },
+    {
+      label: '收回全部独立窗口',
+      disabled: !floating.size,
+      run: () => {
+        panelStore.recover();
+        setVisible(true);
+      },
+    },
+    ...[...floating.values()].flatMap((f) => [
+      { label: '前往 · ' + f.title, run: f.focus },
+      {
+        label: '收回 · ' + f.title,
+        run: () => {
+          f.dock();
+          setVisible(true);
+        },
+      },
+    ]),
   ];
-  return { body, size, layout, visible, save, toggle, items, unsaved };
+  return { body, size, layout, visible, save, toggle, items, unsaved, floating };
 }
 
 type Divider = Side | 'rows';
@@ -95,17 +153,21 @@ export function Workspace({
   outliner?: ReactNode;
   inspector?: ReactNode;
 }) {
-  const { body, size, layout, visible, save } = workspace;
+  const { body, size, layout, visible, save, floating } = workspace;
   const [draft, preview] = useState<Layout>();
   const [drop, highlight] = useState<Drop | null>();
   const gesture = useRef<Gesture | null>(null);
   const fit = fitLayout(draft ?? layout, size.width, size.height);
   const { left, right, dock, gap, compact, top, space, minHeight } = fit;
-  const shown = visible && !!outliner;
+  const home = (id: PanelId) => !floating.has(id);
+  const shown = visible && !!outliner && (home('outliner') || home('inspector'));
   const split = dock === 'split';
+  const single = home('outliner') !== home('inspector');
+  const hasLeft = left && (!split || home(layout.first)) ? left : 0;
+  const hasRight = right && (!split || home(other(layout.first))) ? right : 0;
   const columns =
     shown && !compact
-      ? [left, left && gap, 'minmax(0,1fr)', right && gap, right]
+      ? [hasLeft, hasLeft && gap, 'minmax(0,1fr)', hasRight && gap, hasRight]
       : [0, 0, 'minmax(0,1fr)', 0, 0];
 
   function cancel() {
@@ -171,6 +233,13 @@ export function Workspace({
         const next = place(layout, fit, g.panel, side, above);
         if (end) save(next);
         else highlight({ side, above, layout: next });
+      } else if (
+        end &&
+        (e.clientX < 0 || e.clientX >= innerWidth || e.clientY < 0 || e.clientY >= innerHeight)
+      ) {
+        body.current
+          ?.querySelector('[data-panel-slot="' + g.panel + '"]')
+          ?.dispatchEvent(new Event('owf-detach'));
       } else highlight(null);
     } else highlight(undefined);
     if (end) cancel();
@@ -223,20 +292,23 @@ export function Workspace({
   }
 
   function panel(id: PanelId, node: ReactNode) {
+    if (!node) return null;
     const first = id === layout.first;
     const side = split ? (first ? 'left' : 'right') : dock;
     return (
-      <div
-        className={'dock-panel ' + side + ' ' + id}
-        hidden={!shown}
-        style={{ gridRow: split ? '1 / -1' : first ? '1' : '3' }}
-        onPointerDown={(e) => {
-          if (!(e.target as Element).closest('.ui-panel-bar h2')) return;
-          start(e, { pointer: e.pointerId, x: e.clientX, y: e.clientY, kind: 'dock', panel: id });
-        }}
-      >
-        {node}
-      </div>
+      <Detachable id={id} title={id === 'outliner' ? '大纲' : '细节'} width={440} height={700}>
+        <div
+          className={'dock-panel ' + side + ' ' + id}
+          hidden={!shown && home(id)}
+          style={{ gridRow: split || single ? '1 / -1' : first ? '1' : '3' }}
+          onPointerDown={(e) => {
+            if (!home(id) || !(e.target as Element).closest('.ui-panel-bar h2')) return;
+            start(e, { pointer: e.pointerId, x: e.clientX, y: e.clientY, kind: 'dock', panel: id });
+          }}
+        >
+          {node}
+        </div>
+      </Detachable>
     );
   }
   const previewSize = drop && fitLayout(drop.layout, size.width, size.height);
@@ -260,13 +332,16 @@ export function Workspace({
       {panel('inspector', inspector)}
       {shown &&
         !compact &&
-        left > 0 &&
+        hasLeft > 0 &&
         divider('left', left, fit.minWidth, fit.maxLeft, '左栏宽度')}
       {shown &&
         !compact &&
-        right > 0 &&
+        hasRight > 0 &&
         divider('right', right, fit.minWidth, fit.maxRight, '右栏宽度')}
-      {shown && !split && divider('rows', top, minHeight, space - minHeight, '上方面板高度')}
+      {shown &&
+        !split &&
+        !single &&
+        divider('rows', top, minHeight, space - minHeight, '上方面板高度')}
       {drop !== undefined && (
         <div className="dock-guide" aria-hidden="true">
           {drop && previewSize && (
@@ -284,7 +359,7 @@ export function Workspace({
             {drop
               ? (drop.side === 'left' ? '停靠左侧' : '停靠右侧') +
                 (full ? '' : drop.above ? ' · 上方' : ' · 下方')
-              : '拖到窗口左侧或右侧'}
+              : '拖到左侧或右侧停靠，拖出窗口可独立显示'}
             　Esc 取消
           </span>
         </div>

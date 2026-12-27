@@ -177,7 +177,8 @@ export function selectionTool(
     const at = options.pick(e);
     start = { id: e.pointerId, clientX: e.clientX, clientY: e.clientY, at, mode: config.mode };
     canvas.focus({ preventScroll: true });
-    if (document.pointerLockElement !== canvas) canvas.setPointerCapture(e.pointerId);
+    if ((canvas.ownerDocument ?? document).pointerLockElement !== canvas)
+      canvas.setPointerCapture(e.pointerId);
   }
   function move(e: PointerEvent) {
     if (!start || start.id !== e.pointerId) return;
@@ -185,12 +186,17 @@ export function selectionTool(
       cancel();
       return;
     }
-    if (start.mode === 'click' || options.aiming() || !document.createElement) return;
+    if (
+      start.mode === 'click' ||
+      options.aiming() ||
+      !(canvas.ownerDocument ?? document).createElement
+    )
+      return;
     if (!frame) {
-      frame = document.createElement('div');
+      frame = (canvas.ownerDocument ?? document).createElement('div');
       frame.style.cssText =
         'position:fixed;z-index:65;pointer-events:none;box-sizing:border-box;border:1px solid #55caff;background:#50abff29';
-      (canvas.closest('dialog') ?? document.body).append(frame);
+      (canvas.closest('dialog') ?? (canvas.ownerDocument ?? document).body).append(frame);
     }
     const r = canvas.getBoundingClientRect();
     const x = T.MathUtils.clamp(e.clientX, r.left, r.right),

@@ -9,18 +9,20 @@ export function viewMenu(canvas: HTMLCanvasElement) {
     current = undefined;
   }
   function show(x: number, y: number, at: XYZ | null, fly: () => void, focus: () => void) {
-    if (!document.createElement) return;
+    const owner = canvas.ownerDocument ?? document;
+    const docWindow = owner.defaultView ?? window;
+    if (!owner.createElement) return;
     close();
     current = new AbortController();
     const { signal } = current;
-    const menu = document.createElement('div');
+    const menu = owner.createElement('div');
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', '视口菜单');
     menu.className = 'viewport-context';
     signal.addEventListener('abort', () => menu.remove());
     const items: HTMLButtonElement[] = [];
     function add(text: string, run: () => void) {
-      const button = document.createElement('button');
+      const button = owner.createElement('button');
       button.textContent = text;
       button.type = 'button';
       button.setAttribute('role', 'menuitem');
@@ -33,7 +35,7 @@ export function viewMenu(canvas: HTMLCanvasElement) {
       items.push(button);
     }
     if (at) {
-      const label = document.createElement('small');
+      const label = owner.createElement('small');
       label.textContent = at.join(', ');
       menu.append(label);
       add('聚焦此处', focus);
@@ -48,9 +50,9 @@ export function viewMenu(canvas: HTMLCanvasElement) {
         );
     }
     add('进入旁观', fly);
-    (canvas.closest('dialog') ?? document.body).append(menu);
-    menu.style.left = Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 4)) + 'px';
-    menu.style.top = Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 4)) + 'px';
+    (canvas.closest('dialog') ?? owner.body).append(menu);
+    menu.style.left = Math.max(4, Math.min(x, docWindow.innerWidth - menu.offsetWidth - 4)) + 'px';
+    menu.style.top = Math.max(4, Math.min(y, docWindow.innerHeight - menu.offsetHeight - 4)) + 'px';
     menu.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Escape' || e.key === 'Tab') {
@@ -61,18 +63,19 @@ export function viewMenu(canvas: HTMLCanvasElement) {
       }
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
       e.preventDefault();
-      const i = items.findIndex((b) => b === document.activeElement);
+      const i = items.findIndex((b) => b === owner.activeElement);
       items[(i + items.length + (e.key === 'ArrowUp' ? -1 : 1)) % items.length]?.focus();
     });
     items[0]?.focus();
-    document.addEventListener(
+    owner.addEventListener(
       'pointerdown',
       (event) => {
         if (!menu.contains(event.target as Node)) close();
       },
       { capture: true, signal },
     );
-    window.addEventListener('blur', close, { signal });
+    docWindow.addEventListener('blur', close, { signal });
+    canvas.addEventListener('owf-owner-change', close, { signal });
   }
   return { show, close };
 }

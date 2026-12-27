@@ -1,10 +1,12 @@
 import {
   useEffect,
+  useLayoutEffect,
   useId,
   useRef,
   useState,
   type ReactNode,
   type ComponentProps,
+  type ComponentType,
   type KeyboardEvent,
 } from 'react';
 import { ChevronDown, ChevronRight, Search, X, Check, type LucideIcon } from 'lucide-react';
@@ -184,17 +186,68 @@ export function CommandMenu({ label, items }: { label: string; items: MenuAction
   const holder = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
-  useEffect(() => {
+  const last = useRef(false);
+  useLayoutEffect(() => {
     if (!open) return;
+    const triggerEl = trigger.current!;
+    const doc = triggerEl.ownerDocument;
+    const view = doc.defaultView!;
+    const menu = holder.current!.querySelector<HTMLDivElement>('[role=menu]')!;
+    const place = () => {
+      const anchor = triggerEl.getBoundingClientRect();
+      const roomBelow = view.innerHeight - anchor.bottom - 8;
+      const roomAbove = anchor.top - 8;
+      const above = roomBelow < Math.min(menu.scrollHeight, 230) && roomAbove > roomBelow;
+      menu.style.maxHeight = Math.max(40, above ? roomAbove : roomBelow) + 'px';
+      const x = Math.min(view.innerWidth - menu.offsetWidth - 4, anchor.left);
+      menu.style.left = Math.max(4, x) + 'px';
+      menu.style.top =
+        Math.max(4, above ? anchor.top - menu.offsetHeight - 3 : anchor.bottom + 3) + 'px';
+      if (menu.contains(doc.activeElement)) doc.activeElement?.scrollIntoView({ block: 'nearest' });
+    };
     const close = (e: PointerEvent) => {
       if (!holder.current?.contains(e.target as Node)) setOpen(false);
     };
-    document.addEventListener('pointerdown', close);
-    holder.current?.querySelector<HTMLButtonElement>('[role=menu] button:enabled')?.focus();
-    return () => document.removeEventListener('pointerdown', close);
+    const dismiss = () => setOpen(false);
+    const buttons = menu.querySelectorAll<HTMLButtonElement>('button:enabled');
+    place();
+    buttons[last.current ? buttons.length - 1 : 0]?.focus({ preventScroll: true });
+    if (last.current) menu.scrollTop = menu.scrollHeight;
+    last.current = false;
+    doc.addEventListener('pointerdown', close);
+    view.addEventListener('resize', place);
+    view.addEventListener('blur', dismiss);
+    return () => {
+      doc.removeEventListener('pointerdown', close);
+      view.removeEventListener('resize', place);
+      view.removeEventListener('blur', dismiss);
+    };
   }, [open]);
   function handleKey(e: KeyboardEvent) {
+    if (e.key === 'Tab' && open) {
+      trigger.current?.focus();
+      setOpen(false);
+      e.stopPropagation();
+      return;
+    }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const peers = [
+        ...(holder.current?.parentElement?.querySelectorAll<HTMLButtonElement>(
+          ':scope > .ui-menu > button[aria-haspopup=menu]:enabled',
+        ) ?? []),
+      ].filter((el) => el.getClientRects().length);
+      const i = peers.indexOf(trigger.current!);
+      if (i < 0 || peers.length < 2) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const next = peers[(i + peers.length + (e.key === 'ArrowLeft' ? -1 : 1)) % peers.length]!;
+      setOpen(false);
+      next.focus();
+      if (open) next.click();
+      return;
+    }
     if (e.key === 'Escape' && open) {
+      e.preventDefault();
       e.stopPropagation();
       setOpen(false);
       trigger.current?.focus();
@@ -205,6 +258,7 @@ export function CommandMenu({ label, items }: { label: string; items: MenuAction
     e.preventDefault();
     e.stopPropagation();
     if (!open) {
+      last.current = e.key === 'ArrowUp';
       setOpen(true);
       return;
     }
@@ -217,9 +271,12 @@ export function CommandMenu({ label, items }: { label: string; items: MenuAction
         ? 0
         : e.key === 'End'
           ? buttons.length - 1
-          : (buttons.indexOf(document.activeElement as HTMLButtonElement) + step + buttons.length) %
+          : (buttons.indexOf(holder.current!.ownerDocument.activeElement as HTMLButtonElement) +
+              step +
+              buttons.length) %
             buttons.length;
     buttons[index]?.focus();
+    buttons[index]?.scrollIntoView({ block: 'nearest' });
   }
   return (
     <div
@@ -241,7 +298,19 @@ export function CommandMenu({ label, items }: { label: string; items: MenuAction
         {label}
       </button>
       {open && (
-        <div role="menu" id={id} aria-label={label}>
+        <div
+          role="menu"
+          id={id}
+          aria-label={label}
+          style={{
+            position: 'fixed',
+            right: 'auto',
+            bottom: 'auto',
+            maxWidth: 'calc(100vw - 8px)',
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+          }}
+        >
           {items.map((item) => (
             <button
               key={item.label}
@@ -266,6 +335,12 @@ export function CommandMenu({ label, items }: { label: string; items: MenuAction
   );
 }
 
+type DialogHostProps = { title: string; children: ReactNode };
+let DialogHost: ComponentType<DialogHostProps> = ({ children }) => <>{children}</>;
+export function installDialogHost(host: ComponentType<DialogHostProps>) {
+  DialogHost = host;
+}
+
 export function Dialog({
   title,
   onClose,
@@ -283,26 +358,28 @@ export function Dialog({
     return () => d.close();
   }, []);
   return (
-    <dialog
-      ref={ref}
-      className="ui-dialog"
-      aria-labelledby={id}
-      onCancel={(e) => {
-        // A controlled modal may decline closing while its host command is in flight.
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => {
-        if (e.target === ref.current) onClose();
-      }}
-    >
-      <div>
-        <div className="ui-dialog-bar">
-          <strong id={id}>{title}</strong>
-          <ToolButton label="关闭" compact icon={X} onClick={onClose} />
+    <DialogHost title={title}>
+      <dialog
+        ref={ref}
+        className="ui-dialog"
+        aria-labelledby={id}
+        onCancel={(e) => {
+          // A controlled modal may decline closing while its host command is in flight.
+          e.preventDefault();
+          onClose();
+        }}
+        onClick={(e) => {
+          if (e.target === ref.current) onClose();
+        }}
+      >
+        <div>
+          <div className="ui-dialog-bar">
+            <strong id={id}>{title}</strong>
+            <ToolButton label="关闭" compact icon={X} onClick={onClose} />
+          </div>
+          <div className="ui-dialog-content">{children}</div>
         </div>
-        <div className="ui-dialog-content">{children}</div>
-      </div>
-    </dialog>
+      </dialog>
+    </DialogHost>
   );
 }

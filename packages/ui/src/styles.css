@@ -149,6 +149,11 @@
 .ui-menu [role='menu'] span {
   grid-column: 2;
 }
+.ui-menu [role='menu'] span {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.ui-menu [role='menu'] button:focus-visible,
 .ui-menu [role='menu'] button:hover:enabled {
   background: var(--ui-selected);
 }
