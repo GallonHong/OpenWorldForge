@@ -56,6 +56,107 @@ fn at(v: &Value, p: Point) -> Option<&str> {
         .find(|c| c[0] == json!(p))
         .and_then(|c| c[1].as_str())
 }
+fn road_only(style: &str, width: u16) -> Value {
+    let mut op = street(0, 0, None, vec![]);
+    let s = &mut op["op"]["street"];
+    s["shops"] = json!([]);
+    s["style"] = json!(style);
+    s["width"] = json!(width);
+    op
+}
+
+#[test]
+fn full_width_shoulders_are_cut_and_filled_and_undone_together() {
+    let mut v = ground();
+    for z in -12..=24 {
+        v.put([-2, -7, z], 1).unwrap();
+        v.grid.remove([2, -8, z]);
+    }
+    let mut e = open(v);
+    let mut op = road_only("grid", 5);
+    op["op"]["street"]["lampSpacing"] = json!(6);
+    let changed = apply(&mut e, op);
+    let report = &changed["district"]["street"];
+    assert_eq!(report["cut"], 34);
+    assert_eq!(report["fill"], 34);
+    for z in -11..=22 {
+        assert_eq!(at(&changed, [-2, -7, z]), Some("minecraft:air"));
+        for x in -2..=2 {
+            assert!(matches!(
+                at(&changed, [x, -8, z]),
+                Some("minecraft:cobblestone" | "minecraft:stone_bricks" | "minecraft:sea_lantern")
+            ));
+        }
+        assert!(at(&changed, [3, -8, z]).is_none());
+    }
+    assert!(
+        changed["worldProject"]["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p[1] == "minecraft:sea_lantern")
+    );
+    let undo = run(&mut e, json!({"action":"undo"}));
+    assert!(
+        undo["worldProject"]["changed"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn moving_the_bank_shifts_a_waterfront_route_while_anchors_stay_fixed() {
+    let path = |edge: i32| {
+        let mut v = ground();
+        let water = v
+            .register(BlockState::new("minecraft:water").unwrap())
+            .unwrap();
+        for x in -16..=edge {
+            for z in -16..32 {
+                v.put([x, -7, z], water).unwrap();
+            }
+        }
+        let mut e = open(v);
+        let result = apply(&mut e, road_only("waterfront", 3));
+        let points: Vec<Point> =
+            serde_json::from_value(result["district"]["street"]["path"].clone()).unwrap();
+        assert_eq!(points[0], [0, -8, -9]);
+        assert_eq!(points.last().unwrap(), &[0, -8, 20]);
+        assert!(points.iter().all(|p| p[0] > edge + 1));
+        points
+            .iter()
+            .filter(|p| (1..=9).contains(&p[2]))
+            .map(|p| p[0])
+            .collect::<Vec<_>>()
+    };
+    let a = path(-7);
+    let b = path(-3);
+    assert!(a.iter().all(|x| *x == -4), "{a:?}");
+    assert!(b.iter().all(|x| *x == 0), "{b:?}");
+}
+
+#[test]
+fn hillside_and_vertical_clearance_avoid_the_ridge_and_a_shallow_tunnel() {
+    let mut v = ground();
+    for x in -5i32..=5 {
+        for z in 0i32..=11 {
+            let h = (4 - x.abs()).min(z).min(11 - z).max(0);
+            for y in 1..=h {
+                v.put([x, -8 + y, z], 1).unwrap();
+            }
+        }
+    }
+    v.grid.remove([0, -10, -4]);
+    let mut e = open(v);
+    let result = apply(&mut e, road_only("hillside", 3));
+    let path: Vec<Point> =
+        serde_json::from_value(result["district"]["street"]["path"].clone()).unwrap();
+    assert!(path.iter().all(|p| p[1] == -8));
+    assert!(path.iter().any(|p| p[0].abs() >= 4));
+    assert!(path.iter().filter(|p| p[2] == -4).all(|p| p[0].abs() >= 2));
+    assert!(at(&result, [0, -8, -4]).is_none());
+}
 fn paint(e: &mut Editor, p: Point, id: &str) -> Value {
     apply(
         e,

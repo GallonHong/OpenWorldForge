@@ -33,6 +33,8 @@ pub enum Kind {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
+    #[serde(default)]
+    lamp_spacing: u8,
     id: Option<usize>,
     path: Vec<Xz>,
     width: u16,
@@ -62,6 +64,12 @@ pub struct Shop {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Summary {
+    #[serde(default)]
+    lamp_spacing: u8,
+    #[serde(default)]
+    cut: usize,
+    #[serde(default)]
+    fill: usize,
     #[serde(default)]
     cleared_trees: usize,
     #[serde(default)]
@@ -163,6 +171,7 @@ pub(super) fn plan(
     preset: Preset,
 ) -> Result<(Patch, Summary, State)> {
     if !(2..=16).contains(&request.path.len())
+        || !matches!(request.lamp_spacing, 0 | 4..=32)
         || request.shops.len() > 4
         || request.locked.len() > 4
         || !matches!(request.width, 1 | 3 | 5)
@@ -190,7 +199,7 @@ pub(super) fn plan(
             write_cell(&mut src.ground, at, 0)?;
         }
     }
-    let (facts, mask) = sample(e, &src, &request)?;
+    let (mut facts, mask) = sample(e, &src, &request)?;
     let section = Section {
         left: 0,
         carriageway: request.width,
@@ -248,12 +257,67 @@ pub(super) fn plan(
         .map(|&[x, _, z]| [x, z])
         .collect::<BTreeSet<_>>();
     let mut generated = Cells::new();
+    // A station's cross section shares its centre grade. On overlaps, choose
+    // the closest station, then the earlier one. No lateral terracing and no
+    // unsupported slab above a cavity are implied by a successful centreline.
+    let mut grades = BTreeMap::new();
+    let radius = i32::from(request.width / 2);
+    for (i, &[x, y, z]) in path.iter().enumerate() {
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
+                let candidate = (dx * dx + dz * dz, i, y);
+                let entry = grades.entry([x + dx, z + dz]).or_insert(candidate);
+                *entry = (*entry).min(candidate);
+            }
+        }
+    }
+    let mut cut = 0;
+    let mut fill = 0;
     for &[x, z] in &reserve {
-        let y = site::admission(&facts, [x, z])
+        let original = site::admission(&facts, [x, z])
             .map_err(|_| "道路缺少完整地表")?
             .ground();
+        let y = grades.get(&[x, z]).ok_or("街道横断面缺失")?.2;
+        if original.abs_diff(y) > 1 {
+            return Err("路肩高差过大，请重选道路");
+        }
+        if y < original {
+            cut += 1;
+            generated.insert([x, original, z], BlockState::air());
+        } else if y > original {
+            fill += 1;
+            if tools::known(&src.ground, [x, y + 2, z]) != Some(0) {
+                return Err("抬高路肩后没有两格通行净空");
+            }
+        }
         let side = request.width > 1 && !center.contains(&[x, z]);
-        generated.insert([x, y, z], paving(&src.ground, preset, side)?);
+        let light = request.lamp_spacing != 0
+            && grades[&[x, z]]
+                .1
+                .is_multiple_of(usize::from(request.lamp_spacing))
+            && (!side && request.width == 1 || side);
+        let material = if light {
+            let (platform, id) = if matches!(src.ground.source, "bedrock" | "project_bedrock") {
+                ("bedrock", "minecraft:sealantern")
+            } else {
+                ("java", "minecraft:sea_lantern")
+            };
+            if !road::lamp(id) {
+                return Err("街道地灯未注册");
+            }
+            crate::block_eligibility::default_material(platform, id)
+                .ok_or("街道地灯无可用版本")?
+                .state()?
+        } else {
+            paving(&src.ground, preset, side)?
+        };
+        generated.insert([x, y, z], material);
+    }
+    for f in &mut facts.cells {
+        if let Some((_, _, grade)) = grades.get(&f.at) {
+            f.surface =
+                Some(owf_world::terrain::Surface::new(*grade, None).map_err(|_| "道路标高越界")?);
+        }
     }
     let id = request.id.unwrap_or(e.history.cursor + 1);
     let (stores, members) = shops::fit(e, &src, &facts, &path, &reserve, shops, &mut generated)?;
@@ -287,6 +351,9 @@ pub(super) fn plan(
         }
     }
     let summary = Summary {
+        lamp_spacing: request.lamp_spacing,
+        cut,
+        fill,
         cleared_trees,
         connectors,
         id,
@@ -483,6 +550,25 @@ fn sample(e: &Editor, src: &Source, r: &Request) -> Result<(Facts, BoundaryRegio
                             (a[0]..=b[0]).contains(&x) && (a[2]..=b[2]).contains(&z)
                         })
                         || tools::read(v, at).is_none_or(|b| !terrain::natural_surface(b.id()))
+                        || (1..=3).any(|dy| {
+                            let level = y.saturating_sub(dy);
+                            if level < v.min[1] {
+                                return false;
+                            }
+                            let below = [x, level, z];
+                            match tools::read(v, below) {
+                                Some(block)
+                                    if block.is_air() && crate::project_origin::is_project(v) =>
+                                {
+                                    false
+                                }
+                                Some(block) => {
+                                    !terrain::natural_surface(block.id())
+                                        && block.id() != "minecraft:bedrock"
+                                }
+                                None => true,
+                            }
+                        })
                         || (1..=2)
                             .any(|dy| tools::known(v, [x, y.saturating_add(dy), z]) != Some(0))
                 });

@@ -31,6 +31,7 @@ import {
 import './terrain.css';
 import { TerrainPanelAreas, type AreaPanelInput } from './TerrainPanelAreas';
 import { StreetTools } from './world-planning/terrain-tools/StreetTools';
+import {SlopeSupport} from './world-planning/terrain-tools/SlopeSupport';
 
 interface ParamDraft {
   startX: string;
@@ -426,6 +427,7 @@ export function TerrainPanel({
         </p>
       </Foldout>
 
+      {data?.edit&&<SlopeSupport capture={capture} action={onAction} disabled={busy||!!pending}/>}
       <Foldout label="新建与筛选">
         <div className="terrain-create-row">
           <input

@@ -145,26 +145,28 @@ function AreaControls({
   }
   useLayoutEffect(() => {
     if (!capture) return;
+    const brushing = kind === 'forest' && mode !== 'outline' && !moving;
+    const intent = (stroke: TerrainStrokeEvent): TerrainAction => ({
+      op: 'forestBrush',
+      radius,
+      erase: mode === 'erase',
+      samples: stroke.samples,
+      area: {
+        id,
+        name: name.trim() || '手刷林区',
+        tree,
+        painted,
+        outline: ring,
+        seed: params.seed,
+        feather: params.feather,
+        recipe: { kind: 'forest', density: params.density },
+      },
+    });
     capture.current = (stroke) => {
       if (!disabled) {
-        if (!moving && kind === 'forest' && mode !== 'outline') {
+        if (brushing) {
           if (!id) setCreated(doc.nextId);
-          onAction({
-            op: 'forestBrush',
-            radius,
-            erase: mode === 'erase',
-            samples: stroke.samples,
-            area: {
-              id,
-              name: name.trim() || '手刷林区',
-              tree,
-              painted,
-              outline: ring,
-              seed: params.seed,
-              feather: params.feather,
-              recipe: { kind: 'forest', density: params.density },
-            },
-          });
+          onAction(intent(stroke));
           return true;
         }
         const points = outlineOf(stroke.samples);
@@ -185,7 +187,9 @@ function AreaControls({
       return true;
     };
     Object.assign(capture.current, {
-      openPath: kind === 'forest' && mode !== 'outline' && !moving,
+      openPath: brushing,
+      terrainIntent: brushing ? intent : undefined,
+      brushRadius: brushing ? radius : undefined,
     });
     return () => {
       capture.current = null;

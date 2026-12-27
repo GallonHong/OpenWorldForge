@@ -92,6 +92,7 @@ export interface TerrainArea {
 export type TerrainTarget = { kind: 'object'; id: number } | { kind: 'layer'; id: number };
 
 export type TerrainAction =
+  | { op: 'supports'; from: [number, number]; to: [number, number] }
   | { op: 'putArea'; area: Omit<TerrainArea, 'id'> & { id?: number } }
   | { op: 'deleteArea'; id: number }
   | { op: 'tree'; at: [number, number]; remove: boolean; tree?: TreeAsset }
@@ -428,6 +429,7 @@ export class WebTerrainSession {
       case 'retainTree':
       case 'moveTree':
       case 'forestBrush':
+      case 'supports':
         throw new Error('请使用桌面地形会话预览当前世界的生态区域');
       case 'addObject': {
         if (action.blend.mode === 'smooth') throw new Error('地形对象不支持平滑滤镜');

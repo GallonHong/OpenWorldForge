@@ -14,6 +14,7 @@ import { cityState } from './city-plan';
 import { digest } from './world-browser/source';
 
 export interface StreetPreset {
+  lampSpacing?: number;
   schema: 1;
   name: string;
   style: StreetRequest['style'];
@@ -26,6 +27,9 @@ const key = 'owf.street-presets.v1';
 function valid(value: StreetPreset) {
   return (
     value?.schema === 1 &&
+    (value.lampSpacing === undefined ||
+      value.lampSpacing === 0 ||
+      (Number.isInteger(value.lampSpacing) && value.lampSpacing >= 4 && value.lampSpacing <= 32)) &&
     typeof value.name === 'string' &&
     value.name.trim().length > 0 &&
     value.name.length <= 48 &&
@@ -119,6 +123,7 @@ export async function saveStreetPreset(
     street.shops.map((s) => (selectedNow.has(s.group) ? capture(edit, s, read) : undefined)),
   );
   const recipe: StreetPreset = {
+    lampSpacing: street.lampSpacing,
     schema: 1,
     name,
     paving: report.preset,
@@ -190,6 +195,7 @@ export async function loadStreetPreset(
   );
   return {
     width: recipe.width,
+    lampSpacing: recipe.lampSpacing,
     style: recipe.style,
     path,
     locked: [],

@@ -476,3 +476,90 @@ fn erased_walkway_survives_density_and_seed_changes_and_invalid_assets_are_rejec
     assert!(e.run(token, bad).is_err());
     assert_eq!(token, e.token());
 }
+
+fn terrace(orientation: i32) -> Volume {
+    let mut v = ground();
+    for dx in 8..=13 {
+        for z in 4..=12 {
+            for y in -7..=-5 {
+                v.put([dx * orientation, y, z], 1).unwrap();
+            }
+        }
+    }
+    v
+}
+#[test]
+fn support_is_a_three_wide_opt_in_manual_step_with_two_end_landings() {
+    for sign in [1, -1] {
+        let mut e = open(terrace(sign));
+        let op = json!({"action":"terrain","op":{"op":"supports","from":[0,8],"to":[sign*8,8]}});
+        let p = run(&mut e, op.clone());
+        assert!(p["pending"].as_u64().unwrap() > 10, "{}", p["warning"]);
+        let cancel = run(&mut e, json!({"action":"cancel"}));
+        assert!(cells(&cancel).is_empty());
+        let done = apply(&mut e, op);
+        assert_eq!(count(&done, "minecraft:stone_brick_stairs"), 3);
+        let structure = cells(&done);
+        assert!(
+            structure
+                .iter()
+                .all(|p| (1..=7).contains(&(p[0] * sign)) && (7..=9).contains(&p[2]))
+        );
+        for x in 1..=7 {
+            let target = -8 + (x * 3) / 7;
+            for z in 7..=9 {
+                assert!(structure.contains(&[x * sign, target, z]));
+            }
+        }
+        let conflict = run(&mut e, brush(json!([[sign * 4, 8]])));
+        assert_eq!(conflict["revision"], 1);
+        assert!(conflict["warning"].as_str().unwrap().contains("手改"));
+        assert!(cells(&run(&mut e, json!({"action":"undo"}))).is_empty());
+    }
+}
+#[test]
+fn support_refuses_an_occupied_flank_low_clearance_and_an_impossible_rise() {
+    for variant in 0..3 {
+        let mut v = terrace(1);
+        if variant < 2 {
+            let id = v
+                .register(BlockState::new("minecraft:oak_planks").unwrap())
+                .unwrap();
+            v.put(if variant == 0 { [4, -7, 7] } else { [4, -5, 8] }, id)
+                .unwrap();
+        }
+        let mut e = open(v);
+        let done = run(
+            &mut e,
+            json!({"action":"terrain","op":{"op":"supports","from":[if variant==2{6}else{0},8],"to":[8,8]}}),
+        );
+        assert_eq!(done["revision"], 0);
+        assert_eq!(done["pending"], 0);
+        assert!(done["warning"].as_str().unwrap().contains("原坡面"));
+        assert!(cells(&done).is_empty());
+    }
+}
+
+#[test]
+fn mountain_footprint_retreats_around_the_door_and_does_not_seal_the_underground() {
+    let mut v = ground();
+    let door = v
+        .register(BlockState::new("minecraft:oak_door").unwrap())
+        .unwrap();
+    v.put([0, -7, 7], door).unwrap();
+    v.grid.remove([-5, -10, 8]);
+    let mut e = open(v);
+    let hill = apply(&mut e, area(json!({"kind":"mountain","height":6})));
+    let changed = cells(&hill);
+    assert!(changed.len() > 30);
+    for [x, y, z] in changed {
+        assert!(x.abs().max((z - 7).abs()) > 1);
+        assert!((x + 5).abs().max((z - 8).abs()) > 1);
+        if x.abs().max((z - 7).abs()) == 2 {
+            assert!(y <= -7);
+        }
+    }
+    let bytes = e.export(e.token()).unwrap();
+    let (mut restored, _) = Editor::open(bytes, i32::MIN, i32::MAX).unwrap();
+    assert!(cells(&run(&mut restored, json!({"action":"undo"}))).is_empty());
+}

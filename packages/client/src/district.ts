@@ -28,6 +28,7 @@ export interface ShopTemplate {
   blocks: [number, number, number, number][];
 }
 export interface StreetRequest {
+  lampSpacing?: number;
   id?: number;
   style: StreetStyle;
   path: StreetPoint[];
@@ -47,6 +48,9 @@ export interface StreetShop {
   source?: ShopRef;
 }
 export interface StreetReport {
+  lampSpacing?: number;
+  cut?: number;
+  fill?: number;
   id: number;
   clearedTrees: number;
   connectors: number;

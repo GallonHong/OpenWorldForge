@@ -213,7 +213,10 @@ pub(super) fn connect_locked(
 ) -> Result<usize> {
     let mut connectors = 0;
     let mut walk = facts.clone();
-    for p in generated.keys() {
+    for (p, block) in generated.iter() {
+        if block.is_air() {
+            continue;
+        }
         if let Some(f) = walk.get([p[0], p[2]])
             && f.surface.is_some_and(|s| s.ground() < p[1])
         {

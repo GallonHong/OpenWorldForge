@@ -860,6 +860,7 @@ impl Editor {
                 pending = Some(Step::Linked(Box::new(plan.event)));
             }
             Action::Terrain { op } => {
+                let support = matches!(&op, terrain::TerrainAction::Supports { .. });
                 let auto = matches!(&op, terrain::TerrainAction::Brush { .. } | terrain::TerrainAction::ForestBrush { .. });
                 let manual_cells = self.terrain_manual_cells();
                 match terrain::plan_terrain(
@@ -910,10 +911,10 @@ impl Editor {
                             destination = Some(dest);
                             warning = impact;
                         }
-                        pending = Some(Step::Terrain(terrain::TerrainStep {
+                        pending = Some(if support { Step::Patch(patch) } else { Step::Terrain(terrain::TerrainStep {
                             terrain_doc: doc,
                             patch: Some(patch),
-                        }));
+                        })});
                     }
                 }
             }

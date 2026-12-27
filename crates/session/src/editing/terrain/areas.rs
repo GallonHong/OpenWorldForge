@@ -23,6 +23,8 @@ pub enum Recipe {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Area {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    setbacks: Vec<Xz>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) tree: Option<TreeAsset>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -60,6 +62,72 @@ impl Mask {
 }
 
 impl Area {
+    /// Fix the clearance at creation. New manual changes still go through the
+    /// transaction guard when an old area moves: they never become terrain.
+    pub(super) fn protect(
+        &mut self,
+        doc: &TerrainDocument,
+        guards: &Guards,
+        base: &Volume,
+    ) -> Result<()> {
+        self.setbacks.clear();
+        if !matches!(self.recipe, Recipe::Mountain { .. } | Recipe::Wooded { .. }) {
+            return Ok(());
+        }
+        if let Some(previous) = doc.areas.iter().find(|a| a.id == self.id) {
+            self.setbacks.clone_from(&previous.setbacks);
+            return Ok(());
+        }
+        self.region()?;
+        let mut bounds = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+        for p in &self.outline {
+            for i in 0..2 {
+                if p[i].unsigned_abs() > 30_000_001 {
+                    return Err("山地区域越界");
+                }
+                bounds[i] = bounds[i].min(p[i] - 2);
+                bounds[i + 2] = bounds[i + 2].max(p[i] + 2);
+            }
+        }
+        let [l, t, r, b] = bounds;
+        if l.abs_diff(r) > 130 || t.abs_diff(b) > 130 {
+            return Err("山地区域过大，请缩小范围");
+        }
+        let mut columns = BTreeSet::new();
+        for &[x, _, z] in guards.manual {
+            if (l..=r).contains(&x) && (t..=b).contains(&z) {
+                columns.insert([x, z]);
+            }
+        }
+        if let Some([a, c]) = guards.protected {
+            for x in l.max(a[0])..=r.min(c[0]) {
+                for z in t.max(a[2])..=b.min(c[2]) {
+                    columns.insert([x, z]);
+                }
+            }
+        }
+        for p in &doc.pins {
+            if (l..=r).contains(&p[0]) && (t..=b).contains(&p[1]) {
+                columns.insert(*p);
+            }
+        }
+        // The imported shell may include doors, road paving and buried work.
+        // Protection is measured against the immutable source, never against
+        // a surface already raised by this region.
+        for x in l..=r {
+            for z in t..=b {
+                if let Some(c) = inspect_base_column(base, [x, z])
+                    && guards
+                        .check_column(base, [x, z], c.surface.ground(), c.surface.ground(), &c)
+                        .is_some()
+                {
+                    columns.insert([x, z]);
+                }
+            }
+        }
+        self.setbacks = columns.into_iter().collect();
+        Ok(())
+    }
     pub(super) fn paint(&mut self, samples: &[[f64; 2]], radius: f64, erase: bool) -> Result<()> {
         if !matches!(self.recipe, Recipe::Forest { .. })
             || !(0.5..=16.).contains(&radius)
@@ -139,6 +207,14 @@ pub(super) fn validate(doc: &TerrainDocument) -> Result<()> {
     let mut ids = BTreeSet::new();
     let mut layers = 0;
     for a in &doc.areas {
+        if a.setbacks.len() > 17_161
+            || a.setbacks
+                .iter()
+                .flatten()
+                .any(|p| p.unsigned_abs() > 30_000_005)
+        {
+            return Err("山脚退让范围过大");
+        }
         validate_name(&a.name)?;
         if a.id == 0 || a.id >= doc.next_id || !ids.insert(a.id) {
             return Err("圈地编号无效或重复");
@@ -325,6 +401,7 @@ impl Field {
         .map_err(|_| "圈地地表采样超出预算，请缩小范围")?;
         let mut layers = vec![];
         let mut masks = vec![];
+        let mut limits = Vec::new();
         // Landscape previews accept water levels 40..120. This vertical
         // translation leaves horizontal noise, relative heights and slopes intact.
         let dy = doc
@@ -338,12 +415,23 @@ impl Field {
             .map_or(0, |v| 40 - v);
         for a in &doc.areas {
             let region = a.region()?;
+            let mut margins = BTreeMap::new();
+            for &[x, z] in &a.setbacks {
+                for dx in -3i32..=3 {
+                    for dz in -3i32..=3 {
+                        let d = dx.abs().max(dz.abs());
+                        let value = margins.entry([x + dx, z + dz]).or_insert(4);
+                        *value = d.min(*value);
+                    }
+                }
+            }
             let mut add = |kind| {
                 layers.push(LandscapeLayer {
                     kind,
                     seed: u64::from(a.seed),
                 });
                 masks.push(region.clone());
+                limits.push(margins.clone());
             };
             match a.recipe {
                 Recipe::Mountain { height } => add(LandscapeKind::Mountain { height }),
@@ -380,9 +468,16 @@ impl Field {
             },
             |i, p| {
                 let m = masks[i].sample(p);
+                let cap = match (limits[i].get(&p), layers[i].kind) {
+                    (Some(0 | 1), _) => 0.,
+                    (Some(d), LandscapeKind::Mountain { height }) => {
+                        f64::from(*d - 1) / f64::from(height)
+                    }
+                    _ => 1.,
+                };
                 LandscapeSample {
-                    inside: m.inside,
-                    weight: m.weight,
+                    inside: m.inside && cap > 0.,
+                    weight: m.weight.min(cap),
                     distance: m.distance,
                 }
             },

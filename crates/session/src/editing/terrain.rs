@@ -18,6 +18,7 @@ mod areas;
 mod trees;
 pub use trees::{Sapling, TreeAsset};
 mod guards;
+mod support;
 pub use areas::Area;
 
 const MAX_OBJECTS: usize = 128;
@@ -305,6 +306,10 @@ pub enum TerrainTarget {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum TerrainAction {
+    Supports {
+        from: [i32; 2],
+        to: [i32; 2],
+    },
     PutArea {
         area: Area,
     },
@@ -614,6 +619,7 @@ fn apply_action_to_doc(
 ) -> Result<(TerrainDocument, bool)> {
     let mut next = current.clone();
     match action {
+        TerrainAction::Supports { .. } => return Err("请使用当前工程预览配套建设"),
         TerrainAction::PutArea { mut area } => {
             if area.id == 0 {
                 area.id = next.next_id;
@@ -1024,7 +1030,10 @@ impl super::Editor {
         if self.token != token || self.pending.is_some() {
             return Err("会话已变化或已有待应用候选".into());
         }
-        if !matches!(op, TerrainAction::Brush { .. }) {
+        if !matches!(
+            op,
+            TerrainAction::Brush { .. } | TerrainAction::ForestBrush { .. }
+        ) {
             return Err("地形反馈只接受连续笔刷".into());
         }
         let manual = self.terrain_manual_cells();
@@ -1090,6 +1099,9 @@ fn plan(
     mut feedback: Option<&mut Feedback>,
 ) -> Result<TerrainPlanResult> {
     let brush = matches!(&action, TerrainAction::Brush { .. });
+    if let TerrainAction::Supports { from, to } = action {
+        return support::preview(current, current_doc, guards, from, to, [low, high]);
+    }
     let action = if let TerrainAction::RetainTree { at } = action {
         let field = areas::Field::build(current_doc, &current_doc.resolve_ops()?, base)
             .map_err(|_| "当前林区待核对")?;
@@ -1099,6 +1111,13 @@ fn plan(
             .filter(|(p, members)| {
                 !current_doc.pins.contains(p)
                     && members.iter().any(|q| q[0] == at[0] && q[2] == at[1])
+                    && members.iter().all(|&q| {
+                        tools::read(current, q).as_ref()
+                            == field
+                                .trees
+                                .get(&[q[0], q[2]])
+                                .and_then(|cells| cells.get(&q[1]))
+                    })
             })
             .min_by_key(|(p, _)| p[0].abs_diff(at[0]) + p[1].abs_diff(at[1]))
             .map(|(p, _)| *p)
@@ -1116,6 +1135,10 @@ fn plan(
     } else {
         action
     };
+    let mut action = action;
+    if let TerrainAction::PutArea { area } = &mut action {
+        area.protect(current_doc, &guards, base)?;
+    }
     let manual_cells = guards.manual;
     let (next_doc, metadata_only) = apply_action_to_doc(current_doc, action)?;
     if metadata_only {
@@ -1311,6 +1334,26 @@ fn plan(
                 && new_g != old_g
             {
                 report.columns.push([x, z, old_g, new_g]);
+            }
+            if let Some(report) = &mut feedback
+                && old_tree != new_tree
+            {
+                let mut levels = BTreeSet::new();
+                for t in [old_tree, new_tree].into_iter().flatten() {
+                    levels.extend(t.keys().copied());
+                }
+                for y in levels {
+                    let before = old_tree.and_then(|tree| tree.get(&y));
+                    let after = new_tree.and_then(|tree| tree.get(&y));
+                    if before != after {
+                        let floor = y.saturating_sub(1);
+                        report.columns.push(if after.is_some() {
+                            [x, z, floor, y]
+                        } else {
+                            [x, z, y, floor]
+                        });
+                    }
+                }
             }
 
             if !matches!(base.source, "demo" | "java")

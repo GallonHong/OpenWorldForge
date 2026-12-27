@@ -53,6 +53,7 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
       ? {
           id: actual.id,
           width: actual.width,
+          lampSpacing: actual.lampSpacing,
           path: actual.anchors,
           style: actual.style,
           shops: actual.shops.map((s) => s.kind),
@@ -251,6 +252,22 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
             ))}
           </select>
         </Property>
+        <Property label="灯距">
+          <select
+            className="terrain-input"
+            aria-label="街道地灯间距"
+            disabled={disabled}
+            value={draft.lampSpacing ?? 0}
+            onChange={(e) => setDraft({ ...draft, lampSpacing: +e.target.value })}
+          >
+            <option value={0}>不设地灯</option>
+            {[4, 6, 8, 12, 16, 24, 32].map((n) => (
+              <option key={n} value={n}>
+                每 {n} 格
+              </option>
+            ))}
+          </select>
+        </Property>
         <Property label="铺装">
           <select
             aria-label="街道铺装"
@@ -348,7 +365,8 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
         {actual && (
           <p className="terrain-hint">
             {actual.path.length} 格中心线 · {actual.shops.length} 栋建筑 · {actual.connectors}{' '}
-            格接路 · {actual.clearedTrees} 棵自动树退让。随路商铺保留组内手改，锁定商铺留在原址。
+            格接路 · 挖 {actual.cut ?? 0} 格 / 填 {actual.fill ?? 0} 格 · {actual.clearedTrees}{' '}
+            棵自动树退让。随路商铺保留组内手改，锁定商铺留在原址。
           </p>
         )}
       </Foldout>
