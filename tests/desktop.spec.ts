@@ -19,8 +19,11 @@ import { verifyNatureFlow } from './nature-flow';
 import { writeExtractionFixture } from './world-extraction-fixture';
 import { verifyLiveWorld } from './editor-world-flow';
 import { verifyLandmassWorld } from './editor-landmass-world';
+import { verifyAuthorJourney } from './editor-author-journey';
 import { verifyTwoWindows } from './editor-two-windows';
 import { verifyEditorLodFlow } from './editor-lod-flow';
+import { verifyWorldTrial } from './editor-world-trial';
+import { verifyBedrockOpen } from './editor-bedrock-open';
 import {
   verifySelectionJourney,
   verifyWorldSelection,
@@ -144,6 +147,28 @@ test('editor productization · interrupted draft and changed source with identic
   await verifyInterruptedDraft(withDesktop, info.outputPath('interrupted-draft'));
 });
 
+if (
+  !process.env.CI &&
+  (process.env.OWF_LOCAL_WORLD_TRIAL || process.env.OWF_TRIAL_SELFTEST === '1')
+) {
+  test('W04 · independent local world trial', async ({}, info) => {
+    test.skip(process.platform !== 'win32', 'Windows desktop only');
+    test.setTimeout(600000);
+    await verifyWorldTrial(withDesktop, info.outputDir, process.env.OWF_LOCAL_WORLD_TRIAL);
+  });
+}
+
+if (process.env.OWF_PROFILE_BEDROCK_OPEN === '1') {
+  for (const kind of ['wal', 'noise'] as const)
+    test('W04 · Bedrock open ' + kind, async ({}, info) => {
+      test.skip(process.platform !== 'win32', 'Windows desktop only');
+      test.setTimeout(180000);
+      await withDesktop(info.outputPath('profile'), (page) =>
+        verifyBedrockOpen(page, info.outputPath('bedrock-' + kind), kind),
+      );
+    });
+}
+
 test('editor productization · four LOD scenes and repeated jumps', async ({}, info) => {
   test.skip(process.platform !== 'win32', 'Windows desktop only');
   test.setTimeout(300000);
@@ -151,6 +176,15 @@ test('editor productization · four LOD scenes and repeated jumps', async ({}, i
     verifyEditorLodFlow(page, info.outputPath('lod-scenes')),
   );
 });
+
+for (const bedrock of [false, true])
+  test('W10 · author journey ' + (bedrock ? 'Bedrock' : 'Java'), async ({}, info) => {
+    test.skip(process.platform !== 'win32', 'Windows desktop only');
+    test.setTimeout(300000);
+    await withDesktop(info.outputPath('profile'), (page) =>
+      verifyAuthorJourney(page, info.outputPath('journey'), bedrock),
+    );
+  });
 
 for (const bedrock of [false, true])
   test(

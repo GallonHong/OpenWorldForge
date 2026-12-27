@@ -9,7 +9,7 @@ import { profileEditorLod } from './editor-lod-profile';
 const mib = 1024 * 1024;
 const p95 = (values: number[]) =>
   [...values].sort((a, b) => a - b)[Math.max(0, Math.ceil(0.95 * values.length) - 1)] ?? null;
-function nativeUsage() {
+export function nativeUsage() {
   if (process.platform !== 'win32') return null;
   const target = resolve(process.env.CARGO_TARGET_DIR ?? 'target', 'release/openworldforge.exe');
   const result = execFileSync(
