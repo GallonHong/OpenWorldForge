@@ -86,6 +86,36 @@ pub(super) struct Event {
     pub(super) district_patch: Patch,
 }
 impl Event {
+    pub(super) fn feedback(&self, feedback: &mut terrain::Feedback) {
+        let writes = &self.report.writes;
+        for item in writes.iter().step_by(writes.len().div_ceil(4096).max(1)) {
+            let [x, y, z] = item.at;
+            let floor = y.saturating_sub(1);
+            feedback.columns.push(if item.block == "minecraft:air" {
+                [x, z, y, floor]
+            } else {
+                [x, z, floor, y]
+            });
+        }
+    }
+    pub(super) fn joint_description(&self) -> String {
+        let Some(s) = &self.report.street else {
+            return "地形方案".into();
+        };
+        let moved = s
+            .shops
+            .iter()
+            .filter(|shop| shop.previous.is_some_and(|p| p != shop.door))
+            .count();
+        let fixed = s.shops.iter().filter(|shop| shop.locked).count();
+        format!(
+            "山体与街道 {} · 共 {} 格 · 搬迁 {} 家 · 原址锁定 {} 家。核对后一起应用，可一次撤销",
+            s.id,
+            self.report.writes.len(),
+            moved,
+            fixed
+        )
+    }
     pub(super) fn size(&self) -> Result<usize> {
         let n = self.district_patch.size()?;
         let r = &self.report;
@@ -215,16 +245,7 @@ impl Editor {
         match proposed {
             Ok(event) => {
                 event.size()?;
-                let writes = &event.report.writes;
-                for item in writes.iter().step_by(writes.len().div_ceil(4096).max(1)) {
-                    let [x, y, z] = item.at;
-                    let floor = y.saturating_sub(1);
-                    feedback.columns.push(if item.block == "minecraft:air" {
-                        [x, z, y, floor]
-                    } else {
-                        [x, z, floor, y]
-                    });
-                }
+                event.feedback(&mut feedback);
             }
             Err(message) => {
                 feedback.warning =
@@ -234,6 +255,13 @@ impl Editor {
         Ok(feedback)
     }
     pub(super) fn plan_district(&mut self, op: Request) -> Result<Event> {
+        self.plan_district_with_terrain(op, None)
+    }
+    fn plan_district_with_terrain(
+        &mut self,
+        op: Request,
+        mountain: Option<street::Follow<'_>>,
+    ) -> Result<Event> {
         let revision = Revision {
             project: self.history.revision,
             dependencies: u64::from(self.history.revision) + 1,
@@ -249,7 +277,7 @@ impl Editor {
             if op.road.is_some() || op.trigger != Trigger::ManualUi {
                 return Err("当前工程街道仅接受手动规划");
             }
-            let (patch, summary, state) = street::plan(self, request, op.preset)?;
+            let (patch, summary, state) = street::plan(self, request, op.preset, mountain)?;
             let center = summary.path[0][2];
             street_info = Some((summary, state));
             (patch, None, center, 0)
@@ -297,6 +325,14 @@ impl Editor {
             },
         ];
         let mut counts = BTreeMap::<Point, Page>::new();
+        // A joint proposal stores one canonical write per voxel. Reclaimed
+        // ground is attributed to terrain; active road/plot columns own
+        // their finished grade and any buried support in the same column.
+        let landmass = |[x, _, z]: Point| {
+            street_info
+                .as_ref()
+                .is_some_and(|(_, s)| s.terrain_doc.is_some() && !s.occupied.contains(&[x, z]))
+        };
         let mut bounds = [[i32::MAX; 3], [i32::MIN; 3]];
         let mut duplicates = 0;
         for &[x, y, z, i] in &patch.writes {
@@ -305,7 +341,9 @@ impl Editor {
                 self.instance_conflict = Some(at);
                 return Err("街区修改越出切片或涉及库存");
             }
-            let section = if street_info.is_some() {
+            let section = if landmass(at) {
+                "world:terrain"
+            } else if street_info.is_some() {
                 "world:street"
             } else if z.abs_diff(center) <= half as u32 {
                 "harbor-bridge"
@@ -393,7 +431,9 @@ impl Editor {
             if intent.at != [x, y, z] || intent.state != palette[i as usize] {
                 return Err("街区批准顺序或状态不一致");
             }
-            let part = if street_info.is_some() {
+            let part = if landmass(intent.at) {
+                "landmass"
+            } else if street_info.is_some() {
                 "street"
             } else if z.abs_diff(center) <= half as u32 {
                 "deck"

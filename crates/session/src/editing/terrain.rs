@@ -442,6 +442,8 @@ impl TerrainStep {
 
 pub(super) enum TerrainPlanResult {
     Conflict(String),
+    StreetContact([i32; 2], String),
+    Joint(Box<super::district::Event>, String),
     MetadataOnly(TerrainDocument),
     Preview {
         doc: TerrainDocument,
@@ -1040,6 +1042,7 @@ fn apply_action_to_doc(
 }
 
 pub(super) struct Guards<'a> {
+    pub joint: bool,
     pub manual: &'a BTreeSet<[i32; 3]>,
     pub streets: BTreeSet<[i32; 2]>,
     pub protected: Option<[[i32; 3]; 2]>,
@@ -1084,7 +1087,7 @@ impl super::Editor {
         manual
     }
     pub fn terrain_feedback(
-        &self,
+        &mut self,
         token: u64,
         op: TerrainAction,
     ) -> std::result::Result<Feedback, String> {
@@ -1102,25 +1105,14 @@ impl super::Editor {
         ) {
             return Err("当前操作不支持拖动预览".into());
         }
-        let manual = self.terrain_manual_cells();
-        let guards = Guards {
-            manual: &manual,
-            streets: self.street_columns(),
-            protected: self.history.protected,
-            streaming: self.stream.is_some(),
-        };
         let mut feedback = Feedback::default();
-        let result = plan(
-            &self.base,
-            &self.current,
-            &self.history.terrain,
-            op,
-            guards,
-            [self.low, self.high],
-            Some(&mut feedback),
-        );
+        let previous = self.instance_conflict.take();
+        let result = self.terrain_preview(op, Some(&mut feedback));
+        self.instance_conflict = previous;
         feedback.warning = match result {
-            Ok(TerrainPlanResult::Conflict(message)) => Some(message),
+            Ok(
+                TerrainPlanResult::Conflict(message) | TerrainPlanResult::StreetContact(_, message),
+            ) => Some(message),
             Err(message) => Some(message.to_string()),
             _ => None,
         };
@@ -1133,6 +1125,67 @@ impl super::Editor {
             feedback.columns = feedback.columns.into_iter().step_by(stride).collect();
         }
         Ok(feedback)
+    }
+    pub(super) fn terrain_preview(
+        &mut self,
+        op: TerrainAction,
+        mut feedback: Option<&mut Feedback>,
+    ) -> Result<TerrainPlanResult> {
+        let manual = self.terrain_manual_cells();
+        let guards = Guards {
+            joint: false,
+            manual: &manual,
+            streets: self.street_columns(),
+            protected: self.history.protected,
+            streaming: self.stream.is_some(),
+        };
+        let candidate = if !guards.streets.is_empty()
+            && (matches!(
+                &op,
+                TerrainAction::AddObject { .. }
+                    | TerrainAction::MoveObject { .. }
+                    | TerrainAction::UpdateObject { .. }
+            ) || matches!(&op,TerrainAction::PutArea{area} if area.is_hill()))
+        {
+            Some(op.clone())
+        } else {
+            None
+        };
+        let result = plan(
+            &self.base,
+            &self.current,
+            &self.history.terrain,
+            op,
+            guards,
+            [self.low, self.high],
+            feedback.as_deref_mut(),
+        )?;
+        if let TerrainPlanResult::StreetContact(at, reason) = result {
+            if let Some(action) = candidate {
+                match self.landmass_street(at, action) {
+                    Ok(event) => {
+                        if let Some(view) = feedback {
+                            view.columns.clear();
+                            event.feedback(view);
+                        }
+                        let message = event.joint_description();
+                        return Ok(TerrainPlanResult::Joint(Box::new(event), message));
+                    }
+                    Err(error) => {
+                        let spot = self
+                            .instance_conflict
+                            .map(|p| format!(" {p:?}"))
+                            .unwrap_or_default();
+                        return Ok(TerrainPlanResult::Conflict(format!(
+                            "X {} Z {} · 地形与街道联动受阻{spot} · {error}。整笔未应用",
+                            at[0], at[1]
+                        )));
+                    }
+                }
+            }
+            return Ok(TerrainPlanResult::Conflict(reason));
+        }
+        Ok(result)
     }
 }
 
@@ -1218,6 +1271,7 @@ fn plan(
     let mut regions = changed_xz_regions(&ops_before, &ops_after);
     let with_areas = areas::needed(current_doc, &next_doc, &regions)?;
     let strict = brush
+        || guards.joint
         || !guards.streets.is_empty()
         || with_areas
         || guards.streaming
@@ -1456,6 +1510,11 @@ fn plan(
             if strict
                 && let Some(issue) = guards.check_column(base, [x, z], old_g, new_g, &base_col)
             {
+                if guards.streets.contains(&[x, z])
+                    && let TerrainPlanResult::Conflict(text) = issue
+                {
+                    return Ok(TerrainPlanResult::StreetContact([x, z], text));
+                }
                 return Ok(issue);
             }
             let restored_to_base = new_g == base_g && new_w == base_w;

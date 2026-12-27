@@ -973,6 +973,7 @@ impl Step {
     pub(super) fn terrain_doc(&self) -> Option<&terrain::TerrainDocument> {
         match self {
             Self::Terrain(t) => Some(&t.terrain_doc),
+            Self::District(e) => e.street.as_ref()?.terrain_doc.as_deref(),
             _ => None,
         }
     }

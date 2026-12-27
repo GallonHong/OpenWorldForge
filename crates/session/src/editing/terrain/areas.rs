@@ -66,6 +66,9 @@ impl Mask {
 }
 
 impl Area {
+    pub(super) fn is_hill(&self) -> bool {
+        matches!(self.recipe, Recipe::Mountain { .. } | Recipe::Wooded { .. })
+    }
     /// Fix the clearance at creation. New manual changes still go through the
     /// transaction guard when an old area moves: they never become terrain.
     pub(super) fn protect(

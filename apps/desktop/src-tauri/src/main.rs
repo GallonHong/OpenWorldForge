@@ -208,8 +208,8 @@ async fn terrain_feedback(
 ) -> Result<owf_session::editing::terrain::Feedback, String> {
     let handle = workspace.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let guard = handle.lock().map_err(|_| "工作区不可用")?;
-        let editor = guard.as_ref().ok_or("请先打开方块场景")?;
+        let mut guard = handle.lock().map_err(|_| "工作区不可用")?;
+        let editor = guard.as_mut().ok_or("请先打开方块场景")?;
         editor.terrain_feedback(token, op)
     })
     .await

@@ -55,6 +55,7 @@ export interface StreetShop {
   source?: ShopRef;
 }
 export interface StreetReport {
+  joint?: { terrainWrites: number; regraded: number; rerouted: number };
   zone?: StreetZone;
   preserveTrees?: boolean;
   enclosed?: number;
@@ -119,6 +120,11 @@ export function validDistrict(r: DistrictReport) {
           s.zone.outline.length > 256 ||
           !s.zone.outline.every(xz))) ||
       (s.preserveTrees !== undefined && typeof s.preserveTrees !== 'boolean') ||
+      (s.joint !== undefined &&
+        (!s.joint ||
+          ![s.joint.terrainWrites, s.joint.regraded, s.joint.rerouted].every(
+            (n) => Number.isSafeInteger(n) && n >= 0 && n <= 8192,
+          ))) ||
       (s.nodes !== undefined &&
         (!Array.isArray(s.nodes) ||
           s.nodes.length !== 6 ||

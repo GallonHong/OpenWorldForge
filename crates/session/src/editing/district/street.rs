@@ -12,6 +12,7 @@ use owf_world::{
 };
 type Xz = [i32; 2];
 type Cells = BTreeMap<Point, BlockState>;
+mod joint;
 mod nodes;
 mod shops;
 mod zone;
@@ -68,11 +69,13 @@ pub struct Shop {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<shops::Ref>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    previous: Option<Point>,
+    pub(super) previous: Option<Point>,
 }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Summary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    joint: Option<joint::Counts>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     nodes: Vec<nodes::Trace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,6 +106,8 @@ pub struct Summary {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct State {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::editing) terrain_doc: Option<Box<terrain::TerrainDocument>>,
     pub(crate) members: Vec<Vec<Point>>,
     #[serde(default)]
     pub(crate) occupied: BTreeSet<Xz>,
@@ -110,6 +115,12 @@ pub(crate) struct State {
 }
 impl State {
     pub(super) fn validate(&self, summary: &Summary) -> Result<()> {
+        if let Some(doc) = &self.terrain_doc {
+            doc.validate()?;
+        }
+        if self.terrain_doc.is_some() != summary.joint.is_some() {
+            return Err("联动地形与街道历史不匹配");
+        }
         if self.restore.size()? > 8192
             || self.occupied.len() > 8192
             || summary.shops.len() > 4
@@ -192,10 +203,15 @@ pub(super) fn mark_edits(h: &History, report: &mut Report) {
         }) || groups::edited_since(h, index + 1, shop.group, &contains);
     }
 }
+pub(super) struct Follow<'a> {
+    op: terrain::TerrainAction,
+    issue: &'a mut Option<String>,
+}
 pub(super) fn plan(
     e: &mut Editor,
     mut request: Request,
     preset: Preset,
+    mountain: Option<Follow<'_>>,
 ) -> Result<(Patch, Summary, State)> {
     if (request.zone.is_none() && !(2..=16).contains(&request.path.len()))
         || request.path.len() > 16
@@ -230,13 +246,12 @@ pub(super) fn plan(
             &mut src.touched,
         )?;
     }
-    let mut trees = terrain::removable_trees(
-        &e.base,
-        &src.ground,
-        &e.history.terrain,
-        &src.manual,
-        e.history.protected,
-    )?;
+    let joint = mountain
+        .map(|op| joint::reshape(e, &request, &mut src, op))
+        .transpose()?;
+    let doc = joint.as_ref().map_or(&e.history.terrain, |j| &j.0);
+    let mut trees =
+        terrain::removable_trees(&e.base, &src.ground, doc, &src.manual, e.history.protected)?;
     if request.preserve_trees {
         trees.clear();
     }
@@ -252,6 +267,11 @@ pub(super) fn plan(
     }
     let (mut facts, mask) = sample(e, &src, &request)?;
     let mut trace = nodes::Counters::begin(&facts)?;
+    if let Some((_, writes)) = &joint {
+        for &p in writes {
+            trace.assign(p, Node::TerrainSnapshot);
+        }
+    }
     trace.inputs(Node::VegetationScatter, trees.len());
     let mask = zone_mask.unwrap_or(mask);
     if let Some(zone) = &request.zone {
@@ -475,6 +495,9 @@ pub(super) fn plan(
                 .is_none_or(|d| d > 8)
     });
     let mut summary = Summary {
+        joint: joint
+            .as_ref()
+            .map(|(_, writes)| joint::counts(&e.history, id, &path, writes.len())),
         nodes: Vec::new(),
         zone: request.zone,
         enclosed,
@@ -529,6 +552,7 @@ pub(super) fn plan(
         Patch::from_bridge(changes, vec![])?,
         summary,
         State {
+            terrain_doc: joint.map(|j| Box::new(j.0)),
             members,
             occupied: built,
             restore: Patch::from_bridge(original, vec![])?,
@@ -543,7 +567,7 @@ struct Source {
     id: usize,
 }
 impl Source {
-    fn load(e: &Editor, r: &Request) -> Result<Self> {
+    fn load(e: &mut Editor, r: &Request) -> Result<Self> {
         let mut ground = e.current.clone();
         let mut touched = BTreeSet::new();
         let mut manual = BTreeSet::new();
@@ -568,7 +592,17 @@ impl Source {
             if prev.is_some_and(|(n, _)| i > n) {
                 later.extend(eff.cells.iter().copied());
             }
-            if !eff.is_terrain {
+            if let Step::District(event) = step
+                && let Some(state) = &event.street
+                && state.terrain_doc.is_some()
+            {
+                manual.extend(
+                    eff.cells
+                        .iter()
+                        .copied()
+                        .filter(|p| state.occupied.contains(&[p[0], p[2]])),
+                );
+            } else if !eff.is_terrain {
                 manual.extend(eff.cells.iter().copied());
             }
         }
@@ -586,6 +620,7 @@ impl Source {
                     continue;
                 }
                 if later.contains(&at) || !ground.in_view(split(at).0) {
+                    e.instance_conflict = Some(at);
                     return Err("原路面或支撑已有手工修改，或不在当前窗口，请先复核");
                 }
                 let block = state

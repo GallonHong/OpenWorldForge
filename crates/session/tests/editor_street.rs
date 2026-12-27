@@ -66,7 +66,7 @@ fn road_only(style: &str, width: u16) -> Value {
 }
 
 #[test]
-fn moving_the_ridge_changes_the_real_grade_and_road_ownership_stops_a_later_drag() {
+fn moving_the_ridge_and_a_generated_road_is_one_replayable_proposal() {
     let mut e = open(ground());
     let terrain = |op: Value| json!({"action":"terrain","op":op});
     apply(
@@ -91,15 +91,130 @@ fn moving_the_ridge_changes_the_real_grade_and_road_ownership_stops_a_later_drag
     let token = e.token();
     let prior = e.export(token).unwrap();
     let move_again = json!({"op":"moveObject","id":1,"delta":[0,-10]});
-    let blocked = e
+    let preview = e
         .terrain_feedback(token, serde_json::from_value(move_again.clone()).unwrap())
         .unwrap();
-    assert!(blocked.warning.is_some());
-    let refused = run(&mut e, terrain(move_again));
-    assert_eq!(refused["warning"], blocked.warning.unwrap());
-    assert_eq!(refused["pending"], 0);
-    assert_eq!(refused["revision"], 3);
+    assert!(preview.warning.is_none() && !preview.columns.is_empty());
+    assert_eq!(prior, e.export(token).unwrap());
+    let pending = run(&mut e, terrain(move_again.clone()));
+    assert!(pending["warning"].as_str().unwrap().contains("山体与街道"));
+    assert_eq!(pending["pending"], preview.columns.len());
+    assert_eq!(pending["revision"], 3);
+    let changes = pending["district"]["writes"].as_array().unwrap();
+    assert!(
+        changes
+            .iter()
+            .any(|w| w["part"] == "landmass" && w["owner"] == "world:terrain")
+    );
+    assert!(
+        changes
+            .iter()
+            .any(|w| w["part"] == "street" && w["owner"] == "world:street")
+    );
+    assert!(
+        pending["district"]["street"]["joint"]["regraded"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    run(&mut e, json!({"action":"cancel"}));
     assert_eq!(prior, e.export(e.token()).unwrap());
+    let committed = apply(&mut e, terrain(move_again));
+    assert_eq!(committed["cursor"], 4);
+    let updated: Vec<Point> =
+        serde_json::from_value(committed["district"]["street"]["path"].clone()).unwrap();
+    assert!(updated.iter().any(|p| p[2] == 0 && p[1] == -5));
+    assert!(updated.iter().any(|p| p[2] == 10 && p[1] == -8));
+    assert_eq!(
+        committed["terrain"]["objects"][0]["start"],
+        json!([-11., 0.])
+    );
+    let saved = e.export(e.token()).unwrap();
+    let (mut reopened, _) = Editor::open(saved, i32::MIN, i32::MAX).unwrap();
+    let undone = run(&mut reopened, json!({"action":"undo"}));
+    assert_eq!(undone["terrain"], result["terrain"]);
+    assert_eq!(
+        undone["worldProject"]["changed"],
+        result["worldProject"]["changed"]
+    );
+    assert_eq!(
+        undone["district"]["street"]["path"],
+        result["district"]["street"]["path"]
+    );
+    let redone = run(&mut reopened, json!({"action":"redo"}));
+    assert_eq!(redone["terrain"], committed["terrain"]);
+    assert_eq!(
+        redone["worldProject"]["changed"],
+        committed["worldProject"]["changed"]
+    );
+    assert_eq!(
+        redone["district"]["street"]["path"],
+        committed["district"]["street"]["path"]
+    );
+    let mut reroute = road_only("grid", 3);
+    reroute["op"]["street"]["id"] = json!(3);
+    reroute["op"]["street"]["path"] = json!([[10, -9], [10, 20]]);
+    let revision = redone["revision"].as_u64().unwrap();
+    reroute["op"]["project"] = json!(revision);
+    reroute["op"]["dependencies"] = json!(revision + 1);
+    let moved = apply(&mut reopened, reroute);
+    assert_eq!(at(&moved, [0, -5, 0]), Some("minecraft:stone"));
+    // The edit ledger retains explicit restoration writes to the base stone.
+    assert_eq!(at(&moved, [0, -8, 10]), Some("minecraft:stone"));
+}
+
+fn hill(start: [i32; 2], end: [i32; 2]) -> Value {
+    json!({"action":"terrain","op":{"op":"addObject","name":"联动山脊","start":start,"end":end,"radius":4,"strength":1,"falloff":"linear","blend":{"mode":"offset","amount":2}}})
+}
+
+#[test]
+fn two_streets_or_a_hand_edited_paving_refuse_a_joint_preview_atomically() {
+    let mut e = open(ground());
+    apply(&mut e, road_only("grid", 3));
+    let mut other = street(1, 10, None, vec![]);
+    other["op"]["street"]["shops"] = json!([]);
+    apply(&mut e, other);
+    let old = e.export(e.token()).unwrap();
+    let no = run(&mut e, hill([-7, 3], [17, 3]));
+    assert_eq!(no["pending"], 0);
+    assert!(
+        no["warning"].as_str().unwrap().contains("另一条街道"),
+        "{}",
+        no["warning"]
+    );
+    assert_eq!(e.export(e.token()).unwrap(), old);
+    paint(&mut e, [0, -8, 3], "minecraft:gold_block");
+    let guarded = e.export(e.token()).unwrap();
+    let no = run(&mut e, hill([-7, 2], [2, 2]));
+    assert_eq!(no["pending"], 0);
+    assert!(
+        no["warning"].as_str().unwrap().contains("手工修改"),
+        "{}",
+        no["warning"]
+    );
+    assert_eq!(e.export(e.token()).unwrap(), guarded);
+}
+
+#[test]
+fn a_locked_store_and_its_door_can_never_move_with_a_hill() {
+    let mut e = open(ground());
+    let old = apply(&mut e, street(0, 0, None, vec![]));
+    let shop = &old["district"]["street"]["shops"][0];
+    let lock = shop["group"].as_u64().unwrap() as usize;
+    let [x, _, z]: Point = serde_json::from_value(shop["door"].clone()).unwrap();
+    let mut paving = street(1, 0, Some(1), vec![lock]);
+    paving["op"]["preset"] = json!("modern");
+    let applied = apply(&mut e, paving);
+    assert_eq!(applied["district"]["street"]["shops"][0]["locked"], true);
+    let old = e.export(e.token()).unwrap();
+    let refused = run(&mut e, hill([x - 1, z], [x + 1, z]));
+    assert_eq!(refused["pending"], 0);
+    assert!(
+        refused["warning"].as_str().unwrap().contains("锁定"),
+        "{}",
+        refused["warning"]
+    );
+    assert_eq!(old, e.export(e.token()).unwrap());
 }
 
 #[test]

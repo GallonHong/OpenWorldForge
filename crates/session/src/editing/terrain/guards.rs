@@ -97,6 +97,12 @@ impl Guards<'_> {
                                 || name == "dirt_path"
                         })
                     {
+                        if self.streets.contains(&[adjacent[0], adjacent[2]]) {
+                            return Some(TerrainPlanResult::StreetContact(
+                                [adjacent[0], adjacent[2]],
+                                format!("已建街道或店铺的入口受阻 {adjacent:?}，整笔未应用"),
+                            ));
+                        }
                         return Some(conflict(
                             adjacent,
                             "邻近入口或手改边界，请留出通道，改用每格升降不超过一格的台阶",

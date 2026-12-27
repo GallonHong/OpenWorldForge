@@ -888,22 +888,14 @@ impl Editor {
             Action::Terrain { op } => {
                 let support = matches!(&op, terrain::TerrainAction::Supports { .. });
                 let auto = matches!(&op, terrain::TerrainAction::Brush { .. } | terrain::TerrainAction::ForestBrush { .. });
-                let manual_cells = self.terrain_manual_cells();
-                match terrain::plan_terrain(
-                    &self.base,
-                    &world,
-                    &self.history.terrain,
-                    op,
-                    terrain::Guards {
-                        streets: self.street_columns(),
-                        manual: &manual_cells,
-                        protected: self.history.protected,
-                        streaming: self.stream.is_some(),
-                    },
-                    low,
-                    high,
-                )? {
-                    terrain::TerrainPlanResult::Conflict(message) => warning = Some(message),
+                match self.terrain_preview(op, None)? {
+                    terrain::TerrainPlanResult::Conflict(message)
+                    | terrain::TerrainPlanResult::StreetContact(_, message) => warning = Some(message),
+                    terrain::TerrainPlanResult::Joint(event, message) => {
+                        destination = Some(event.report.bounds);
+                        warning = Some(message);
+                        pending = Some(Step::District(event));
+                    }
                     terrain::TerrainPlanResult::MetadataOnly(doc) => {
                         if doc != self.history.terrain {
                             let step = Step::Terrain(terrain::TerrainStep {
