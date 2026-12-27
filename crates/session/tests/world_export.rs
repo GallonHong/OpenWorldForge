@@ -1,4 +1,6 @@
 //! Synthetic, private copies only. Reopen through the normal desktop loaders.
+#[path = "world_export/external.rs"]
+mod external;
 #[path = "world_export/legacy.rs"]
 mod legacy;
 #[path = "../../formats/tests/fixtures/leveldb.rs"]

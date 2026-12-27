@@ -6,7 +6,7 @@ use std::io::Read;
 
 const CHUNK: [i32; 2] = [-1, 0];
 const TARGET: [i32; 3] = [-4, 64, 0];
-fn fixture(version: i32, numeric: bool) -> NbtRoot {
+pub(super) fn fixture(version: i32, numeric: bool) -> NbtRoot {
     let mut fields = vec![
         ("Y".into(), N::Byte(4)),
         ("SkyLight".into(), N::ByteArray(vec![0x55; 2048])),
@@ -160,7 +160,7 @@ fn encode(root: &NbtRoot, codec: u8) -> Vec<u8> {
     r.extend(data);
     r
 }
-fn input(root: &NbtRoot, version: i32, codec: u8) -> (Editor, Files) {
+pub(super) fn input(root: &NbtRoot, version: i32, codec: u8) -> (Editor, Files) {
     let record = encode(root, codec);
     let n = record.len().div_ceil(4096);
     let mut region = vec![0; (2 + n) * 4096];

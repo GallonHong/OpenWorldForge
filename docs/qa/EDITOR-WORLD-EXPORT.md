@@ -45,3 +45,26 @@ Windows 单独运行上述 66 MiB 用例，调试版 Rust 测试进程的 PeakWo
 [独立回读](../../tools/world-export/verify.mjs) 仅用[新建的测试目录](../../tests/world-export-fixtures.ts)，调用 Rust 导出，再用 zip.js 与既有 Arnis 对照工具读取归档和 WAL。实测 4 个成员、4 条活动记录。两个指定位置从圆石改为金块，另外 12,286 格及非地形记录保持一致。
 
 本轮没有在真实 Java 或基岩客户端进入、退出和重进，没有验证光照实际重建、流体与邻接方块后续更新、第三方扩展运行结果或大存档磁盘峰值。上述结果仅证明限定输入下的工具回读。
+
+
+## 独立读取器复核 W08 / W09
+
+[离线入口](../../tools/world-export/readback.py) 仅接收本机工具参数。它在新临时目录运行[合成夹具](../../crates/session/tests/world_export/external.rs)，经过实际 `Editor` 修改、工程序列化、重开、`WorldExport::prepare` 与 `publish`。随后由 [Chunker 回读程序](../../tools/world-export/ChunkerReadback.java) 检查导出副本。验证前后核对输入与输出的文件清单和 SHA-256。脚本不接收现有世界路径，不联网下载工具，不启动游戏或网络服务。
+
+复测需要本机可信的 Chunker CLI JAR、JDK 17、Python 3、当前工作区的离线 Rust 依赖。`OWF_CHUNKER_JAR` 指向现有 JAR，`--java` 和 `--javac` 可指定本机可执行文件。安装过 nbtlib 时，附加 `--nbtlib` 可执行第二条 Java 读取路径。
+
+```powershell
+python -B tools/world-export/readback.py --chunker "$env:OWF_CHUNKER_JAR"
+python -B tools/world-export/readback.py --chunker "$env:OWF_CHUNKER_JAR" --nbtlib
+```
+
+本次使用 Chunker 1.21.0（`main-50aaf6d`，JAR SHA-256 为 `63148e587f5ee5a2ca7ebae1079b235c82ae4d1eff8f7a8a8a3398332513dda6`）、Temurin 17.0.19 与 nbtlib 2.0.4。只调用本机公开类，未将第三方代码、JAR、游戏文件或素材打包进 OWF。
+
+| 输入 | 第三方读取与独立比对 |
+| --- | --- |
+| Java 1.12 系列，DataVersion 1139、1241、1343 | Chunker 的 `MCAReader.readColumn` 读取负 X 区块。逐格比较 Blocks、Data、Add，核对目标金块、相邻半字节与扩展 ID。 |
+| Java 1.13–1.17，1519、1631、1976、2230、2566、2586、2724、2730 | 同一读取器解压并读 NBT。用独立索引计算检查调色板从 16 增至 17，包含旧式跨 64 位字及新版字尾补齐。 |
+| Java 现代样本，2860、3120、3465、3955、4189 | 读取 `sections[].block_states`。以上 16 份分别检查 4,096 格，每份仅指定一格改变，原箱子字段和位置保留，另外两个维度的区域文件与 level.dat 逐字节不变。nbtlib 另行检查全部 16 组 level.dat、区域头、压缩记录和目标状态。 |
+| 基岩版 v8/v9 LevelDB | 在原始输入与 .mcworld 解包结果的额外临时副本上，用 Chunker 所带、支持 ZLib 的 IQ80 LevelDB 实际打开、关闭、重开。启用校验和检查，8 个逻辑键全部可读。Chunker 读取小端调色板和箱子 NBT，另按 XZY 顺序独立比对 24,576 个层内位置。除负 Y 的一格修补、跨 v9/v8 区块放置的两个素材方块外，24,573 格保持一致。X=16 的素材孔洞原圆石、第二层水、箱子、两个其他维度、未知记录和测试玩家记录保留。导出仅追加活动日志，原前缀未变。 |
+
+这里的 Java 区块和基岩数据库是覆盖格式边界的最小合成样本。第三方库负责读取文件与数据库，测试程序负责比较坐标、状态和不变量。结果没有验证游戏世界初始化、DataFixer 转换、光照重算、流体更新、客户端导入或退出重进，不代表版本范围内所有区块、游戏机制和附加包兼容。
