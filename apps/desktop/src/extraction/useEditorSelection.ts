@@ -45,6 +45,10 @@ export type EditorSelectionInput = {
   finiteBlueprint?: boolean;
   library?: AssetLibraryStore;
   onSaved?: (receipt: SelectionReceipt) => void;
+  onViewAsset?: (receipt: SelectionReceipt) => void;
+  onLocate?: (at: XYZ) => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
   onHistory?: (event: HistoryEvent) => void;
 };
 type Live = { frame: Frame; mark: Bookmark; revision: number };
@@ -55,8 +59,17 @@ const busyHint = '正在处理上一笔，可取消后重新选择';
 export function useEditorSelection(options: EditorSelectionInput) {
   const opts = useRef(options);
   opts.current = options;
-  const [mode, setMode] = useState<SelectionMode>('building');
-  const [subtract, setSubtract] = useState(false);
+  const [mode, changeMode] = useState<SelectionMode>('building');
+  const [action, setAction] = useState<'replace' | 'add' | 'subtract'>('add');
+  const [firstCorner, corner] = useState<XYZ>();
+  const [wallOnly, showWall] = useState(false);
+  const [retry, setRetry] = useState<'read' | 'budget'>();
+  const [failedPoint, failAt] = useState<XYZ>();
+  function setMode(next: SelectionMode) {
+    if (next !== mode) corner(undefined);
+    if (next === 'building' || next === 'object') setAction('add');
+    changeMode(next);
+  }
   const [notice, say] = useState(hint);
   const [progress, showProgress] = useState('');
   const [live, publish] = useState<Live>();
@@ -95,6 +108,10 @@ export function useEditorSelection(options: EditorSelectionInput) {
   }
   function update(next: Live | undefined, message: string, save = true) {
     present.current = next;
+    showWall(false);
+    corner(undefined);
+    failAt(undefined);
+    setRetry(undefined);
     publish(next);
     say(message);
     const sourceKey = opts.current.sourceKey;
@@ -106,6 +123,11 @@ export function useEditorSelection(options: EditorSelectionInput) {
   }
   useEffect(() => {
     present.current = undefined;
+    showWall(false);
+    corner(undefined);
+    failAt(undefined);
+    setRetry(undefined);
+    setAction('add');
     publish(undefined);
     history.current = { past: [], future: [] };
     say(hint);
@@ -171,24 +193,27 @@ export function useEditorSelection(options: EditorSelectionInput) {
   }
   function clear() {
     if (operation.current) cancel();
+    if (firstCorner) {
+      corner(undefined);
+      say('已取消第一角，原选区保留');
+      return;
+    }
     if (present.current) commit(undefined, '清空选区');
   }
   async function applyFrame(frame: Frame, label: string, signal: AbortSignal) {
     const p = opts.current;
     const result = await widen(frame, p.observe, p.limits, signal, showProgress);
+    signal.throwIfAborted();
     const mark = await bookmark(result.frame, crypto.randomUUID());
     signal.throwIfAborted();
     commit(
       { frame: result.frame, mark, revision: p.revision },
       label,
-      [
-        label + ' · ' + result.frame.item.cells.length + ' 格',
-        result.rounds ? '已补读 ' + result.rounds + ' 次' : '',
-        result.warning,
-      ]
+      [label, result.rounds ? '已补读 ' + result.rounds + ' 次' : '', result.warning]
         .filter(Boolean)
         .join(' · '),
     );
+    setRetry(result.stop);
   }
   function choose(
     tool: SelectionMode,
@@ -197,7 +222,14 @@ export function useEditorSelection(options: EditorSelectionInput) {
     bounds?: ExtractionBox,
     replace = false,
   ) {
+    if (
+      (tool === 'building' || tool === 'object' || replace) &&
+      operation.current &&
+      progress !== '正在加入素材库'
+    )
+      cancel();
     return run('正在计算选区', async (signal) => {
+      failAt(undefined);
       const p = opts.current;
       const prev =
         replace || tool === 'building' || tool === 'object' ? undefined : present.current;
@@ -214,7 +246,14 @@ export function useEditorSelection(options: EditorSelectionInput) {
         commit(undefined, '清空选区');
         return;
       }
-      const frame = await previewSelection(src, draft, signal);
+      let frame: Frame;
+      try {
+        frame = await previewSelection(src, draft, signal);
+      } catch (e) {
+        signal.throwIfAborted();
+        if (points.length === 1) failAt(points[0]);
+        throw e;
+      }
       const label =
         tool === 'building'
           ? '选中建筑'
@@ -223,7 +262,9 @@ export function useEditorSelection(options: EditorSelectionInput) {
             : tool === 'single' || tool === 'visible' || tool === 'volume'
               ? remove
                 ? '扣除方块'
-                : '补选方块'
+                : replace
+                  ? '替换选区'
+                  : '补选方块'
               : tool === 'erase'
                 ? '删除标记'
                 : '添加' + marker[tool].label;
@@ -231,13 +272,34 @@ export function useEditorSelection(options: EditorSelectionInput) {
     });
   }
   const manual = mode === 'single' || mode === 'visible' || mode === 'volume';
-  function pick(at: XYZ, alt = false) {
-    return choose(alt || manual ? 'single' : mode, [at], alt || (manual && subtract));
+  function pick(at: XYZ, alt = false, direct?: 'building' | 'object') {
+    if (direct) return choose(direct, [at]);
+    if (mode === 'volume' && !alt) {
+      if (!firstCorner) {
+        if (operation.current) return Promise.resolve(false);
+        corner(at);
+        say('已定第一角 ' + at.join(', ') + '，可转动镜头后点对角');
+        return Promise.resolve(true);
+      }
+      const a = firstCorner;
+      return box([
+        a.map((n, i) => Math.min(n, at[i]!)) as XYZ,
+        a.map((n, i) => Math.max(n, at[i]!)) as XYZ,
+      ]);
+    }
+    return choose(
+      alt || manual ? 'single' : mode,
+      [at],
+      alt || (manual && action === 'subtract'),
+      undefined,
+      manual && !alt && action === 'replace',
+    );
   }
   const selectGroup = (cells: XYZ[]) => choose('visible', cells, false, undefined, true);
-  const select = (cells: XYZ[], alt = false) => choose('visible', cells, alt || subtract);
+  const select = (cells: XYZ[], alt = false) =>
+    choose('visible', cells, alt || action === 'subtract', undefined, !alt && action === 'replace');
   const box = (bounds: ExtractionBox, alt = false) =>
-    choose('volume', bounds, alt || subtract, bounds);
+    choose('volume', bounds, alt || action === 'subtract', bounds, !alt && action === 'replace');
   const config: SmartSelection | null = options.enabled
     ? {
         mode: mode === 'visible' || mode === 'volume' ? mode : 'click',
@@ -331,35 +393,91 @@ export function useEditorSelection(options: EditorSelectionInput) {
           );
         map.set(key(p), gap ? 0xff4242 : edge ? 0xff974b : 0x32adff);
       }
-      for (const role of groups) for (const at of draft[role]) map.set(key(at), marker[role].color);
+      if (wallOnly && frame.sharedReview?.length) {
+        map.clear();
+        for (const i of frame.sharedReview) map.set(key(pos(i, src.size, src.min)), 0xffc454);
+      } else
+        for (const role of groups)
+          for (const at of draft[role]) map.set(key(at), marker[role].color);
       for (const [i] of report?.restricted ?? []) map.set(key(pos(i, src.size, src.min)), 0xff4242);
     }
+    if (firstCorner) map.set(key(firstCorner), 0xca9bff);
+    if (failedPoint) map.set(key(failedPoint), 0xff4242);
     return map;
-  }, [frame, selectedCells, report]);
+  }, [frame, selectedCells, report, firstCorner, failedPoint, wallOnly]);
   const receipt = live?.mark.receipt,
     incomplete = !!frame?.item.incomplete;
   const stale = !!live && live.revision !== options.revision;
   const restriction = frame && saveRestriction(frame.src, frame.item.cells, true);
   const blocked = report?.restricted[0];
+  const boundary = useMemo(
+    () =>
+      frame?.item.incomplete
+        ? selectedCells.find((p) =>
+            p.some((v, i) => v === frame.bounds[0][i] || v === frame.bounds[1][i]),
+          )
+        : undefined,
+    [frame, selectedCells],
+  );
+  const missing = useMemo(() => {
+    if (!frame?.item.incomplete || !frame.src.holes.length) return;
+    const members = new Set(selectedCells.map(key));
+    for (const i of frame.src.holes) {
+      const at = pos(i, frame.src.size, frame.src.min);
+      if (
+        at.some((_, axis) =>
+          [1, -1].some((d) => {
+            const p: XYZ = [...at];
+            p[axis] = p[axis]! + d;
+            return members.has(key(p));
+          }),
+        )
+      )
+        return at;
+    }
+  }, [frame, selectedCells]);
+  const issueAt =
+    failedPoint ??
+    (frame && blocked ? pos(blocked[0], frame.src.size, frame.src.min) : (missing ?? boundary));
+  const fileEdge = !!(
+    incomplete &&
+    options.finiteBlueprint &&
+    options.limits &&
+    frame &&
+    !missing &&
+    selectedCells.some((p) =>
+      p.some((n, i) => n === options.limits!.min[i] || n === options.limits!.max[i]),
+    )
+  );
   const needsConfirm = !!frame && !live?.mark.confirmed && !incomplete && !stale && !restriction;
   const reason = busy
     ? progress
-    : !frame
-      ? '请先选择实心方块'
-      : receipt
-        ? '已入库 · ' + receipt.name + ' v' + receipt.version
-        : stale
-          ? '工程已变化，请复读选区'
-          : restriction
-            ? restriction +
-              (blocked ? ' · ' + key(pos(blocked[0], frame.src.size, frame.src.min)) : '')
-            : incomplete
-              ? '边界不完整，请扩框补读'
-              : needsConfirm
-                ? '请核对高亮并确认选区'
-                : !options.library
-                  ? '素材库尚未就绪'
-                  : '';
+    : firstCorner
+      ? '请点第二角，或取消第一角'
+      : !frame
+        ? '请先选择实心方块'
+        : receipt
+          ? '已入库 · ' + receipt.name + ' v' + receipt.version
+          : stale
+            ? '工程已变化，请重新核对选区'
+            : restriction
+              ? restriction +
+                (blocked ? ' · ' + key(pos(blocked[0], frame.src.size, frame.src.min)) : '')
+              : incomplete
+                ? fileEdge
+                  ? '文件里没有剩余部分。只取局部时，请明确手选所需方块。'
+                  : retry === 'budget'
+                    ? '达到单件读取上限，请缩小目标或分片选取'
+                    : missing
+                      ? '有一处缺失或无法读取 · ' + key(missing)
+                      : '尚未读到完整边界，请扩框补读'
+                : needsConfirm
+                  ? frame.sharedReview?.length
+                    ? '与邻铺共用 ' + frame.sharedReview.length + ' 格，请核对共墙'
+                    : frame.item.reasons[0] || '请核对高亮并确认选区'
+                  : !options.library
+                    ? '素材库尚未就绪'
+                    : '';
   const canTakePart = !!(
     frame &&
     options.finiteBlueprint &&
@@ -377,10 +495,24 @@ export function useEditorSelection(options: EditorSelectionInput) {
   );
   return {
     mode,
+    wallOnly,
+    showWall,
     setMode,
     manual,
-    subtract,
-    setSubtract,
+    action,
+    setAction,
+    firstCorner,
+    cancelCorner: () => {
+      corner(undefined);
+      say('已取消第一角');
+    },
+    issueAt,
+    locate: issueAt && options.onLocate ? () => options.onLocate!(issueAt) : undefined,
+    viewAsset: receipt && options.onViewAsset ? () => options.onViewAsset!(receipt) : undefined,
+    requestUndo: options.onUndo ?? (() => navigate(false)),
+    requestRedo: options.onRedo ?? (() => navigate(true)),
+    fileEdge,
+    retry,
     config,
     pick,
     select,

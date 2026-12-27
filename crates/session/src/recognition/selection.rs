@@ -49,6 +49,47 @@ impl Review {
                 ..Default::default()
             };
             review.apply(review.view.revision, confirm, &mut cancel)?;
+        } else if let Some(item) = review.view.candidates.first()
+            && item.kind == "unit"
+            && !item.incomplete
+            && item.guidance.is_some()
+        {
+            // Only highlight cells actually present in two sibling units.
+            // A nearby wall, same material or a large overlap is insufficient.
+            let proposals = recognize_cancellable(&review.scene, None, &mut cancel)?;
+            let mask = review.view.history[0].mask.as_ref().ok_or("缺少手选记录")?;
+            let manual: BTreeSet<_> = mask.include.iter().chain(&mask.exclude).copied().collect();
+            let selected: BTreeSet<_> = item
+                .cells
+                .iter()
+                .copied()
+                .filter(|s| !manual.contains(s))
+                .collect();
+            let mut choices = proposals.iter().enumerate().filter(|(_, c)| {
+                c.kind == "unit"
+                    && c.parent.is_some()
+                    && !c.incomplete
+                    && c.cells
+                        .iter()
+                        .copied()
+                        .filter(|s| !manual.contains(s))
+                        .eq(selected.iter().copied())
+            });
+            if !selected.is_empty()
+                && let Some((index, unit)) = choices.next()
+                && choices.next().is_none()
+            {
+                let mut common = BTreeSet::new();
+                for (i, c) in proposals.iter().enumerate() {
+                    if cancel() {
+                        return Err("已取消复核".into());
+                    }
+                    if i != index && unit.parent == c.parent && c.kind == "unit" && !c.incomplete {
+                        common.extend(c.cells.iter().copied().filter(|s| selected.contains(s)));
+                    }
+                }
+                review.view.shared_review = common.into_iter().collect();
+            }
         }
         Ok(review.view)
     }
@@ -127,6 +168,10 @@ impl Review {
         } else {
             None
         };
+        let prior_reasons = proposal
+            .as_ref()
+            .map(|c| c.reasons.clone())
+            .unwrap_or_default();
         let (kind, name, mut members, mut evidence, floors, uncertain) = match proposal.take() {
             Some(c) => (c.kind, c.name, c.cells, c.evidence, c.floors, c.incomplete),
             None => (
@@ -165,7 +210,10 @@ impl Review {
             check_local_pairs(&self.scene, &members)?;
         }
         let incomplete = (clipped || uncertain) && !mask.local;
-        let mut reasons = vec!["请核对选区后确认".into()];
+        let mut reasons = prior_reasons;
+        if reasons.is_empty() {
+            reasons.push("请核对选区后确认".into());
+        }
         if incomplete {
             reasons.insert(0, "选择触及未观测范围，请补读边界".into());
         }

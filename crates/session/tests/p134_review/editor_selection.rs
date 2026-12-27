@@ -119,3 +119,17 @@ fn hand_picked_fragment_cannot_drop_the_other_door_half() {
     action.mask.as_mut().unwrap().include.push(upper);
     assert!(Review::preview_selection(fixture(), action, true, || false).is_ok());
 }
+
+#[test]
+fn review_highlights_only_the_actual_shared_sibling_cells_without_changing_masks() {
+    let mut request = manual(&[], &[slot(3, 6, 4)]);
+    request.slots = vec![slot(3, 1, 4)];
+    request.negative = vec![slot(8, 1, 4)];
+    let result = Review::preview_selection(street(), request.clone(), false, || false).unwrap();
+    assert_eq!(result.candidates[0].cells.len(), 209);
+    assert_eq!(result.shared_review.len(), 54);
+    assert!(result.shared_review.iter().all(|s| s % WIDTH == 6));
+    let approved = Review::preview_selection(street(), request, true, || false).unwrap();
+    assert!(approved.shared_review.is_empty());
+    assert_eq!(approved.candidates[0].cells, result.candidates[0].cells);
+}

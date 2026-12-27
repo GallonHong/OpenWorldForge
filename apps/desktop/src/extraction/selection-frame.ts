@@ -42,6 +42,7 @@ export type Frame = {
   src: Snapshot;
   draft: SelectionDraft;
   item: SmartCandidate;
+  sharedReview?: number[];
   bounds: ExtractionBox;
 };
 export const emptyDraft = (): SelectionDraft => ({
@@ -209,7 +210,10 @@ export async function previewSelection(
   confirm = false,
 ): Promise<Frame> {
   const { min, size, cells, palette } = src;
-  const { candidates } = await inspectionRequest<{ candidates: SmartCandidate[] }>(
+  const { candidates, sharedReview } = await inspectionRequest<{
+    candidates: SmartCandidate[];
+    sharedReview?: number[];
+  }>(
     'inspect_observation',
     {
       input: { min, size, cells, palette: palette.map(brushState) },
@@ -227,7 +231,7 @@ export async function previewSelection(
     (confirm && (item.incomplete || item.reasons.length))
   )
     throw Error('选区结果无效，请重新核对');
-  return { src, draft, item, bounds: frameBounds(src) };
+  return { src, draft, item, sharedReview, bounds: frameBounds(src) };
 }
 
 export function assertOverlap(a: Snapshot, b: Snapshot) {
@@ -291,8 +295,20 @@ export function selectedWorld(frame: Frame) {
 }
 export function trackTarget(a: Frame, b: Frame) {
   const previous = new Set(selectedWorld(a).map(key));
-  const overlap = selectedWorld(b).filter((p) => previous.has(key(p))).length / previous.size;
-  if (overlap < 0.45 || (b.item.cells.length > previous.size * 4 && overlap < 0.9))
+  const next = selectedWorld(b);
+  const overlap = next.filter((p) => previous.has(key(p))).length / previous.size;
+  // An extension must not silently absorb an already observed neighbouring
+  // structure. Allow boundary reclassification, but not a second interior.
+  const absorbed = next.filter(
+    (p) =>
+      !previous.has(key(p)) &&
+      p.every((v, i) => v > a.bounds[0][i]! + 1 && v < a.bounds[1][i]! - 1),
+  ).length;
+  if (
+    absorbed > Math.max(8, previous.size * 0.2) ||
+    overlap < 0.45 ||
+    (b.item.cells.length > previous.size * 4 && overlap < 0.9)
+  )
     throw Error('补读后主体差异过大，保留原选区，请增加正负点');
 }
 
@@ -304,6 +320,7 @@ export async function widen(
   progress: (v: string) => void,
   solve = previewSelection,
 ) {
+  let stop: 'read' | 'budget' | undefined;
   let frame = initial,
     warning = '',
     rounds = 0;
@@ -327,7 +344,8 @@ export async function widen(
       limits,
     );
     if (!sides.length) {
-      warning = '已到工程边界或单件预算，请缩小选区或分件处理';
+      stop = 'budget';
+      warning = limits ? '已读到文件边界或达到单件预算上限' : '已达到单件读取预算上限';
       break;
     }
     try {
@@ -346,10 +364,15 @@ export async function widen(
       rounds++;
     } catch (e) {
       signal.throwIfAborted();
-      warning = e instanceof Error ? e.message : String(e);
+      stop = 'read';
+      warning =
+        '补读' +
+        sides.map((i) => ['西', '东', '下', '上', '北', '南'][i]).join('、') +
+        '侧失败 · ' +
+        (e instanceof Error ? e.message : String(e));
       break;
     }
   }
   if (!warning && frame.item.incomplete) warning = '已达到四轮补读上限，请核对后继续补读';
-  return { frame, warning, rounds };
+  return { frame, warning, rounds, stop };
 }

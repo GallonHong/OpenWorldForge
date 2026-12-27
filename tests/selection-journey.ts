@@ -29,13 +29,11 @@ export async function verifySelectionJourney(page: Page, root: string) {
     { ...createSchematic({ width: 13, height: 9, length: 11 }, 3465), offset: [-19, 63, -5] },
     blocks,
   );
-  await page
-    .getByLabel('选择世界文件')
-    .setInputFiles({
-      name: '双店.schem',
-      mimeType: 'application/octet-stream',
-      buffer: Buffer.from(bytes),
-    });
+  await page.getByLabel('选择世界文件').setInputFiles({
+    name: '双店.schem',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from(bytes),
+  });
   await expect(canvas).toBeVisible();
   await b('智能选择').click();
   const zone = page.locator('section[aria-label="智能选择"]');
@@ -150,13 +148,11 @@ export async function verifySelectionJourney(page: Page, root: string) {
     createSchematic({ width: 11, height: 4, length: 11 }, 3465),
     furniture,
   );
-  await page
-    .getByLabel('选择世界文件')
-    .setInputFiles({
-      name: '花盆.schem',
-      mimeType: 'application/octet-stream',
-      buffer: Buffer.from(desk),
-    });
+  await page.getByLabel('选择世界文件').setInputFiles({
+    name: '花盆.schem',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from(desk),
+  });
   await expect(canvas).toBeVisible();
   await b('智能选择').click();
   await within('内饰').click();
@@ -164,5 +160,14 @@ export async function verifySelectionJourney(page: Page, root: string) {
   await canvas.click();
   await expect(status).toHaveText(/^1 格 · 选中内饰/);
   await page.screenshot({ path: root + '/object.png' });
+  await within('可见面框选').click();
+  await within('替换选区').click();
+  await drag(0.09, 0.12, 0.91, 0.84);
+  await expect(page.getByText(/文件里没有剩余部分/)).toBeVisible();
+  await expect(b('扩框补读')).toHaveCount(0);
+  await expect(b('加入素材库')).toBeDisabled();
+  await b('作为局部素材').click();
+  await b('确认选区').click();
+  await expect(b('加入素材库')).toBeEnabled();
   expect(errors).toEqual([]);
 }

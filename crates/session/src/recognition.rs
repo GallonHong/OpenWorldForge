@@ -127,6 +127,9 @@ pub struct Item {
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
+    /// Read-only overlay for the editor, not additional seeds or a saved mask.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared_review: Vec<usize>,
     pub revision: u32,
     pub candidates: Vec<Item>,
     pub history: Vec<Action>,
@@ -168,6 +171,7 @@ impl Review {
             solid,
             benchmark_source: None,
             view: View {
+                shared_review: vec![],
                 revision: 0,
                 candidates: vec![],
                 history: vec![],
@@ -278,6 +282,7 @@ impl Review {
             return Err("已停止，未应用本次操作".into());
         }
         self.view = View {
+            shared_review: vec![],
             revision: revision + 1,
             candidates: next,
             history: log,

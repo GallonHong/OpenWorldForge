@@ -90,3 +90,27 @@
   min-width: 0;
   max-width: 100%;
 }
+
+.selection-refine {
+  position: relative;
+}
+.selection-refine summary {
+  cursor: pointer;
+  white-space: nowrap;
+  color: var(--ui-text);
+}
+.selection-refine > div {
+  z-index: 6;
+  position: absolute;
+  bottom: calc(100% + 6px);
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  gap: 4px;
+  background: var(--ui-panel);
+  padding: 7px;
+  border-radius: var(--ui-radius);
+  border: 1px solid var(--ui-edge);
+}
+.selection-refine button[aria-pressed='true'] {
+  border-color: var(--ui-focus);
+}

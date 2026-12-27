@@ -24,9 +24,9 @@ const tools: [SelectionMode, string, string][] = [
   ['negative', '负点', '点击相邻楼或不要的部分'],
   ['shared', '共享点', '保留共墙等共享部分'],
   ['erase', '删点', '点击已放置的标记移除'],
-  ['single', '单选', '点击一个方块补选，Alt 单击扣除'],
+  ['single', '单选', '点击一个方块，Alt 单击临时扣除'],
   ['visible', '可见面框选', '拖框只选眼前可见的实心方块'],
-  ['volume', '三维框选', '从一个方块拖到另一个方块，包含遮挡在内的实心方块'],
+  ['volume', '三维框选', '拖框或分别点两个角，可转动镜头。选中框内所有实心方块，包括被遮挡的部分'],
 ];
 function SelectionTools({ selection: s }: Props) {
   return (
@@ -46,12 +46,22 @@ function SelectionTools({ selection: s }: Props) {
       </div>
       {s.manual && (
         <div role="group" aria-label="修正方式">
-          <button type="button" aria-pressed={!s.subtract} onClick={() => s.setSubtract(false)}>
-            补选
-          </button>
-          <button type="button" aria-pressed={s.subtract} onClick={() => s.setSubtract(true)}>
-            扣除
-          </button>
+          {(
+            [
+              ['replace', '替换选区'],
+              ['add', '补选'],
+              ['subtract', '扣除'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              type="button"
+              key={id}
+              aria-pressed={s.action === id}
+              onClick={() => s.setAction(id)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       )}
       <small>{tools.find(([id]) => id === s.mode)?.[2]}</small>
@@ -71,9 +81,29 @@ export function SelectionActions({ selection: s }: Props) {
         </button>
       ) : (
         <>
-          {(s.incomplete || s.stale) && (
+          {!!s.frame?.sharedReview?.length && (
+            <button type="button" aria-pressed={s.wallOnly} onClick={() => s.showWall(!s.wallOnly)}>
+              {s.wallOnly ? '显示完整选区' : '核对共墙'}
+            </button>
+          )}
+          {s.firstCorner && (
+            <button type="button" onClick={s.cancelCorner}>
+              取消第一角
+            </button>
+          )}
+          {s.locate && (
+            <button type="button" onClick={s.locate} title={s.issueAt?.join(', ')}>
+              定位方块
+            </button>
+          )}
+          {s.viewAsset && (
+            <button type="button" onClick={s.viewAsset}>
+              在素材库中查看
+            </button>
+          )}
+          {(s.stale || (s.incomplete && !s.fileEdge && s.retry !== 'budget')) && (
             <button type="button" onClick={s.expand}>
-              扩框补读
+              {s.stale ? '重新核对' : s.retry === 'read' ? '重试补读' : '扩框补读'}
             </button>
           )}
           {s.canTakePart && (
@@ -81,12 +111,55 @@ export function SelectionActions({ selection: s }: Props) {
               作为局部素材
             </button>
           )}
-          {s.needsConfirm && (
+          {s.needsConfirm && !s.firstCorner && (
             <button type="button" onClick={s.confirm}>
               确认选区
             </button>
           )}
         </>
+      )}
+      {!!s.count && !s.busy && (
+        <details className="selection-refine">
+          <summary>修正范围</summary>
+          <div>
+            {(
+              [
+                ['single', '单选'],
+                ['visible', '可见面框选'],
+                ['volume', '三维框选'],
+                ['positive', '正点'],
+                ['negative', '负点'],
+                ['shared', '共享点'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-label={'修正范围 · ' + label}
+                aria-pressed={s.mode === id}
+                onClick={() => s.setMode(id)}
+              >
+                {label}
+              </button>
+            ))}
+            {(['replace', 'add', 'subtract'] as const).map((id) => (
+              <button
+                type="button"
+                key={id}
+                aria-label={
+                  '修正范围 · ' + (id === 'replace' ? '替换选区' : id === 'add' ? '补选' : '扣除')
+                }
+                aria-pressed={s.action === id && s.manual}
+                onClick={() => {
+                  if (!s.manual) s.setMode('single');
+                  s.setAction(id);
+                }}
+              >
+                {id === 'replace' ? '替换选区' : id === 'add' ? '补选' : '扣除'}
+              </button>
+            ))}
+          </div>
+        </details>
       )}
       <button
         type="button"
@@ -214,6 +287,12 @@ function DetailScene({ selection: s }: Props) {
     <section className="editor-selection editor-selection-detail" aria-label="选区详情">
       <SelectionTools selection={s} />
       <div className="editor-selection-camera">
+        <button type="button" aria-label="详情撤销" disabled={s.busy} onClick={s.requestUndo}>
+          撤销
+        </button>
+        <button type="button" aria-label="详情重做" disabled={s.busy} onClick={s.requestRedo}>
+          重做
+        </button>
         <button type="button" onClick={() => viewer.current?.setSpectator(!mc)} aria-pressed={mc}>
           {mc ? '退出旁观' : '进入旁观'} · {keyLabel(settings.keys.spectator)}
         </button>
