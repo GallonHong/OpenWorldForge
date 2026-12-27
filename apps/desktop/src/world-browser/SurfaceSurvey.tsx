@@ -66,7 +66,7 @@ export function useSurfaceSurvey(
           },
         }),
       undefined,
-      'aerial-1',
+      'aerial-2',
     );
     const regions = new Set(session.source.regions.map(([x, z]) => chunkKey(x, z)));
     task.atlas.metrics = session.metrics;

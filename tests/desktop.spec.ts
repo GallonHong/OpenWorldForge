@@ -27,6 +27,15 @@ import {
 import { verifyEditorInteractions, verifyPanelReturn } from './editor-interaction-flow';
 import { verifyDraftAndSync } from './editor-recovery-flow';
 import { verifyRepairAndMotion } from './editor-repair-motion';
+import { verifyCityExtent } from './editor-extent-flow';
+
+test('editor productization · nested ZIP city overview and exact return', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(175000);
+  await withDesktop(info.outputPath('profile'), (page) =>
+    verifyCityExtent(page, info.outputPath('measured')),
+  );
+});
 
 test('editor productization · repair one brick and drag exact group in main view', async ({}, info) => {
   test.skip(process.platform !== 'win32', 'Windows desktop only');

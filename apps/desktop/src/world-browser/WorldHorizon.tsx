@@ -9,6 +9,7 @@ import {
   type LayerCamera,
 } from '../../../../packages/viewport/src/world-lod';
 import './world-scene.css';
+import { useCityExtent } from './useCityExtent';
 
 type Viewer = ReturnType<typeof createViewport>;
 type Options = { automatic: boolean; radius: number; budget: number };
@@ -78,6 +79,16 @@ export function useWorldHorizon(
   const refresh = useCallback(() => trigger.current(), []);
   const active = !!viewer && !!view && !!layers && enabled && view.meshY === undefined;
   const { canvas, showMap, blocked } = controls ?? {};
+  const totalFaces = Math.min(80000, Math.floor((options.budget * MiB * 0.38) / (2 * 248)));
+  const reserved = options.automatic ? Math.floor(totalFaces * 0.28) : 0;
+  const skyline = useCityExtent(
+    viewer,
+    view,
+    atlas,
+    active && options.automatic,
+    options.radius,
+    reserved,
+  );
   useLayoutEffect(() => {
     if (!active || !viewer || !canvas || !showMap || blocked) return;
     function zoom(e: WheelEvent) {
@@ -117,7 +128,7 @@ export function useWorldHorizon(
     meshes.limit = Math.floor(budget * 0.12);
     meshes.trim();
     // Keep the existing workload ceiling, including transient vertex buffers.
-    const maxFaces = Math.min(80000, Math.floor((budget * 0.38) / (2 * 248)));
+    const maxFaces = totalFaces - reserved;
     const cx = Math.floor(view.center[0] / 16),
       cz = Math.floor(view.center[1] / 16);
     let committed = '-',
@@ -268,10 +279,24 @@ export function useWorldHorizon(
       trigger.current = () => {};
     };
   }, [active, viewer, view, layers, meshes, options]);
-  return { options, stats, configure, refresh, active };
+  const wide = skyline.info;
+  const combined = {
+    ...stats,
+    gpuEstimate: stats.gpuEstimate + wide.faces * horizonBytesPerFace,
+    bytes: stats.bytes + wide.faces * 2 * horizonBytesPerFace,
+    triangles: stats.triangles + 2 * wide.faces,
+    farTriangles: stats.farTriangles + 2 * wide.faces,
+  };
+  return { options, stats: combined, configure, refresh, active, skyline };
 }
 
-export function HorizonControls({ horizon }: { horizon: ReturnType<typeof useWorldHorizon> }) {
+export function HorizonControls({
+  horizon,
+  inline = false,
+}: {
+  horizon: ReturnType<typeof useWorldHorizon>;
+  inline?: boolean;
+}) {
   const {
     active,
     options: { automatic, radius, budget },
@@ -288,6 +313,20 @@ export function HorizonControls({ horizon }: { horizon: ReturnType<typeof useWor
       >
         自动 LOD
       </button>
+      {!inline && (
+        <button
+          type="button"
+          disabled={!automatic && !horizon.skyline.wide}
+          onClick={horizon.skyline.focus}
+          title={
+            automatic
+              ? '保留当前落点，按已发现的存档范围拉远，已读取的天际线会逐步补全'
+              : '开启自动 LOD 后可用'
+          }
+        >
+          {horizon.skyline.wide ? '回到街区' : '全城远景'}
+        </button>
+      )}
       <select
         aria-label="远景视距"
         value={radius}
@@ -313,6 +352,10 @@ export function HorizonControls({ horizon }: { horizon: ReturnType<typeof useWor
       <span
         aria-label="世界分层统计"
         data-near={s.near}
+        data-skyline-faces={horizon.skyline.info.faces}
+        data-skyline-sides={horizon.skyline.info.sides}
+        data-skyline-height={horizon.skyline.info.highest}
+        data-skyline-reach={horizon.skyline.info.reach}
         data-center={s.center}
         data-stacked-columns={s.stacked}
         data-edited-columns={s.editedColumns}
@@ -349,6 +392,8 @@ export function HorizonControls({ horizon }: { horizon: ReturnType<typeof useWor
       >
         近 {s.near} 页 · 中 {s.middle} · 远 {s.far} · {s.triangles.toLocaleString()} 三角形 ·{' '}
         {(s.bytes / MiB).toFixed(1)} MiB
+        {!!horizon.skyline.info.faces && ' · 城市轮廓 ' + horizon.skyline.info.stride + ' 格/采样'}
+        {horizon.skyline.info.exhausted && ' · 超出远景预算的区域留空'}
         {s.pending > 0 && ' · 待载 ' + s.pending + ' 窗'}
       </span>
       {s.missing + s.skipped > 0 && (

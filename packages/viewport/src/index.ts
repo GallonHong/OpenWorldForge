@@ -117,6 +117,15 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   const model = createStudy();
   let voxels: ReturnType<typeof buildVoxels> | undefined;
   let horizon: ReturnType<typeof horizonMesh> | undefined;
+  let backdrop: ReturnType<typeof horizonMesh> | undefined;
+  let generation = 0;
+  function removeSkyline() {
+    if (!backdrop) return;
+    scene.remove(backdrop);
+    backdrop.geometry.dispose();
+    backdrop.material.dispose();
+    backdrop = undefined;
+  }
   let liveWindow: ReturnType<typeof horizonWindow>;
   let horizonBatch: readonly HorizonTile[] | undefined;
   let collectHorizon: ((cx: number, cz: number) => readonly HorizonTile[]) | undefined;
@@ -734,7 +743,14 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   }
   let queuedScene = false;
   const render = () => {
+    if (liveWindow && camera === ortho && ortho.zoom < 0.5) {
+      const minDepth = ((ortho.top - ortho.bottom) / ortho.zoom) * 1.1;
+      if (camera.position.distanceTo(controls.target) < minDepth) {
+        camera.position.sub(controls.target).setLength(minDepth).add(controls.target);
+      }
+    }
     camera.updateMatrixWorld();
+    if (backdrop) backdrop.visible = display !== 'wire' && lodEnabled;
     handles.show(voxels, terrainBrush?.handles?.());
     refreshAim();
     const stats =
@@ -1098,8 +1114,11 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
         : null;
     },
     horizonPointAt(clientX: number, clientY: number) {
-      if (horizon && voxels && cast({ clientX, clientY }, true))
-        return horizonPoint(horizon, raycaster, voxels.anchor);
+      if ((horizon || backdrop) && voxels && cast({ clientX, clientY }, true))
+        return (
+          horizonPoint(horizon, raycaster, voxels.anchor) ??
+          (backdrop?.visible ? horizonPoint(backdrop, raycaster, voxels.anchor) : undefined)
+        );
     },
     cancelBuildStroke: build.cancel,
     cancelGesture: interrupt,
@@ -1156,8 +1175,10 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       const destination = horizonWindow(world);
       const carry =
         preserve === 'rebase' ? handoffHorizon(liveWindow, destination, collectHorizon) : [];
+      generation++;
       liveWindow = destination;
       clearHorizon();
+      removeSkyline();
       if (next && carry.length) {
         horizon = horizonMesh(carry, next.anchor);
         horizonBatch = carry;
@@ -1210,6 +1231,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
         return;
       }
       scale = next ? Math.max(0.12, next.box.getSize(new T.Vector3()).length() / 23) : 1;
+      controls.minZoom = 0.5;
       controls.maxZoom = next ? Math.max(8, scale * 12) : 6;
       controls.maxDistance = Math.max(250, scale * 200);
       ortho.far = perspective.far = Math.max(600, scale * 300);
@@ -1236,6 +1258,56 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     },
     setView,
     setSpeed: flight.setSpeed,
+    returnToFrame(frame: CameraFrame) {
+      if (!voxels) return;
+      project(frame.view);
+      camera.position.fromArray(frame.eye).sub(voxels.anchor);
+      controls.target.fromArray(frame.target).sub(voxels.anchor);
+      camera.zoom = frame.zoom;
+      camera.updateProjectionMatrix();
+      controls.update();
+      options.onViewChange?.(frame.view);
+      render();
+    },
+    setCityExtent(radius: number, focus = false) {
+      if (!voxels || !Number.isFinite(radius) || radius <= 0) return;
+      const depth = Math.min(32768, radius);
+      const span = depth * 3.2 * Math.max(1, canvas.clientHeight / Math.max(1, canvas.clientWidth));
+      const aspectZoom = (ortho.top - ortho.bottom) / span;
+      controls.minZoom = Math.min(controls.minZoom, aspectZoom);
+      controls.maxDistance = Math.max(controls.maxDistance, span * 2);
+      const far = Math.max(perspective.far, span * 4);
+      if (ortho.far !== far || perspective.far !== far) {
+        ortho.far = perspective.far = far;
+        ortho.updateProjectionMatrix();
+        perspective.updateProjectionMatrix();
+      }
+      if (!focus) return;
+      // Preserve the geographic focus. Changing the scale must not request
+      // an unloaded or empty chunk at the centre of the global bounds.
+      project('iso');
+      ortho.zoom = aspectZoom;
+      ortho.position
+        .set(0.68, 1.25, 0.9)
+        .normalize()
+        .multiplyScalar(span * 1.3)
+        .add(controls.target);
+      ortho.updateProjectionMatrix();
+      controls.update();
+      options.onViewChange?.('iso');
+      render();
+    },
+    setSkyline(tile?: HorizonTile) {
+      if (!backdrop && !tile?.faces?.length) return;
+      const next = voxels && tile?.faces?.length ? horizonMesh([tile], voxels.anchor) : undefined;
+      removeSkyline();
+      backdrop = next;
+      if (next) {
+        next.visible = display !== 'wire' && lodEnabled;
+        scene.add(next);
+      }
+      render();
+    },
     setHorizon(
       tiles: readonly HorizonTile[],
       collect?: (cx: number, cz: number) => readonly HorizonTile[],
@@ -1277,6 +1349,8 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
             Math.tan(T.MathUtils.degToRad(perspective.getEffectiveFOV() / 2));
       return {
         origin,
+        generation,
+        span: span * Math.max(1, canvas.clientWidth / Math.max(1, canvas.clientHeight)),
         pixelsPerBlock: canvas.clientHeight / Math.max(0.001, span),
         atZoomLimit:
           camera === ortho
@@ -1399,6 +1473,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       smart.cancel();
       annotation.dispose();
       groupPreview.dispose();
+      removeSkyline();
       clearHorizon();
       build.dispose();
       if (timer !== undefined) clearTimeout(timer);

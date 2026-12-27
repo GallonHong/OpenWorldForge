@@ -9,6 +9,8 @@ export interface Stamp {
   restricted?: boolean;
   rgb: Uint32Array;
   evidence: number;
+  /** Third quartile of each measured 8x8 roof. Never used as a voxel hit. */
+  roofs?: Int16Array;
 }
 export interface Hotspot {
   x: number;
@@ -18,6 +20,24 @@ export interface Hotspot {
 }
 export type Point2 = readonly [number, number];
 export const AIR = -2147483648;
+export const UNKNOWN_ROOF = -32768;
+export function measuredRoofs(top: ArrayLike<number>) {
+  const roofs = new Int16Array(4).fill(UNKNOWN_ROOF);
+  const heights = new Int16Array(64);
+  for (let part = 0; part < 4; part++) {
+    let n = 0;
+    for (let z = (part >> 1) * 8; z < (part >> 1) * 8 + 8; z++)
+      for (let x = (part & 1) * 8; x < (part & 1) * 8 + 8; x++) {
+        const h = top[x + 16 * z];
+        if (h === undefined || h < -2048 || h > 2048 || !Number.isInteger(h)) continue;
+        heights[n++] = h;
+      }
+    // Reject large holes instead of inventing a plateau; a lone tower
+    // antenna must not set the elevation of the surrounding buildings.
+    if (n >= 56) roofs[part] = heights.subarray(0, n).sort()[Math.floor(n * 0.75)]!;
+  }
+  return roofs;
+}
 export const built =
   /(?:^|_)(?:bricks?|tiles|planks|glass|pane|concrete|terracotta|slab|stairs|lantern|fence|wall|wool|carpet|bookshelf|door|trapdoor|torch|rail|furnace|quartz|chiseled|polished|copper|crafting_table)(?:_|$)/;
 const joinery =
@@ -83,6 +103,7 @@ export function summarize(tile: BrowserTile, color: (id: string) => number): Sta
     rgb,
     evidence,
     height: occupied ? Math.round(heightSum / occupied) : AIR,
+    roofs: measuredRoofs(top),
     restricted: !!tile.diagnostic,
   };
 }
@@ -93,6 +114,7 @@ export class Sheet {
   readonly colors = new Uint8ClampedArray(32 * 32 * 4);
   readonly scores = new Uint8Array(1024);
   readonly tops = new Int32Array(1024).fill(AIR);
+  roofs?: Int16Array;
   detail?: Uint8ClampedArray;
   cacheKey = '';
   revision = 0;
@@ -187,6 +209,7 @@ export class SurfaceAtlas {
   private readonly peaks = new Map<string, Hotspot>();
   private top: Hotspot[] = [];
   private dirty = false;
+  roofBytes = 0;
   count = 0;
   restricted = 0;
   constructor(private readonly detailLimit = 96) {}
@@ -262,6 +285,15 @@ export class SurfaceAtlas {
   add(rx: number, rz: number, stamp: Stamp) {
     const sheet = this.sheetFor(rx, rz);
     if (!sheet.paint(stamp)) return;
+    if (stamp.roofs && stamp.roofs.length === 4) {
+      // Independent of the transient exact mesh cache. An enormous, sparse
+      // file cannot allocate a full 8x8 elevation index for every region.
+      if (!sheet.roofs && this.roofBytes < 8 * 1024 * 1024) {
+        sheet.roofs = new Int16Array(4096).fill(UNKNOWN_ROOF);
+        this.roofBytes += sheet.roofs.byteLength;
+      }
+      sheet.roofs?.set(stamp.roofs, 4 * stamp.index);
+    }
     this.count++;
     if (stamp.restricted) this.restricted++;
     if (!stamp.evidence) return;

@@ -34,6 +34,10 @@ const validStamp = (s: Stamp) =>
   s.evidence >= 0 &&
   s.evidence <= 255 &&
   (s.restricted === undefined || typeof s.restricted === 'boolean') &&
+  (!s.roofs ||
+    (s.roofs instanceof Int16Array &&
+      s.roofs.length === 4 &&
+      s.roofs.every((h) => h === -32768 || (h >= -2048 && h <= 2048)))) &&
   s.rgb instanceof Uint32Array &&
   s.rgb.length === 16;
 export function planRegion(

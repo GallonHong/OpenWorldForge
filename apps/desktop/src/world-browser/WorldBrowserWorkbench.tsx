@@ -5,6 +5,7 @@ import {
   BookmarkPlus,
   Box,
   Compass,
+  Building2,
   Home,
   LocateFixed,
   LockKeyhole,
@@ -54,6 +55,7 @@ export interface WorldBrowserWorkbenchProps {
   progress?: string;
   onJump: (x: number, z: number, mode: Mode, entry?: MapEntry) => void;
   onMode: (mode: Mode) => void;
+  cityView?: { wide: boolean; run: () => void; enabled: boolean };
   onBack?: () => void;
   onCancel: () => void;
   onClose: () => void;
@@ -484,6 +486,7 @@ function WorldBrowser({
   progress,
   onJump,
   onMode,
+  cityView,
   onCancel,
   onClose,
 }: WorldBrowserWorkbenchProps) {
@@ -539,6 +542,23 @@ function WorldBrowser({
           }}
         />
         <ToolButton icon={Box} label="三维" active={!isMap} onClick={() => onMode('3d')} />
+        {!isMap && cityView && (
+          <ToolButton
+            icon={Building2}
+            label={cityView.wide ? '回到街区' : '全城远景'}
+            title={
+              cityView.wide
+                ? '恢复查看全城前的机位'
+                : cityView.enabled
+                  ? '拉远查看已读取的建筑、山体与海岸线'
+                  : '请在远景与视距中开启自动 LOD'
+            }
+            disabled={busy || (!cityView.enabled && !cityView.wide)}
+            onClick={cityView.run}
+            active={cityView.wide}
+          />
+        )}
+
         <span className="wb-locked">
           {!editable && <LockKeyhole aria-hidden="true" />}
           {editable ? (isMap ? '双击进入编辑' : '编辑中') : '只读'}

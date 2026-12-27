@@ -500,6 +500,15 @@ export function WorldBrowser({
         )}
         <WorldBrowserWorkbench
           editable={!!editMode}
+          cityView={
+            activeEdit && horizon.active
+              ? {
+                  enabled: horizon.options.automatic,
+                  wide: horizon.skyline.wide,
+                  run: horizon.skyline.focus,
+                }
+              : undefined
+          }
           survey={survey}
           onBack={
             history.current.length
@@ -545,7 +554,7 @@ export function WorldBrowser({
         {activeEdit && (
           <details className="world-lod-panel">
             <summary>远景与视距</summary>
-            <HorizonControls horizon={horizon} />
+            <HorizonControls horizon={horizon} inline />
           </details>
         )}
       </div>
