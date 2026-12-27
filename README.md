@@ -4,6 +4,8 @@
 
 OpenWorldForge is an offline desktop editor. Open a supported Java or Bedrock save, explore it in the main viewport, edit a local working copy and export a new world. The source remains untouched.
 
+**[连接本机 MCP](docs/EDITING.md#连接本机-mcp)**　用 `pnpm dev` 启动桌面版，点顶部「MCP」或底部的连接状态。空工程可直接启用规划 MCP。提取 MCP 需要先选择方块，也可以用连排商街示例。启用后可复制客户端配置。
+
 **[主视口快速上手](docs/EDITING.md#打开完整世界并开始编辑)**　从「文件 → 打开存档目录或压缩包」进入地图，双击街区后即可选方块、打点提取、雕刻地形或布置道路。支持 Java、基岩目录、ZIP 与 .mcworld。首次修改自动保留本机工作副本。完整世界输出、游戏重进与硬件实测按[验收记录](docs/tasks/EDITOR-PRODUCTIZATION.md)分别报告。
 
 > **滨水山城与坐标返图。** 在「编辑 → 世界规划 → 城市生成 → 滨水山城」比较建筑位置、街道和楼内外路线。使用本机原版资源的步骤见[资源包](docs/RESOURCE_PACKS.md)，范围与测量见[联合规划验证](docs/qa/P1-49-56-INTEGRATION.md)。

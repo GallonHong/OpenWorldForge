@@ -16,6 +16,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run packages",
     "test:e2e": "playwright test --project=web",
+    "test:webkit": "playwright test --project=webkit",
     "test:desktop": "playwright test --project=desktop",
     "format": "prettier --write . && cargo fmt --all",
     "check:web": "prettier --check . && pnpm typecheck && pnpm test && pnpm build:web",

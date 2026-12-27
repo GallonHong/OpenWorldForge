@@ -15,6 +15,7 @@ import { verifyFacadeFlow } from './facade-flow';
 import { verifyCityFlow } from './city-flow';
 import { verifyTownFlow } from './town-flow';
 import { verifyPlanMcpFlow } from './plan-mcp-flow';
+import { verifyMcpEntry } from './mcp-entry-flow';
 import { verifyNatureFlow } from './nature-flow';
 import { writeExtractionFixture } from './world-extraction-fixture';
 import { verifyLiveWorld } from './editor-world-flow';
@@ -109,6 +110,12 @@ test('editor productization · unified launcher, library and reconnect', async (
   await withDesktop(info.outputPath('profile'), (page) =>
     verifyWorldLaunch(page, info.outputPath('source')),
   );
+});
+
+test('main MCP entry starts planning in an empty project and grants only the selected extraction input', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(180000);
+  await withDesktop(info.outputPath('mcp-entry'), verifyMcpEntry);
 });
 
 test('P1-56 · joint town with MCP frames, replacement review and street alternatives', async ({}, info) => {

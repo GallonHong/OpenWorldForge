@@ -8,12 +8,17 @@ export default defineConfig({
   projects: [
     {
       name: 'web',
-      testMatch: 'web.spec.ts',
+      testMatch: ['web.spec.ts', 'menu-mcp.spec.ts'],
       use: {
         baseURL: 'http://127.0.0.1:1420',
         launchOptions: { args: ['--enable-unsafe-swiftshader'] },
         screenshot: 'only-on-failure',
       },
+    },
+    {
+      name: 'webkit',
+      testMatch: 'menu-mcp.spec.ts',
+      use: { baseURL: 'http://127.0.0.1:1420', browserName: 'webkit' },
     },
     { name: 'desktop', testMatch: 'desktop.spec.ts' },
   ],

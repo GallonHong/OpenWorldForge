@@ -48,12 +48,16 @@ pnpm dev:web
 | `pnpm check` | 顺序运行两端检查 |
 | `pnpm exec playwright install --only-shell chromium` | 首次安装浏览器测试运行时 |
 | `pnpm test:e2e` | 自动启动独立 Vite 实例，测试浏览器渲染和视口工具。先退出已有开发服务 |
+| `pnpm exec playwright install webkit` | 首次安装 WebKit 交互测试运行时 |
+| `pnpm test:webkit` | 在开发前端复测菜单焦点、世界规划、授权失败、重试和关闭时的取消。测试替身只模拟桌面传输，原生授权另测 |
 | `pnpm build` | 构建嵌入前端的 Windows EXE，不生成安装包 |
 | `pnpm test:desktop` | 使用独立的 WebView2 测试目录和随机本机端口启动 Release 程序。核对真实 IPC、画布重绘和选择，关闭测试窗口后再次启动，核对布局恢复 |
 
 双击 `target\release\openworldforge.exe` 可独立打开已构建的示例，运行需要 WebView2。直接执行 `cargo build --release` 不包含 Tauri 的完整前端打包步骤，请使用 `pnpm build`。测试截图位于 `test-results` 下，下一轮 Playwright 运行会清理该目录。
 
 ## 故障定位
+
+macOS 下在空工程点「编辑 → 世界规划…」，应打开规划面板。按钮按下、失焦、松开和点击的顺序在不同浏览器中有差异。菜单在鼠标按下时显式保留焦点，在实际点击时才执行命令。[跨浏览器回归](../tests/menu-mcp.spec.ts)覆盖拖出取消和键盘选择。[桌面回归](../tests/mcp-entry-flow.ts)另用隔离配置创建空工程，从两个主入口启用本机服务，再通过 stdio 完成一次真实请求和撤权验证。
 
 - 找不到 Cargo 时，重新打开终端和 IDE，检查 `Get-Command cargo` 及用户 PATH 中的 `.cargo\bin`。
 - 缺少 linker 或系统库时，检查 MSVC 和 Windows SDK，避免混用 GNU 工具链。
