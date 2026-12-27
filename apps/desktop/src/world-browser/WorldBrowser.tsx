@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { FolderOpen, FileArchive, Map as MapIcon } from 'lucide-react';
-import { ToolButton } from '@owf/ui';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { WorldStart } from './WorldStart';
+import { rememberWorld, type RecentWorld } from './world-launch';
 import { blockColor } from '@owf/viewport';
 import {
   DesktopWorld,
@@ -79,16 +79,17 @@ function BrowserStats({ session }: { session: DesktopWorld }) {
 }
 
 export function WorldBrowser({
+  onFile,
   onClose,
   onExtract,
   host,
 }: {
+  onFile?: (file: File) => void;
   onClose: () => void;
   onExtract?: (payload: WorldExtraction) => void;
   host?: LiveWorldHost;
 }) {
-  const folder = useRef<HTMLInputElement>(null),
-    archive = useRef<HTMLInputElement>(null);
+  const launchMode: string = host?.intent ?? 'open';
   const active = useRef<DesktopWorld | null>(null);
   const pending = useRef<AbortController | null>(null);
   const [loaded, setLoaded] = useState<Loaded>();
@@ -98,7 +99,7 @@ export function WorldBrowser({
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
   const tiles = useMemo(() => loaded?.view.tiles.map(mapTile) ?? [], [loaded?.view]);
-  const [readOnly, setReadOnly] = useState(!host);
+  const [readOnly, setReadOnly] = useState(!host || launchMode === 'library');
   const editMode = host && !readOnly;
   const activeEdit = editMode && loaded?.mode === '3d';
   const matching =
@@ -119,7 +120,8 @@ export function WorldBrowser({
   const lastMiss = useRef('');
   const firstFiles = useRef(host?.startFiles);
   useEffect(() => {
-    if (firstFiles.current?.length) void load(firstFiles.current);
+    if ((launchMode === 'sync' || launchMode === 'attach') && firstFiles.current?.length)
+      void load(firstFiles.current);
   }, []);
   useEffect(() => {
     if (!host || !loaded || loaded.mode !== '3d') return;
@@ -218,6 +220,7 @@ export function WorldBrowser({
     entry?: MapEntry,
     nav?: { meshY?: number; retry?: () => void },
     returning = false,
+    recent?: RecentWorld,
   ) {
     if (opening.current || host?.blocked) return;
     cancel();
@@ -232,7 +235,11 @@ export function WorldBrowser({
           if (!signal.aborted) setProgress(text);
         });
         signal.throwIfAborted();
-        [x, z] = opened.source.spawn.map(clamp) as [number, number];
+        if (recent && opened.source.descriptor.sourceId !== recent.id)
+          throw Error(
+            '所选世界与最近记录不一致。原工程保留，请重新选择正确版本，或通过“选择世界目录”另开。',
+          );
+        [x, z] = (recent?.at ?? opened.source.spawn).map(clamp) as [number, number];
         if (host?.intent === 'sync' && host.edit?.worldProject) {
           const job = await compareVersions(
             opened,
@@ -329,6 +336,13 @@ export function WorldBrowser({
         history.current.push({ at: loaded.view.center, mode: loaded.mode });
         if (history.current.length > 32) history.current.shift();
       }
+      if (launchMode === 'open' || launchMode === 'library')
+        rememberWorld(
+          session.source.descriptor,
+          session.sourceFiles,
+          view.center,
+          view.tiles.map(mapTile),
+        );
       setLoaded({ session, view, mode, entry });
       host?.changeMode(mode, session.source.descriptor.displayName, readOnly);
     } catch (e) {
@@ -341,11 +355,6 @@ export function WorldBrowser({
         setProgress('');
       }
     }
-  }
-  function choose(e: ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(e.currentTarget.files ?? []);
-    e.currentTarget.value = '';
-    if (files.length) void load(files);
   }
   async function probe<T>(message: string, run: (signal: AbortSignal) => Promise<T>) {
     if (!loaded || pending.current) return;
@@ -452,89 +461,18 @@ export function WorldBrowser({
     );
   if (!loaded)
     return (
-      <section className="wb-host wb-start" aria-label="打开完整世界">
-        <div className="wb-intro">
-          <MapIcon size={32} aria-hidden="true" />
-          <h2>
-            {host?.intent === 'sync'
-              ? '选择新版存档'
-              : host?.intent === 'attach'
-                ? '重新关联原存档'
-                : '打开世界'}
-          </h2>
-          {host?.intent === 'sync' && (
-            <p>对照原版、工程修改和新版存档。处理完冲突后生成独立工程，旧工程与原始文件保留。</p>
-          )}
-          <p>
-            选择含 level.dat 的 Java 或基岩存档目录，也可直接打开 .zip 或 .mcworld。
-            请先关闭游戏，避免读取到正在写入的区块。
-          </p>
-          <p>
-            支持直接浏览 Java 1.12.x 正式版的数字 ID 区块。单个 .mca
-            可从「打开世界」预览。要核对区块与文件名中的区域坐标，请选择完整目录。
-          </p>
-          <div className="wb-row">
-            <input
-              type="file"
-              data-world-folder=""
-              hidden
-              multiple
-              ref={(node) => {
-                folder.current = node;
-                node?.setAttribute('webkitdirectory', '');
-              }}
-              onChange={choose}
-            />
-            <input
-              type="file"
-              data-mcworld=""
-              hidden
-              accept=".mcworld,.zip"
-              ref={archive}
-              onChange={choose}
-            />
-            <ToolButton
-              icon={FolderOpen}
-              label="选择世界目录"
-              disabled={!!progress}
-              onClick={() => folder.current?.click()}
-            />
-            <ToolButton
-              icon={FileArchive}
-              label="打开 .mcworld 或 .zip"
-              disabled={!!progress}
-              onClick={() => archive.current?.click()}
-            />
-            <button type="button" onClick={progress ? cancel : exit}>
-              {progress ? '取消加载' : '返回'}
-            </button>
-          </div>
-          {host?.intent === 'open' && (
-            <label className="wb-readonly-choice">
-              <input
-                type="checkbox"
-                checked={readOnly}
-                onChange={(e) => setReadOnly(e.target.checked)}
-                disabled={!!progress}
-              />{' '}
-              仅浏览和提取，保留当前工程
-            </label>
-          )}
-          <p className="wb-limit">
-            读取主世界，原存档保持不变。ZIP 按区域读取，基岩数据库支持分段读取至 256 MiB。
-          </p>
-          {progress && (
-            <div className="wb-progress" role="status">
-              {progress}
-            </div>
-          )}
-          {error && (
-            <div className="wb-error" role="alert">
-              {error}
-            </div>
-          )}
-        </div>
-      </section>
+      <WorldStart
+        mode={host?.intent ?? 'open'}
+        initial={firstFiles.current}
+        onFile={onFile}
+        open={(files, recent) => load(files, 0, 0, 'map', undefined, undefined, false, recent)}
+        progress={progress}
+        error={error}
+        readOnly={readOnly}
+        setReadOnly={setReadOnly}
+        cancel={cancel}
+        exit={exit}
+      />
     );
   const { session, mode, view } = loaded;
   const { descriptor, regions, dimensions, spawn } = session.source;

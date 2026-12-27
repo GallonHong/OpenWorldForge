@@ -1,0 +1,74 @@
+.wb-start:has(.world-launch) {
+  justify-content: safe center;
+  align-items: safe center;
+}
+.wb-intro.world-launch {
+  width: min(720px, 94%);
+  max-height: 100%;
+  overflow: auto;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+.world-launch h2,
+.world-launch h3,
+.world-launch-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.world-launch h3 {
+  font-size: var(--ui-small);
+  justify-content: space-between;
+  margin: 8px 0;
+}
+.world-launch .wb-row {
+  gap: 6px;
+  margin: 8px 0;
+}
+.world-launch small {
+  display: block;
+  color: var(--ui-muted);
+  line-height: 1.45;
+}
+.world-launch .wb-error {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.world-launch .wb-error button {
+  margin-left: 6px;
+}
+.world-launch section {
+  border-top: 1px solid var(--ui-rule);
+  padding-block: 6px;
+}
+.world-launch details {
+  padding-block: 5px;
+}
+.world-launch summary {
+  cursor: pointer;
+}
+.world-launch-row {
+  flex-wrap: wrap;
+  padding: 6px 0;
+}
+.world-launch-row > span {
+  flex: 1;
+  min-width: 120px;
+  overflow-wrap: anywhere;
+}
+.world-launch-row img {
+  image-rendering: pixelated;
+  border-radius: var(--ui-radius);
+  background: var(--ui-field);
+  object-fit: cover;
+}
+.world-launch .wb-readonly-choice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0;
+}
+.world-launch .wb-limit {
+  line-height: 1.45;
+}

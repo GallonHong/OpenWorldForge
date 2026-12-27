@@ -8,6 +8,7 @@ import {
 } from './source-input';
 import { inspectJavaRegion, javaReader, type SurfaceRegion } from './source-java';
 import { readLevel } from './source-level';
+import { archiveSelection, selectedArchiveRoot } from './world-discovery';
 
 export type { WorldChunkRead } from './source-java';
 export { sourceLimits } from './source-input';
@@ -112,7 +113,7 @@ export async function openWorldSource(
   onProgress('核对所选世界文件');
   const indexed = await indexSource(files, signal, onProgress);
   try {
-    const root = rootFiles(indexed.files);
+    const root = rootFiles(selectedArchiveRoot(files, indexed.files));
     const level = root.get('level.dat')!;
     if (!level.size || level.size > sourceLimits.level)
       throw new Error('level.dat 为空或超过 4 MiB');
@@ -175,6 +176,8 @@ export async function openWorldSource(
       for (const [name, input] of [...terrain].sort(([a], [b]) => a.localeCompare(b)))
         components.push(name, String(input.size), String(input.stamp));
     }
+    const selected = archiveSelection(files);
+    if (selected !== undefined) components.push('selected-archive-root', selected);
     const sourceId = await digest(new TextEncoder().encode(JSON.stringify(components)));
     const descriptor: WorldSourceDescriptor = {
       sourceId,

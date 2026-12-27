@@ -70,6 +70,7 @@ export interface LibraryDrawerProps {
   onPlace: (ref: LibraryVersionRef) => void;
   onMaster: (ref: LibraryVersionRef) => void;
   onNotice?: (message: string) => void;
+  onWorldOpen?: () => void;
 }
 
 export function LibraryDrawer({
@@ -83,8 +84,13 @@ export function LibraryDrawer({
   onPlace,
   onMaster,
   onNotice,
+  onWorldOpen,
 }: LibraryDrawerProps) {
+  const [addMenu, showAddMenu] = useState(false);
   const addRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!open) showAddMenu(false);
+  }, [open]);
   const verRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [view, setView] = useState<'all' | 'recent' | 'favorites'>('all');
@@ -323,6 +329,12 @@ export function LibraryDrawer({
 
   function handleKeyDown(e: KeyboardEvent<HTMLElement>) {
     if (e.nativeEvent.isComposing) return;
+    if (e.key === 'Escape' && addMenu) {
+      e.preventDefault();
+      e.stopPropagation();
+      showAddMenu(false);
+      return;
+    }
     if (e.key === 'Escape') {
       e.stopPropagation();
       if (failures.length) {
@@ -506,7 +518,7 @@ export function LibraryDrawer({
           label="＋ 添加"
           title="添加 .schem / .nbt / .litematic / .mcstructure 或导入 .owfpart.json 与 .jsonl（Java 来源，转换为 .schem，每文件最多 16 MiB）"
           disabled={progress !== undefined}
-          onClick={() => addRef.current?.click()}
+          onClick={() => (onWorldOpen ? showAddMenu((v) => !v) : addRef.current?.click())}
         />
         <ToolButton
           compact
@@ -517,6 +529,30 @@ export function LibraryDrawer({
         />
       </div>
 
+      {addMenu && onWorldOpen && (
+        <div role="group" className="lib-tags" aria-label="添加来源">
+          <button
+            type="button"
+            disabled={progress !== undefined}
+            onClick={() => {
+              showAddMenu(false);
+              addRef.current?.click();
+            }}
+          >
+            素材文件
+          </button>
+          <button
+            type="button"
+            disabled={busy || progress !== undefined}
+            onClick={() => {
+              showAddMenu(false);
+              onWorldOpen();
+            }}
+          >
+            世界存档
+          </button>
+        </div>
+      )}
       {allTags.length > 0 && (
         <div className="lib-tags" role="group" aria-label="标签筛选">
           <button
