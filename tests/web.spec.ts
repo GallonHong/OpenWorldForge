@@ -61,6 +61,40 @@ test('renderer retries rejected contexts in place and retains the edit after a l
   await expect(panel.getByRole('list', { name: '地形图层列表' }).locator('li')).toHaveCount(0);
 });
 
+test('a stalled WebGL device recovers once, with a manual escape from repeated losses', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await expect(page.getByText('浏览器模拟数据')).toBeVisible();
+  await page.getByRole('button', { name: '体素示例', exact: true }).click();
+  const canvas = page.getByLabel('方块世界视口');
+  await page.getByLabel('切换视角').selectOption('top');
+  const lose = async () => {
+    const before = (await canvas.elementHandle())!;
+    await before.evaluate((el) => {
+      const gl = (el as HTMLCanvasElement).getContext('webgl2');
+      const extension = gl?.getExtension('WEBGL_lose_context');
+      if (!extension) throw Error('WebGL test extension unavailable');
+      extension.loseContext();
+    });
+    return before;
+  };
+  const original = await lose();
+  await expect.poll(() => original.evaluate((el) => el.isConnected)).toBe(false);
+  await expect(page.getByText('浏览器模拟数据')).toBeVisible();
+  await expect(page.getByLabel('切换视角')).toHaveValue('top');
+  const retry = page.getByRole('button', { name: '恢复三维视口', exact: true });
+  const replacement = await lose();
+  await expect(retry).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('可在这里恢复视口');
+  await expect(page.getByText('三维视口已中断')).toBeVisible();
+  expect(await replacement.evaluate((el) => el.isConnected)).toBe(true);
+  await retry.click();
+  await expect(page.getByText('浏览器模拟数据')).toBeVisible();
+  await expect(page.getByLabel('切换视角')).toHaveValue('top');
+  await expect(canvas).toBeVisible();
+});
+
 test('preview opens, redraws the scene and resets the camera', async ({ page }, testInfo) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));

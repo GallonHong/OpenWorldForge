@@ -73,3 +73,16 @@ it('不向 Three 传入已经丢失的上下文', () => {
   expect(use).toThrow('图形上下文已丢失');
   expect(canvas.getContext).toHaveBeenCalledOnce();
 });
+
+it('WebView2 持续拒绝本页时给出重开和找回草稿的步骤', () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const { canvas, use } = subject();
+  const statusMessage = 'Web page caused context loss and was blocked';
+  canvas.getContext.mockImplementation(() => {
+    canvas.dispatchEvent(Object.assign(new Event('webglcontextcreationerror'), { statusMessage }));
+    return null;
+  });
+  expect(use).toThrow(/WebGL 2.*重新打开 OWF.*最近工程与草稿/);
+  expect(canvas.getContext).toHaveBeenCalledTimes(2);
+  expect(log).toHaveBeenCalledWith('WebGL 2', [statusMessage, statusMessage]);
+});

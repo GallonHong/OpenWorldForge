@@ -309,6 +309,7 @@ function App() {
   const [attempt, setAttempt] = useState(0);
   const [restarting, setRestarting] = useState(false);
   const resumeCamera = useRef<CameraPose | undefined>(undefined);
+  const lastDeviceRetry = useRef(-Infinity);
   const [grid, setGrid] = useState(true);
   const [autoLod, setAutoLod] = useState(true);
   const [planDirty, setPlanDirty] = useState(false);
@@ -1489,25 +1490,52 @@ function App() {
   function isolate() {
     if (selected !== 'scene') hide(new Set(partIds.filter((id) => id !== selected)));
   }
+  function restartViewport() {
+    if (viewer.current && !resumeCamera.current) resumeCamera.current = viewer.current.capture();
+    setRestarting(true);
+    setError(undefined);
+    setAttempt((v) => v + 1);
+  }
   useEffect(() => {
     const el = canvas.current!;
     let active = true;
     let initializing = true;
+    let recovery: number | undefined;
+    let restoreFrame: number | undefined;
+    function cancelRecovery() {
+      window.clearTimeout(recovery);
+      if (restoreFrame !== undefined) cancelAnimationFrame(restoreFrame);
+      recovery = restoreFrame = undefined;
+    }
     const lost = (event: Event) => {
       event.preventDefault();
       if (!active) return;
+      cancelRecovery();
       const current = viewer.current;
       if (current) {
         current.cancelGesture();
         current.setSpectator(false);
         resumeCamera.current = current.capture();
       }
-      setError('三维显示已中断。工程和已完成的修改仍保留，可在这里恢复视口。');
+      // WebView2 can lose the first device immediately after the handshake
+      // without ever delivering a restored event. Prefer native recovery,
+      // then allow a single fresh canvas per 30 s, never restart the editor.
+      if (current && performance.now() - lastDeviceRetry.current >= 30_000) {
+        setError('三维显示已中断，正在尝试恢复。工程和已完成的修改仍保留。');
+        recovery = window.setTimeout(() => {
+          if (!active || viewer.current !== current || canvas.current !== el) return;
+          lastDeviceRetry.current = performance.now();
+          restartViewport();
+        }, 1200);
+      } else {
+        setError('三维显示已中断。工程和已完成的修改仍保留，可在这里恢复视口。');
+      }
     };
     const restored = () => {
+      cancelRecovery();
       // Three restores its device objects in the same event. Rebind our
       // textures and camera on the next frame, without replacing the session.
-      requestAnimationFrame(() => {
+      restoreFrame = requestAnimationFrame(() => {
         if (!active || !viewer.current) return;
         viewer.current.restore(resumeCamera.current ?? viewer.current.capture());
         resumeCamera.current = undefined;
@@ -1522,6 +1550,20 @@ function App() {
       try {
         const result = connection ?? (await connect());
         if (!active) return;
+        // Give the native window one painted frame before allocating its
+        // first WebGL surface. A hidden or minimised window can suppress rAF.
+        if (!attempt && result.source === 'desktop') {
+          await new Promise<void>((resolve) => {
+            const timeout = window.setTimeout(resolve, 120);
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() => {
+                window.clearTimeout(timeout);
+                resolve();
+              }),
+            );
+          });
+          if (!active) return;
+        }
         const next = createViewport(el, {
           ...build.events,
           onRendererFallback: (message) => {
@@ -1586,6 +1628,7 @@ function App() {
     void start();
     return () => {
       active = false;
+      cancelRecovery();
       el.removeEventListener('webglcontextlost', lost);
       el.removeEventListener('webglcontextrestored', restored);
       viewer.current?.dispose();
@@ -2995,15 +3038,7 @@ function App() {
             <div className="notice" role="alert">
               <TriangleAlert />
               {error}
-              <button
-                disabled={busy || restarting}
-                onClick={() => {
-                  if (viewer.current) resumeCamera.current = viewer.current.capture();
-                  setRestarting(true);
-                  setError(undefined);
-                  setAttempt((v) => v + 1);
-                }}
-              >
+              <button disabled={busy || restarting} onClick={restartViewport}>
                 {connection ? '恢复三维视口' : '重新连接'}
               </button>
             </div>
@@ -3185,13 +3220,17 @@ function App() {
         )}
         <span role="status" data-source={connection?.source}>
           <em className={error ? 'bad' : ready ? 'ok' : ''} />
-          {error
-            ? '启动失败'
-            : !connection
-              ? '正在连接'
-              : connection.source === 'desktop'
-                ? 'Rust 引擎已连接'
-                : '浏览器模拟数据'}
+          {restarting
+            ? '正在恢复三维视口'
+            : error
+              ? connection
+                ? '三维视口已中断'
+                : '启动失败'
+              : !connection
+                ? '正在连接'
+                : connection.source === 'desktop'
+                  ? 'Rust 引擎已连接'
+                  : '浏览器模拟数据'}
         </span>
         {ready && connection && (
           <>

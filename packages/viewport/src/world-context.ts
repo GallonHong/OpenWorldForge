@@ -48,6 +48,14 @@ export function viewportContext(canvas: HTMLCanvasElement) {
       }
       return { context, antialias, fallback };
     }
+    // Recreating the same device cannot help when WebView2 has disabled
+    // WebGL for this page. Keep the driver detail local and explain recovery.
+    if (reasons.some((s) => s.includes('Web page caused context loss and was blocked'))) {
+      console.error('WebGL 2', reasons);
+      throw new Error(
+        'WebGL 2 已暂停，当前窗口无法显示三维画面。请先保留草稿，再关闭并重新打开 OWF，从「文件 → 最近工程与草稿」继续。',
+      );
+    }
     const error = new Error(
       '无法启动三维视口（WebGL 2）。请关闭其他占用显卡的窗口后重试。' + reasons.join(' / '),
     );
