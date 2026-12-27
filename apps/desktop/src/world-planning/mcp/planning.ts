@@ -140,6 +140,7 @@ export class PlanningSession {
   private busy = false;
   private closed = false;
   private frames = new PlanFrames();
+  private packs?: PlanPanel['packs'];
   private pendingCount = 0;
   private textOnly = false;
   private opened = false;
@@ -153,6 +154,8 @@ export class PlanningSession {
     private readonly engine: Engine = { map: previewWorldPlan, runs: worldPlanRuns },
     private readonly selected?: number,
   ) {
+    this.packs = panel().packs;
+    this.frames.setPacks(this.packs);
     this.pinned = panel().doc;
     this.selection = panel().selection;
   }
@@ -162,11 +165,18 @@ export class PlanningSession {
     this.undoable = undefined;
     this.receipts.clear();
     this.requestKeys.clear();
+    this.frames.setPacks();
+    this.packs = undefined;
     this.lastEdit = undefined;
     this.frames.clear();
   }
   sync() {
-    const { doc, selection, disabled } = this.panel();
+    const { doc, selection, disabled, packs } = this.panel();
+    if (this.packs !== packs) {
+      this.packs = packs;
+      this.frames.setPacks(packs);
+      this.opened = false;
+    }
     if (doc !== this.pinned || selection !== this.selection || (disabled && this.candidate)) {
       this.pinned = doc;
       this.selection = selection;
@@ -196,6 +206,24 @@ export class PlanningSession {
     if (name === 'plan_context') {
       if (args.textOnly !== undefined) this.textOnly = args.textOnly;
       const ready = !!panel.preview && !panel.disabled && !this.busy;
+      let surface: Runs | undefined;
+      if (ready && !this.opened && !this.candidate && this.packs?.length) {
+        const revision = this.revision,
+          packs = this.packs;
+        this.busy = true;
+        try {
+          surface = await this.engine.runs(panel.doc);
+          await this.frames.prepare(surface, signal);
+        } catch {
+          surface = undefined;
+        } finally {
+          this.busy = false;
+        }
+        this.sync();
+        if (this.closed || signal.aborted) return failure('REVOKED', '授权已失效');
+        if (this.revision !== revision || this.panel().disabled || this.packs !== packs)
+          return failure('STALE_REVISION', '取景期间草稿或资源包已更改');
+      }
       const overview =
         ready && !this.opened && !this.candidate
           ? this.frames.capture(
@@ -204,7 +232,7 @@ export class PlanningSession {
               planCamera({}, panel.preview!),
               'start',
               this.textOnly,
-              undefined,
+              surface,
               this.selected,
             )
           : {};
@@ -344,11 +372,26 @@ export class PlanningSession {
         const map = ref?.map ?? panel.preview,
           camera = planCamera(args, map);
         let runs = ref?.runs;
+        const packs = this.packs;
+        if (!runs && camera.view === 'top' && packs?.length) {
+          try {
+            runs = await this.engine.runs(ref?.doc ?? panel.doc);
+          } catch {
+            /* An invalid candidate may only have the semantic plan. */
+          }
+        }
         if (!runs && ['section', 'iso', 'walk'].includes(camera.view))
           runs = await this.engine.runs(ref?.doc ?? panel.doc);
+        if (!['roads', 'trips', 'unreachable'].includes(camera.view))
+          await this.frames.prepare(runs, signal);
         this.sync();
         if (this.closed || signal.aborted) return failure('REVOKED', '授权已失效');
-        if (this.panel().disabled || this.revision !== args.revision || this.candidate !== prior)
+        if (
+          this.panel().disabled ||
+          this.revision !== args.revision ||
+          this.candidate !== prior ||
+          this.packs !== packs
+        )
           return failure('STALE_REVISION', '取景期间草稿已变化');
         return {
           ...this.status(),
@@ -513,6 +556,9 @@ export class PlanningSession {
       check();
       const difference = before && after ? blockDifference(before, after) : undefined;
       const blocksDigest = after ? await fingerprint(after) : undefined;
+      const activePacks = this.packs;
+      await this.frames.prepare(after, signal);
+      if (activePacks !== this.packs) return failure('STALE_REVISION', '资源包已变化，请重新取景');
       check();
       const changed = JSON.stringify(base) !== JSON.stringify(doc);
       const review = map.city?.joint;

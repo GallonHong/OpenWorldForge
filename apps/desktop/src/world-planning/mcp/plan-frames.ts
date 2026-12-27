@@ -1,4 +1,5 @@
-import type { JointBox, PlanPreview, XYZ } from '@owf/client';
+import { PlanMaterials } from './plan-materials';
+import type { PackSource, JointBox, PlanPreview, XYZ } from '@owf/client';
 import { placeInfo, tierNames } from '../town-map';
 import { pixels, renderPlanView, views, type Camera, type Surface } from './plan-camera';
 import type { Runs } from './plan-audit';
@@ -14,7 +15,6 @@ export type FrameArgs = {
   span?: number;
   heading?: string;
   textOnly?: boolean;
-  marker?: number;
 };
 type Marker = {
   number: number;
@@ -29,6 +29,10 @@ type Marker = {
   effect?: string;
   regionId?: number;
   streetId?: string;
+  face?: string;
+  badge?: [number, number];
+  overlap?: boolean;
+  occluded?: boolean;
 };
 type Binding = { batchId: string; revision: number; previewId?: string };
 const legends = {
@@ -73,7 +77,14 @@ function marks(map: PlanPreview, s: Surface, selected?: number) {
   const add = (m: Omit<Marker, 'number' | 'pixel' | 'bounds'> & { bounds?: JointBox }) => {
     const pixel = s.project(m.at);
     if (!pixel) return;
-    markers.push({ ...m, bounds: m.bounds ?? [m.at, m.at], pixel, number: markers.length + 1 });
+    const voxel = s.pick(pixel[0]!, pixel[1]!);
+    markers.push({
+      occluded: voxel?.source === 'block' && voxel.at.join() !== m.at.join() ? true : undefined,
+      ...m,
+      bounds: m.bounds ?? [m.at, m.at],
+      pixel,
+      number: markers.length + 1,
+    });
   };
   for (const o of joint?.objects ?? []) {
     const issues = joint!.approvals.filter((a) => a.id === o.id).map((a) => a.reason);
@@ -93,6 +104,7 @@ function marks(map: PlanPreview, s: Surface, selected?: number) {
       add({
         ...meta,
         entranceId: d.id,
+        face: d.face,
         use: o.use + '/' + d.purpose,
         at: d.at,
         streetId: d.streetId,
@@ -154,6 +166,35 @@ function marks(map: PlanPreview, s: Surface, selected?: number) {
   }
   return markers;
 }
+// Label layout is computed for text-only replies too. Keep the exact target
+// pixel separate from its callout so a moved badge never changes the hit.
+function layout(markers: Marker[]) {
+  const used: [number, number][] = [];
+  const taken = new Map<string, Marker>();
+  for (const m of markers) {
+    const [x, y] = m.pixel as [number, number],
+      key = x + ',' + y;
+    const previous = taken.get(key);
+    if (previous) {
+      m.badge = previous.badge;
+      previous.overlap = true;
+      continue;
+    }
+    taken.set(key, m);
+    for (let ring = 0; ring <= 8 && !m.badge; ring++) {
+      const count = ring === 0 ? 1 : ring * 8;
+      for (let j = 0; j < count; j++) {
+        const theta = (2 * Math.PI * j) / count;
+        const a = Math.max(12, Math.min(pixels - 13, x + Math.round(15 * ring * Math.cos(theta))));
+        const b = Math.max(8, Math.min(pixels - 9, y + Math.round(15 * ring * Math.sin(theta))));
+        if (used.some(([u, v]) => Math.abs(u - a) < 25 && Math.abs(v - b) < 16)) continue;
+        m.badge = [a, b];
+        used.push(m.badge);
+        break;
+      }
+    }
+  }
+}
 function image(s: Surface, markers: Marker[]) {
   const ctx = s.ctx;
   if (!ctx) return;
@@ -162,22 +203,45 @@ function image(s: Surface, markers: Marker[]) {
   ctx.textBaseline = 'middle';
   const used = new Set<string>();
   for (const m of markers) {
+    if (!m.badge) continue;
     const [x, y] = m.pixel as [number, number],
-      key = x + ',' + y;
-    if (used.has(key)) continue;
-    used.add(key);
-    const duplicates = markers.filter((p) => p.pixel![0] === x && p.pixel![1] === y).length;
-    const label = m.number + (duplicates > 1 ? '+' : '');
-    ctx.fillStyle = '#10202edd';
-    ctx.fillRect(x - 9, y - 7, 19, 14);
+      [a, b] = m.badge;
+    if (a === x && b === y) continue;
+    ctx.strokeStyle = '#162635';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(a, b);
+    ctx.stroke();
+    ctx.strokeStyle = '#f8e1bd';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+    ctx.fillStyle = '#fff8cf';
+    ctx.fillRect(x - 1, y - 1, 3, 3);
+  }
+  for (const m of markers) {
+    if (!m.badge || used.has(m.badge.join())) continue;
+    used.add(m.badge.join());
+    const [x, y] = m.badge,
+      label = m.number + (m.overlap ? '+' : '');
+    ctx.fillStyle = '#10202eee';
+    ctx.fillRect(x - 11, y - 7, 23, 14);
     ctx.fillStyle = effects[m.effect ?? ''] ?? (m.issues.length ? '#ff9979' : '#ffffff');
-    ctx.fillText(label, x, y, 18);
+    ctx.fillText(label, x, y, 21);
   }
   const uri = ctx.canvas.toDataURL('image/png');
   if (uri.startsWith('data:image/png;base64,') && uri.length <= 650000) return uri.split(',')[1];
 }
 
 export class PlanFrames {
+  private materials?: PlanMaterials;
+  setPacks(packs?: readonly PackSource[]) {
+    this.clear();
+    this.materials = packs?.length ? new PlanMaterials(packs) : undefined;
+  }
+  async prepare(runs: Runs | undefined, signal: AbortSignal) {
+    if (runs && this.materials) await this.materials.prepare(runs, signal);
+  }
   private active?: {
     frameId: string;
     binding: Binding;
@@ -220,6 +284,12 @@ export class PlanFrames {
       return { error: { code: 'INVALID_PIXEL', message: '像素超出画面' } };
     const hit = a.surface.pick(x, y);
     const markers = a.markers.filter((m) => m.pixel![0] === x && m.pixel![1] === y);
+    if (!markers.length)
+      markers.push(
+        ...a.markers.filter(
+          (m) => m.badge && Math.abs(m.badge[0] - x) <= 11 && Math.abs(m.badge[1] - y) <= 7,
+        ),
+      );
     const ambiguous = markers.length > 1;
     return {
       frameId: a.frameId,
@@ -239,9 +309,12 @@ export class PlanFrames {
     selected?: number,
   ) {
     const start = performance.now();
-    const surface = renderPlanView(map, camera, runs),
+    const semantic = ['roads', 'trips', 'unreachable'].includes(camera.view);
+    const sampler = runs && !semantic ? this.materials?.sampler(runs) : undefined;
+    const surface = renderPlanView(map, camera, runs, sampler),
       all = marks(map, surface, selected),
       markers = all.slice(0, 256);
+    layout(markers);
     const frameId = crypto.randomUUID();
     this.active = { binding, frameId, camera, surface, markers: all };
     let pngBase64: string | undefined;
@@ -265,13 +338,23 @@ export class PlanFrames {
       height: pixels,
       coordinateSystem: '独立草稿 XYZ，+X 东、+Y 上、+Z 南，像素左上原点，从 0 开始。',
       directions: surface.directions,
-      range: [
-        [x - span / 2, z - span / 2],
-        [x + span / 2 - 1, z + span / 2 - 1],
-      ],
+      range:
+        view === 'iso' || view === 'walk'
+          ? [
+              [-64, -64],
+              [63, 63],
+            ]
+          : [
+              [x - span / 2, z - span / 2],
+              [x + span / 2 - 1, z + span / 2 - 1],
+            ],
+      textures: sampler?.coverage() ?? {
+        mode: semantic ? 'thematic' : this.materials ? 'unavailable' : 'schematic',
+        percent: null,
+      },
       legend:
-        legends[view] +
-        ' 数字为标记，+ 表示重叠。黄为直接修改、青为联动、粉为保护、紫为复核。标记是位置投影，实心面请查 plan_locate。',
+        (sampler && view === 'top' ? '实际地表，资源缺失处使用示意色。' : legends[view]) +
+        ' 数字为标记，+ 表示重叠。pixel 为实际投影点，badge 为图签，occluded 表示前面另有方块。黄为直接修改、青为联动、粉为保护、紫为复核。标记是位置投影，实心面请查 plan_locate。',
       markerCount: all.length,
       truncated: all.length > markers.length,
       image: pngBase64 ? 'png' : textOnly ? 'text' : 'unavailable',

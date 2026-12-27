@@ -1,5 +1,6 @@
 import { blockColor, captureSnapshot, renderCapture } from '@owf/viewport';
 import type { PlanPreview, XYZ } from '@owf/client';
+import type { PlanSampler } from './plan-materials';
 import type { Runs } from './plan-audit';
 import { paintPlan } from '../plan-map';
 import { tierColor } from '../town-map';
@@ -132,7 +133,68 @@ function overview(map: PlanPreview, c: Camera): Surface {
   };
 }
 
-function section(src: Runs, c: Camera): Surface {
+function texturedTop(src: Runs, c: Camera, sampler: PlanSampler): Surface {
+  const ctx = canvas(),
+    img = ctx?.createImageData(pixels, pixels),
+    left = c.x - c.span / 2,
+    top = c.z - c.span / 2;
+  const project: Project = ([x, , z]) =>
+    xy(((x - left + 0.5) * pixels) / c.span, ((z - top + 0.5) * pixels) / c.span);
+  const records = new Map<number, Runs['runs']>();
+  for (const span of src.runs) {
+    const key = span[1] * 128 + span[0];
+    let column = records.get(key);
+    if (!column) {
+      column = [];
+      records.set(key, column);
+    }
+    column.push(span);
+  }
+  const colors = src.palette.map((s) => blockColor(s.split('[')[0]!)),
+    hits = new Int32Array(pixels * pixels).fill(-1);
+  for (let v = 0; v < pixels; v++)
+    for (let u = 0; u < pixels; u++) {
+      const x = left + ((u + 0.5) * c.span) / pixels,
+        z = top + ((v + 0.5) * c.span) / pixels;
+      if (x < -64 || z < -64 || x >= 64 || z >= 64) continue;
+      const i = col(Math.floor(x), Math.floor(z)),
+        column = records.get(i);
+      if (!column) continue;
+      const k = v * pixels + u;
+      for (let j = column.length - 1; j >= 0; j--) {
+        const [, , bottom, n, id] = column[j]!,
+          y = bottom + n - 1;
+        const color = sampler.color(id, 3, x, y, z, colors[id]!);
+        if (color < 0) continue;
+        hits[k] = i * src.height + y;
+        if (img) {
+          img.data[4 * k] = color >> 16;
+          img.data[4 * k + 1] = (color >> 8) & 255;
+          img.data[4 * k + 2] = color & 255;
+          img.data[4 * k + 3] = 255;
+        }
+        break;
+      }
+    }
+  if (ctx && img) ctx.putImageData(img, 0, 0);
+  return {
+    ctx,
+    project,
+    directions: '右 +X 东，下 +Z 南，副本可见顶面，异形块按占据格。',
+    pick(u, v) {
+      const k = hits[v * pixels + u]!;
+      if (k < 0) return;
+      const i = Math.floor(k / src.height);
+      return {
+        at: [(i % 128) - 64, (k % src.height) + src.offset[1], Math.floor(i / 128) - 64],
+        face: '+Y',
+        source: 'block',
+      };
+    },
+  };
+}
+
+function section(src: Runs, c: Camera, sampler?: PlanSampler): Surface {
   const ctx = canvas(),
     left = c.x - c.span / 2,
     top = c.z - c.span / 2;
@@ -155,6 +217,32 @@ function section(src: Runs, c: Camera): Surface {
   source.max = [left + c.span - 1, c.level, top + c.span - 1];
   source.size = [c.span, 1, c.span];
   const frame = renderCapture(source, 'top', { size: pixels, padding: 0 });
+  if (sampler) {
+    const ids = source.palette.map((m) => src.palette.indexOf(m.state));
+    for (let k = 0; k < frame.ids.length; k++) {
+      const cell = source.cells[frame.ids[k]! - 1];
+      if (!cell) continue;
+      const x = left + (((k % pixels) + 0.5) * c.span) / pixels,
+        z = top + ((Math.floor(k / pixels) + 0.5) * c.span) / pixels;
+      const color = sampler.color(
+        ids[cell.material]!,
+        3,
+        x,
+        c.level,
+        z,
+        source.palette[cell.material]!.color,
+      );
+      if (color < 0) {
+        frame.ids[k] = 0;
+        frame.rgba[4 * k + 3] = 0;
+        continue;
+      }
+      frame.rgba[4 * k] = color >> 16;
+      frame.rgba[4 * k + 1] = (color >> 8) & 255;
+      frame.rgba[4 * k + 2] = color & 255;
+      frame.rgba[4 * k + 3] = 255;
+    }
+  }
   if (ctx) {
     const img = ctx.createImageData(pixels, pixels);
     img.data.set(frame.rgba);
@@ -173,7 +261,7 @@ function section(src: Runs, c: Camera): Surface {
 
 // Oblique and eye-level views use the blueprint occupancy grid, independent of
 // the live WebGL camera. Each pixel remembers the first voxel and entering face.
-function oblique(src: Runs, c: Camera): Surface {
+function oblique(src: Runs, c: Camera, sampler?: PlanSampler): Surface {
   const ctx = canvas(),
     img = ctx?.createImageData(pixels, pixels),
     rgba = img?.data;
@@ -250,24 +338,37 @@ function oblique(src: Runs, c: Camera): Surface {
       let mx = (x + (sx > 0 ? 1 : 0) - x0) * tx,
         my = (y + (sy > 0 ? 1 : 0) - yStart) * ty,
         mz = (z + (sz > 0 ? 1 : 0) - z0) * tz;
+      let entry = near;
       let face = near === Math.min(ax, bx) ? -sx : near === Math.min(az, bz) ? -sz * 3 : -sy * 2;
       while (x >= -64 && x < 64 && z >= -64 && z < 64 && y >= y0 && y < y0 + h) {
         const i = col(x, z) * h + y - y0,
           id = grid[i]!;
         if (id) {
-          hits[k] = i;
-          faces[k] = face;
-          if (rgba) {
-            const color = colors[id]!,
-              shade = Math.abs(face) === 1 ? 0.72 : Math.abs(face) === 3 ? 0.87 : 1;
-            rgba[4 * k] = (color >> 16) * shade;
-            rgba[4 * k + 1] = ((color >> 8) & 255) * shade;
-            rgba[4 * k + 2] = (color & 255) * shade;
-            rgba[4 * k + 3] = 255;
+          const faceIndex = (Math.abs(face) - 1) * 2 + Number(face > 0);
+          const color =
+            sampler?.color(
+              id,
+              faceIndex,
+              x0 + dx * entry,
+              yStart + dy * entry,
+              z0 + dz * entry,
+              colors[id]!,
+            ) ?? colors[id]!;
+          if (color >= 0) {
+            hits[k] = i;
+            faces[k] = face;
+            if (rgba) {
+              const shade = Math.abs(face) === 1 ? 0.72 : Math.abs(face) === 3 ? 0.87 : 1;
+              rgba[4 * k] = (color >> 16) * shade;
+              rgba[4 * k + 1] = ((color >> 8) & 255) * shade;
+              rgba[4 * k + 2] = (color & 255) * shade;
+              rgba[4 * k + 3] = 255;
+            }
+            break;
           }
-          break;
         }
         const next = Math.min(mx, my, mz);
+        entry = next;
         if (next >= far) break;
         if (mx === next) {
           x += sx;
@@ -311,10 +412,11 @@ function oblique(src: Runs, c: Camera): Surface {
   };
 }
 
-export function renderPlanView(map: PlanPreview, c: Camera, src?: Runs) {
+export function renderPlanView(map: PlanPreview, c: Camera, src?: Runs, sampler?: PlanSampler) {
+  if (c.view === 'top' && src && sampler) return texturedTop(src, c, sampler);
   if (c.view === 'section' || c.view === 'walk' || c.view === 'iso') {
     if (!src) throw Error('当前无法取得实际方块，请用 top 查看冲突，修复后重取。');
-    return c.view === 'section' ? section(src, c) : oblique(src, c);
+    return c.view === 'section' ? section(src, c, sampler) : oblique(src, c, sampler);
   }
   return overview(map, c);
 }

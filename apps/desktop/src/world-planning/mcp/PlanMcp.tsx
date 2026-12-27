@@ -1,13 +1,15 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Clipboard, Plug, Unplug, X } from 'lucide-react';
 import { ToolButton } from '@owf/ui';
-import type { PlanDocument, PlanPreview } from '@owf/client';
+import type { PlanDocument, PlanPreview, PackSource } from '@owf/client';
+import { ArtworkPacks } from '../../BlockArtwork';
 import { openDesktopMcp, type Connection } from '../../extraction/smart-mcp';
 import { PlanningSession } from './planning';
 import './plan-mcp.css';
 
 export interface PlanPanel {
+  packs?: readonly PackSource[];
   doc: PlanDocument;
   preview?: PlanPreview;
   disabled: boolean;
@@ -17,6 +19,7 @@ export interface PlanPanel {
 }
 
 export function PlanMcp(props: PlanPanel) {
+  const packs = useContext(ArtworkPacks);
   const dialog = useRef<HTMLDialogElement>(null);
   const state = useRef(props);
   const live = useRef<{
@@ -41,6 +44,7 @@ export function PlanMcp(props: PlanPanel) {
   useLayoutEffect(() => {
     state.current = {
       ...props,
+      packs,
       commit: (doc, id) => flushSync(() => props.commit(doc, id)),
       undo: () => flushSync(() => props.undo()),
     };
@@ -123,7 +127,7 @@ export function PlanMcp(props: PlanPanel) {
           <ToolButton icon={X} label="关闭授权面板" onClick={() => dialog.current?.close()} />
         </div>
         <p>
-          仅向持有临时密钥的本机客户端开放这份草稿的全图摘要、已绑定素材编号和带坐标的局部取景（含室内剖面）。首次和调整后可自动返图。不会批准室内改造、保存草稿或改写世界。
+          仅向持有临时密钥的本机客户端开放这份草稿的全图摘要、已绑定素材编号和带坐标的局部取景（含室内剖面）。首次和调整后可自动返图。有资源包时按当前顺序显示贴图，只发送合成视图，不发送包文件。不会批准室内改造、保存草稿或改写世界。
         </p>
         <label>
           <input
