@@ -28,6 +28,18 @@ import { verifyEditorInteractions, verifyPanelReturn } from './editor-interactio
 import { verifyDraftAndSync } from './editor-recovery-flow';
 import { verifyRepairAndMotion } from './editor-repair-motion';
 import { verifyCityExtent } from './editor-extent-flow';
+import { verifyEditorLandscapeFlow } from './editor-landscape-flow';
+import { verifyJointCityFlow } from './joint-city-flow';
+import { verifyWorldLaunch } from './world-launch-flow';
+import { verifyBedrockAssetFlow } from './bedrock-asset-flow';
+
+test('editor productization · correct and transfer a Bedrock selection across worlds', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(200000);
+  await withDesktop(info.outputPath('bedrock-library-profile'), (page) =>
+    verifyBedrockAssetFlow(page, info.outputPath('bedrock-warehouse')),
+  );
+});
 
 test('editor productization · nested ZIP city overview and exact return', async ({}, info) => {
   test.skip(process.platform !== 'win32', 'Windows desktop only');
@@ -42,10 +54,6 @@ test('editor productization · repair one brick and drag exact group in main vie
   test.setTimeout(120000);
   await withDesktop(info.outputPath('profile'), (page) => verifyRepairAndMotion(page));
 });
-import { verifyEditorLandscapeFlow } from './editor-landscape-flow';
-import { verifyJointCityFlow } from './joint-city-flow';
-import { verifyWorldLaunch } from './world-launch-flow';
-
 test('editor productization · resume point annotations on the same unchanged source', async ({}, info) => {
   test.skip(process.platform !== 'win32', 'Windows desktop only');
   test.setTimeout(170000);
