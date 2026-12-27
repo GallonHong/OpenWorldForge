@@ -34,7 +34,12 @@ impl Yard {
         Ok(())
     }
 }
-pub(super) fn make(site: Site, shape: &Shape, name: &str) -> Result<Yard, String> {
+pub(super) fn make(
+    site: Site,
+    shape: &Shape,
+    name: &str,
+    fronts: &delivery::Frontages<'_>,
+) -> Result<Yard, String> {
     let mut yard = Yard::default();
     let y = site.road[1];
     let ring = site.rim(site.margin);
@@ -121,7 +126,9 @@ pub(super) fn make(site: Site, shape: &Shape, name: &str) -> Result<Yard, String
             }
             yard.landing(m, &path)?;
             let last = xz(*path.last().unwrap());
-            if last != a {
+            let bypass = m.purpose == Purpose::Freight
+                && fronts.connect(site, name, m, &mut yard, &mut path);
+            if !bypass && last != a {
                 // Try both directions. Neither one may silently overwrite
                 // a terrace, stairs or a delivery lane at a different level.
                 let side = arcs(&ring, last, a)?
@@ -137,7 +144,9 @@ pub(super) fn make(site: Site, shape: &Shape, name: &str) -> Result<Yard, String
                     path.push(q);
                 }
             }
-            path.push(site.road);
+            if !bypass {
+                path.push(site.road);
+            }
             if i == 0 {
                 let [dx, dz] = DIRS[site.facing];
                 for n in -1..=1 {

@@ -41,6 +41,16 @@ describe('联合规划契约与旧草稿兼容', () => {
     Object.assign(s.program[1]!, { locked: true, anchor: [-4, 5] });
     expect(isWorldPlan(d) && schemaValid(d)).toBe(true);
   });
+  it('只对独立货运通道接受侧向和门号要求', () => {
+    const d = input();
+    const r = d.city!.joint!.relations![0]!;
+    Object.assign(r, { side: '+X', entranceId: 'stock' });
+    expect(isWorldPlan(d)).toBe(false);
+    expect(schemaValid(d)).toBe(false);
+    r.kind = 'freightOutside';
+    expect(isWorldPlan(d)).toBe(true);
+    expect(schemaValid(d)).toBe(true);
+  });
   it('拒绝无效编号、未知版本、跨边界、无支撑入口和错误版本绑定', () => {
     for (const change of [
       (d: PlanDocument) => d.city!.joint!.program.push({ ...d.city!.joint!.program[0]! }),

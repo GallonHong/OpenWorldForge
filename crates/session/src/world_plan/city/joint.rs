@@ -9,6 +9,7 @@ mod spec;
 use spec::*;
 pub(super) use spec::{Review, Spec};
 mod building;
+mod delivery;
 mod layout;
 pub(in crate::world_plan) mod local;
 mod movement;
@@ -17,6 +18,9 @@ mod shortcuts;
 mod site;
 mod trips;
 use movement::Proof;
+// Candidate and approval identities must not survive a change in planning
+// semantics. The input schema remains compatible with existing v1 drafts.
+const RULES: &str = "owf-joint-2";
 
 #[derive(Clone)]
 pub(super) struct Guidance {
@@ -240,7 +244,7 @@ pub(super) fn solve(
             )
         })
         .collect::<Vec<_>>();
-    let digest = signature(&(1, seed, &cfg, &spec, &regions, input))?;
+    let digest = signature(&(RULES, seed, &cfg, &spec, &regions, input))?;
     if selected.as_ref().is_some_and(|s| s.digest != digest) {
         return Err("地形、建筑或素材已改变，请重新比较方案".into());
     }
@@ -290,6 +294,7 @@ pub(super) fn solve(
             }
             let mut review = Review {
                 version: 1,
+                rules: RULES,
                 digest: digest.clone(),
                 selected: id.clone(),
                 ..Default::default()
@@ -400,6 +405,7 @@ pub(super) fn solve(
     let mut empty = Report {
         joint: Some(Review {
             version: 1,
+            rules: RULES,
             digest,
             alternatives,
             relations,

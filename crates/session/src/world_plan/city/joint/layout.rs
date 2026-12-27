@@ -60,7 +60,7 @@ fn record_change(
 }
 
 impl Instance<'_> {
-    fn dependency(&self) -> Plan {
+    fn dependency(&self) -> Result<Plan, String> {
         let site = self.site;
         let asset_cells = self
             .shape
@@ -78,15 +78,21 @@ impl Instance<'_> {
         touched.extend(&pave);
         let mut reserved = BTreeSet::new();
         for d in &self.yard.doors {
-            for &p in std::iter::once(&d.at).chain(&d.path) {
-                for n in -1..=i32::from(d.height) {
-                    reserved.insert(add(p, [0, n, 0]));
-                }
+            let mut prev = d.at;
+            for &next in &d.path {
+                walk::crossing(prev, next, d.width, |p, _| {
+                    for n in -1..=i32::from(d.height) {
+                        reserved.insert(add(p, [0, n, 0]));
+                    }
+                    Ok(())
+                })
+                .map_err(|e| format!("{} · {:?}", e.reason, e.at))?;
+                prev = next;
             }
         }
         let mut reads = touched.clone();
         reads.extend(&reserved);
-        Plan {
+        Ok(Plan {
             pose: Pose {
                 id: self.r.id.clone(),
                 anchor: site.origin,
@@ -104,12 +110,13 @@ impl Instance<'_> {
             writes: touched,
             reserved: reserved.into_iter().collect(),
             score: 0,
-        }
+        })
     }
     fn review_changes(
         &self,
         before: &Shape,
         ctx: &Context<'_>,
+        fronts: &delivery::Frontages<'_>,
         review: &mut Review,
     ) -> Result<(), String> {
         let r = self.r;
@@ -178,7 +185,7 @@ impl Instance<'_> {
                 record_change(review, r, add(site.origin, p), before.blocks.get(&p), after);
             }
             if shape.rotation != before.rotation {
-                let old = outside::make(site, before, &r.id)?;
+                let old = outside::make(site, before, &r.id, fronts)?;
                 let keys = old
                     .pavement
                     .keys()
@@ -428,6 +435,13 @@ impl Instance<'_> {
         let mut lower = entrance.path.clone();
         lower.reverse();
         street(entrance.street_id.clone(), "path", lower);
+        for d in yard.doors.iter().filter(|d| d.purpose == Purpose::Freight) {
+            street(
+                format!("{}-delivery-{}", r.id, d.id),
+                "path",
+                d.path.clone(),
+            );
+        }
         street(
             format!("{}-upper-street", r.id),
             "lane",
@@ -561,19 +575,24 @@ pub(super) fn arrange(
         let before = &shapes[site.facing];
         let selected = r.facing.as_deref().and_then(face).unwrap_or(site.facing);
         let shape = &shapes[selected];
+        let fronts = delivery::Frontages {
+            report,
+            cells,
+            spec: ctx.spec,
+        };
         let instance = Instance {
             r,
             site,
             shape,
-            yard: outside::make(site, shape, &r.id)?,
+            yard: outside::make(site, shape, &r.id, &fronts)?,
             owner: review.objects.len() as u32 + 1,
         };
-        let dep = instance.dependency();
+        let dep = instance.dependency()?;
         if let Some(p) = plans.iter().find(|prior| !dep.compatible_with(prior)) {
             return Err(format!("{} 的门前平台或净空与 {} 冲突", r.id, p.pose.id));
         }
         plans.push(dep);
-        instance.review_changes(before, ctx, review)?;
+        instance.review_changes(before, ctx, &fronts, review)?;
         occupied.extend(site.area(site.margin));
         claimed.extend(site.area(site.margin));
         instance.build(report, review, cells, metrics, ctx.stop)?;

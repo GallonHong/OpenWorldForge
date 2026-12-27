@@ -109,6 +109,7 @@ export type JointRoute = {
 };
 export type JointReview = {
   version: 1;
+  rules?: string;
   digest: string;
   selected: string;
   alternatives: JointAlternative[];
@@ -275,6 +276,7 @@ export function isJointSpec(
             id(r.id) &&
             known(r.objectId) &&
             typeof r.required === 'boolean' &&
+            (r.kind === 'freightOutside' || (!('entranceId' in r) && !('side' in r))) &&
             (!('entranceId' in r) || (!!r.entranceId && id(r.entranceId))) &&
             (!('side' in r) || (!!r.side && faces.includes(r.side))) &&
             ['outdoor', 'lowerPier', 'upperStreet', 'freightOutside', 'facePlaza'].includes(r.kind),
@@ -306,6 +308,7 @@ export function isJointReview(r: JointReview) {
     return (
       !!r &&
       r.version === 1 &&
+      (r.rules === undefined || r.rules === 'owf-joint-2') &&
       validDigest(r.digest) &&
       typeof r.selected === 'string' &&
       unique(r.alternatives, 3, (a) => a.id) &&

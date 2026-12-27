@@ -10,11 +10,88 @@ fn city(v: &Value) -> Value {
     assert_eq!(out["valid"], true, "{}", out["joint"]["alternatives"]);
     out
 }
+fn loading_bay() -> Value {
+    let mut v = sample();
+    let c = &mut v["city"];
+    let blocks = (0..5)
+        .flat_map(|z| (0..9).map(move |x| [x, 0, z, 0]))
+        .collect::<Vec<_>>();
+    c["assets"] = json!([{"id":"grocer","version":1,"digest":"delivery-v1","name":"双入口临街商铺","size":[9,5,5],
+        "entrance":{"local":[4,0,0],"face":"-Z"},"palette":["minecraft:stone_bricks"],"blocks":blocks}]);
+    let joint = &mut c["joint"];
+    joint["program"][3]["assetId"] = json!("grocer");
+    joint["program"][3]["version"] = json!(1);
+    joint["assets"] = json!([{"schema":1,"assetId":"grocer","version":1,"digest":"delivery-v1","use":"shop","entrances":[
+        {"id":"front","local":[4,0,0],"face":"-Z","purpose":"customer","width":1,"height":2},
+        {"id":"stock","local":[7,0,0],"face":"-Z","purpose":"freight","width":1,"height":3}
+    ]}]);
+    joint["relations"].as_array_mut().unwrap().push(json!({"id":"stock-route","objectId":"r1-shop","kind":"freightOutside","required":true,"entranceId":"stock"}));
+    v
+}
+
+#[test]
+fn freight_uses_a_distinct_curb_and_rechecks_its_actual_headroom() {
+    let v = loading_bay();
+    let stop = Stop::default();
+    let result = city(&v);
+    let report = &result["joint"];
+    let shop = report["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == "r1-shop")
+        .unwrap();
+    let path = |i: usize| shop["doors"][i]["path"].as_array().unwrap();
+    assert_ne!(path(0).last(), path(1).last());
+    let delivery = report["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "freight")
+        .unwrap();
+    let line: Vec<Pos> = serde_json::from_value(delivery["path"].clone()).unwrap();
+    assert_eq!(json!(line[0]), shop["doors"][1]["at"]);
+    assert!(
+        path(0)
+            .iter()
+            .take(1)
+            .all(|p| !delivery["path"].as_array().unwrap().contains(p))
+    );
+    let solution = PlanCache::default().solve(doc(&v), &stop).unwrap();
+    let mut volume = solution.volume(&stop).unwrap();
+    let evidence = solution.city.as_ref().unwrap().joint.as_ref().unwrap();
+    joint::verify_final(evidence, &volume, &stop).unwrap();
+    let mut ceiling = line[line.len() / 2];
+    ceiling[1] += 3;
+    volume.grid.insert(ceiling, 1);
+    assert!(joint::verify_final(evidence, &volume, &stop).is_err());
+    let mut scoped = v.clone();
+    let front: Pos = serde_json::from_value(shop["doors"][0]["at"].clone()).unwrap();
+    let loading = line[0];
+    let side = if loading[0] > front[0] {
+        "+X"
+    } else if loading[0] < front[0] {
+        "-X"
+    } else if loading[2] > front[2] {
+        "+Z"
+    } else {
+        "-Z"
+    };
+    scoped["city"]["joint"]["relations"][3]["side"] = json!(side);
+    let restricted = city(&scoped);
+    assert_eq!(restricted["joint"]["relations"][3]["status"], "met");
+    scoped["city"]["joint"]["relations"][3]["kind"] = json!("outdoor");
+    assert!(compute(&scoped).is_err());
+    let mut missing = v.clone();
+    missing["city"]["joint"]["relations"][3]["entranceId"] = json!("not-marked");
+    assert_eq!(compute(&missing).unwrap()["valid"], false);
+}
 #[test]
 fn harbor_geometry() {
     let v = sample();
     let result = city(&v);
     let joint = &result["joint"];
+    assert_eq!(joint["rules"], "owf-joint-2");
     let routes = joint["routes"].as_array().unwrap();
     assert_eq!(joint["alternatives"].as_array().unwrap().len(), 3);
     let mut ends = vec![];

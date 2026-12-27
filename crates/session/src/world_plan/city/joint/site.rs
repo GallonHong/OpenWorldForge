@@ -202,12 +202,43 @@ pub(super) fn choose(
         {
             continue;
         }
-        let cost = price + effort * 16 / (site.size[0] * site.size[2])
+        let mut cost = price + effort * 16 / (site.size[0] * site.size[2])
             - if ctx.guide.strategy == Strategy::Terrace {
                 climbs / 3
             } else {
                 0
             };
+        let selected = r.facing.as_deref().and_then(face).unwrap_or(site.facing);
+        let shape = &shapes[selected];
+        if shape.marks.iter().any(|d| d.purpose == Purpose::Freight) {
+            let fronts = delivery::Frontages {
+                report,
+                cells,
+                spec: ctx.spec,
+            };
+            let Ok(yard) = outside::make(site, shape, &r.id, &fronts) else {
+                continue;
+            };
+            for need in ctx
+                .spec
+                .relations
+                .iter()
+                .filter(|s| s.kind == RelationKind::FreightOutside && s.object_id == r.id)
+            {
+                let serves = yard.doors.iter().any(|d| {
+                    d.purpose == Purpose::Freight
+                        && need.entrance_id.as_ref().is_none_or(|s| s == &d.id)
+                        && d.path.iter().all(|p| !yard.plaza.contains(p))
+                        && need
+                            .side
+                            .as_ref()
+                            .is_none_or(|s| delivery::on_side(&yard.plaza, &d.path, s))
+                });
+                if !serves {
+                    cost += if need.required { 5000 } else { 54 };
+                }
+            }
+        }
         if best.as_ref().is_none_or(|(old, _)| cost < *old) {
             best = Some((cost, site));
         }

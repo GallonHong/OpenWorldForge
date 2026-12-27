@@ -57,6 +57,28 @@ fn permit(p: Purpose) -> u8 {
         Purpose::Freight => walk::FREIGHT,
     }
 }
+pub(super) fn door_user(d: &Door) -> Traveller {
+    Traveller {
+        height: d.height,
+        width: d.width,
+        purpose: permit(d.purpose),
+        policy: Policy::Open,
+    }
+}
+pub(super) fn freight_door<'a>(review: &'a Review, r: &Route) -> Result<&'a Door, String> {
+    review
+        .objects
+        .iter()
+        .find(|o| o.id == r.from)
+        .and_then(|o| {
+            o.doors.iter().find(|d| {
+                d.purpose == Purpose::Freight
+                    && r.path.first() == Some(&d.at)
+                    && r.path[1..].starts_with(&d.path)
+            })
+        })
+        .ok_or_else(|| format!("{} 的卸货门已失效", r.from))
+}
 fn check_path(graph: &Network, path: &[Pos], user: Traveller) -> Result<(), String> {
     if path.is_empty() {
         return Err("路线没有落脚点".into());
@@ -92,16 +114,7 @@ pub(super) fn verify(
             if plus(xz(door.at), direction) != xz(line[1]) {
                 return Err(format!("{} 的入口朝向和引道相反", o.id));
             }
-            check_path(
-                graph,
-                &line,
-                Traveller {
-                    purpose: permit(door.purpose),
-                    width: door.width,
-                    height: door.height,
-                    policy: Policy::Open,
-                },
-            )?;
+            check_path(graph, &line, door_user(door))?;
         }
         let Some(&(a, b)) = review.proof.endpoints.get(&o.id) else {
             continue;
@@ -177,16 +190,7 @@ pub(super) fn recheck(
             let path = std::iter::once(door.at)
                 .chain(door.path.iter().copied())
                 .collect::<Vec<_>>();
-            check_path(
-                &graph,
-                &path,
-                Traveller {
-                    purpose: permit(door.purpose),
-                    width: door.width,
-                    height: door.height,
-                    policy: Policy::Open,
-                },
-            )?;
+            check_path(&graph, &path, door_user(door))?;
         }
     }
     for r in &review.routes {
@@ -200,20 +204,29 @@ pub(super) fn recheck(
             ("removed", Some(id)) => Policy::Removed(id),
             _ => Policy::Open,
         };
-        let purpose = if r.kind == "freight" {
-            walk::FREIGHT
+        if r.kind == "freight" {
+            let door = freight_door(review, r)?;
+            for pair in r.path.windows(2) {
+                graph
+                    .allowed_step_where(pair[0], pair[1], door_user(door), |q| {
+                        !review
+                            .proof
+                            .plazas
+                            .values()
+                            .any(|points| points.contains(&q))
+                    })
+                    .map_err(|e| format!("{} · {:?}", e.reason, e.at))?;
+            }
         } else {
-            walk::PUBLIC
-        };
-        check_path(
-            &graph,
-            &r.path,
-            Traveller {
-                policy,
-                purpose,
-                ..Traveller::default()
-            },
-        )?;
+            check_path(
+                &graph,
+                &r.path,
+                Traveller {
+                    policy,
+                    ..Traveller::default()
+                },
+            )?;
+        }
     }
     Ok(())
 }

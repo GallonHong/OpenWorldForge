@@ -176,63 +176,67 @@ impl Trips<'_> {
         Some(trip)
     }
     fn freight(&mut self, r: &Relation, o: &Object, review: &Review) -> Option<Route> {
-        let start = gateway(self.report, o.region_id)?;
-        let d = o.doors.iter().find(|d| {
-            d.purpose == Purpose::Freight
-                && !d.reserved
-                && r.entrance_id.as_ref().is_none_or(|s| s == &d.id)
-        })?;
-        let excluded = |q: Pos| review.proof.plazas.values().any(|s| s.contains(&q));
-        let public_end = *d.path.last()?;
-        let user = Traveller {
-            height: d.height,
-            width: d.width,
-            purpose: walk::FREIGHT,
-            ..Traveller::default()
-        };
-        let role = |p: Pos| {
-            !excluded(p)
+        let gate = gateway(self.report, o.region_id)?;
+        let allowed = |p: Pos| {
+            !review.proof.plazas.values().any(|s| s.contains(&p))
                 && review
                     .proof
                     .floors
                     .get(&p)
                     .is_some_and(|tag| tag.owner == 0)
         };
-        let mut path = self
-            .graph
-            .path_where(
-                start,
-                public_end,
+        let mut best: Option<Vec<Pos>> = None;
+        for d in o.doors.iter().filter(|d| {
+            d.purpose == Purpose::Freight
+                && !d.reserved
+                && r.entrance_id.as_ref().is_none_or(|s| s == &d.id)
+        }) {
+            if let Some(side) = r.side.as_deref()
+                && !delivery::on_side(plaza_for(review, &o.id)?, &d.path, side)
+            {
+                continue;
+            }
+            let user = movement::door_user(d);
+            let mut path = vec![d.at];
+            path.extend_from_slice(&d.path);
+            if path.windows(2).any(|w| {
+                self.graph
+                    .allowed_step_where(w[0], w[1], user, |p| {
+                        p[1] == d.at[1]
+                            && review
+                                .proof
+                                .floors
+                                .get(&p)
+                                .is_some_and(|t| t.owner != 0 && t.allowed & walk::FREIGHT != 0)
+                            || allowed(p)
+                    })
+                    .is_err()
+            }) {
+                continue;
+            }
+            // Trace from the annotated threshold outwards. This keeps the
+            // declared side of even-width doors stable along the approach.
+            let Ok(exit) = self.graph.path_where(
+                *path.last()?,
+                gate,
                 user,
                 self.budget,
                 || self.stop.stopped(),
-                role,
-            )
-            .ok()?
-            .cells;
-        path.extend(d.path.iter().rev().skip(1).copied());
-        path.push(d.at);
-        if path.iter().copied().any(excluded) {
-            return None;
-        }
-        if let Some(side) = r.side.as_deref() {
-            let dir = DIRS[face(side)?];
-            let plaza = plaza_for(review, &o.id)?;
-            let extreme = plaza.iter().map(|q| q[0] * dir[0] + q[2] * dir[1]).max()?;
-            if !d
-                .path
-                .iter()
-                .any(|q| q[0] * dir[0] + q[2] * dir[1] > extreme)
-            {
-                return None;
+                allowed,
+            ) else {
+                continue;
+            };
+            path.extend(exit.cells.into_iter().skip(1));
+            if best.as_ref().is_none_or(|b| exertion(&path) < exertion(b)) {
+                best = Some(path);
             }
         }
         Some(link(
             &format!("delivery-{}", r.id),
-            "delivery-gate",
             &o.id,
+            "delivery-gate",
             "freight",
-            path,
+            best?,
             6,
         ))
     }
@@ -356,7 +360,7 @@ pub(super) fn assess(
                 } else if o.state == State::Open
                     && let Some(trip) = trips.freight(r, o, review)
                 {
-                    at = trip.path.last().copied();
+                    at = trip.path.first().copied();
                     review.routes.push(trip);
                     status = "met";
                     "有独立送货路线绕开公共平台"
@@ -394,12 +398,17 @@ pub(super) fn assess(
     if *trips.budget == 0 {
         return Err("通行检查达到搜索上限，未验证部分保留原稿".into());
     }
-    let freight = review
-        .routes
-        .iter()
-        .filter(|r| r.kind == "freight")
-        .flat_map(|r| r.path.iter().copied())
-        .collect::<BTreeSet<_>>();
+    let mut freight = BTreeSet::new();
+    for r in review.routes.iter().filter(|r| r.kind == "freight") {
+        let door = movement::freight_door(review, r)?;
+        for pair in r.path.windows(2) {
+            walk::crossing(pair[0], pair[1], door.width, |p, _| {
+                freight.insert(p);
+                Ok(())
+            })
+            .map_err(|e| format!("{} · {:?}", e.reason, e.at))?;
+        }
+    }
     let visitors = review
         .routes
         .iter()

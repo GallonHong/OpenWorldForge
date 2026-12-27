@@ -213,6 +213,8 @@ impl Spec {
             if !name(&r.id)
                 || !seen.insert(&r.id)
                 || !ids.contains(&r.object_id)
+                || r.kind != RelationKind::FreightOutside
+                    && (r.entrance_id.is_some() || r.side.is_some())
                 || r.entrance_id.as_ref().is_some_and(|s| !name(s))
                 || r.side.as_ref().is_some_and(|s| face(s).is_none())
             {
@@ -401,6 +403,7 @@ pub(in crate::world_plan::city) struct Review {
     #[serde(skip)]
     pub(super) proof: Proof,
     pub(super) version: u8,
+    pub(super) rules: &'static str,
     pub(super) digest: String,
     pub(super) selected: String,
     pub(super) alternatives: Vec<Alternative>,

@@ -698,6 +698,8 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "objectId", "kind", "required"],
+      "if": { "anyOf": [{ "required": ["entranceId"] }, { "required": ["side"] }] },
+      "then": { "properties": { "kind": { "const": "freightOutside" } } },
       "properties": {
         "id": {
           "$ref": "#/$defs/jointId"

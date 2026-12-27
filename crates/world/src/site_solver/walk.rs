@@ -86,6 +86,32 @@ fn add([x, y, z]: Point, [dx, dz]: [i32; 2], dy: i32) -> Option<Point> {
 fn failure(at: Point, reason: &'static str) -> Error {
     Error { at, reason }
 }
+/// Enumerate the two edges of a one-step crossing, including the shoulders.
+/// Even-width lanes use the same local side as annotated building doors.
+pub fn crossing(
+    a: Point,
+    b: Point,
+    width: u8,
+    mut check: impl FnMut(Point, i32) -> Result<(), Error>,
+) -> Result<(), Error> {
+    if !(1..=8).contains(&width) {
+        return Err(failure(a, "通道宽度无效"));
+    }
+    if u64::from(a[0].abs_diff(b[0])) + u64::from(a[2].abs_diff(b[2])) != 1
+        || a[1].abs_diff(b[1]) > 1
+    {
+        return Err(failure(b, "路面不相邻或单步高差超过一格"));
+    }
+    let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+    let w = i32::from(width);
+    for lane in -((w - 1) / 2)..=w / 2 {
+        for (p, dy) in [(a, b[1] - a[1]), (b, a[1] - b[1])] {
+            let q = add(p, [-dz * lane, dx * lane], 0).ok_or_else(|| failure(p, "通道边界越界"))?;
+            check(q, dy)?;
+        }
+    }
+    Ok(())
+}
 impl Network {
     pub fn inspect(
         &mut self,
@@ -162,24 +188,27 @@ impl Network {
         }
     }
     pub fn allowed_step(&self, a: Point, b: Point, user: Traveller) -> Result<(), Error> {
-        if u64::from(a[0].abs_diff(b[0])) + u64::from(a[2].abs_diff(b[2])) != 1
-            || a[1].abs_diff(b[1]) > 1
-        {
-            return Err(failure(b, "路面不相邻或单步高差超过一格"));
-        }
-        let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
-        let w = i32::from(user.width);
-        for lane in -((w - 1) / 2)..=w / 2 {
-            for (p, dy) in [(a, b[1] - a[1]), (b, a[1] - b[1])] {
-                let q =
-                    add(p, [-dz * lane, dx * lane], 0).ok_or_else(|| failure(p, "通道边界越界"))?;
-                self.accessible(q, user)?;
-                if dy > 0 && self.nodes[&q].head <= user.height {
-                    return Err(failure(q, "台阶上方净空不足"));
-                }
+        self.allowed_step_where(a, b, user, |_| true)
+    }
+    /// Conditions on a route apply to its entire swept cross-section.
+    /// An unrestricted centre line does not make a wide delivery lane safe.
+    pub fn allowed_step_where(
+        &self,
+        a: Point,
+        b: Point,
+        user: Traveller,
+        admit: impl Fn(Point) -> bool,
+    ) -> Result<(), Error> {
+        crossing(a, b, user.width, |q, dy| {
+            if !admit(q) {
+                return Err(failure(q, "通道侧边进入避让区"));
             }
-        }
-        Ok(())
+            self.accessible(q, user)?;
+            if dy > 0 && self.nodes[&q].head <= user.height {
+                return Err(failure(q, "台阶上方净空不足"));
+            }
+            Ok(())
+        })
     }
     pub fn path(
         &self,
@@ -257,7 +286,7 @@ impl Network {
                     let Some(q) = add(p, dir, dy) else { continue };
                     if !self.nodes.contains_key(&q)
                         || !admit(q)
-                        || self.allowed_step(p, q, user).is_err()
+                        || self.allowed_step_where(p, q, user, &admit).is_err()
                     {
                         continue;
                     }
@@ -386,6 +415,42 @@ mod tests {
                 || false
             )
             .is_err()
+        );
+    }
+    #[test]
+    fn a_two_lane_freight_path_must_also_keep_its_shoulder_out_of_the_square() {
+        let mut net = Network::default();
+        for x in 0..=2 {
+            for z in 0..=1 {
+                let at = [x, 64, z];
+                net.inspect(at, Tag::default(), |q| {
+                    if q == at { Voxel::Floor } else { Voxel::Air }
+                })
+                .unwrap();
+            }
+        }
+        let user = Traveller {
+            purpose: FREIGHT,
+            width: 2,
+            ..Traveller::default()
+        };
+        let end = [2, 64, 0];
+        let plaza = [1, 64, 1];
+        assert!(net.path(A, end, user, &mut 100, || false).is_ok());
+        let avoid = |p| p != plaza;
+        assert_eq!(
+            net.allowed_step_where(A, [1, 64, 0], user, avoid)
+                .unwrap_err()
+                .at,
+            plaza
+        );
+        assert!(
+            net.path_where(A, end, user, &mut 100, || false, avoid)
+                .is_err()
+        );
+        assert!(
+            net.path_where(A, end, Traveller::default(), &mut 100, || false, avoid)
+                .is_ok()
         );
     }
     #[test]
