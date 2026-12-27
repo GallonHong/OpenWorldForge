@@ -44,6 +44,7 @@ const purpose = { customer: '顾客', public: '公共穿行', resident: '住户'
 const display = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const idOf = (asset: CityAsset) => asset.id + '@' + asset.version;
 const sample = replacementExample('split');
+const sealed = replacementExample('sealed');
 export function ReplacementReview(props: Props) {
   const { city, objectId } = props;
   const program = city.joint?.program.find((p) => p.id === objectId);
@@ -68,7 +69,11 @@ function Binding({ city, objectId, onChange, disabled, preview }: Props) {
   const [message, say] = useState('');
   const [index, setIndex] = useState(0);
   const asset =
-    selected === 'sample' ? sample.asset : city.assets.find((a) => idOf(a) === selected);
+    selected === 'sealed'
+      ? sealed.asset
+      : selected === 'sample'
+        ? sample.asset
+        : city.assets.find((a) => idOf(a) === selected);
   const saved = city.joint?.assets?.find(
     (m) => m.assetId === asset?.id && m.version === asset?.version,
   );
@@ -84,6 +89,7 @@ function Binding({ city, objectId, onChange, disabled, preview }: Props) {
     if (!asset) return;
     if (saved) setLocal(structuredClone(saved));
     else if (selected === 'sample') setLocal(structuredClone(sample.meta));
+    else if (selected === 'sealed') setLocal(structuredClone(sealed.meta));
     else
       void loadCityAssetMeta(asset)
         .then((m) => {
@@ -144,6 +150,7 @@ function Binding({ city, objectId, onChange, disabled, preview }: Props) {
             </option>
           ))}
           <option value="sample">载入双门鱼市样板</option>
+          <option value="sealed">载入缺门鱼市样板</option>
         </select>
       </label>
       {!city.assets.length && <small>可先从「商铺」添加已确认入口的蓝图。</small>}

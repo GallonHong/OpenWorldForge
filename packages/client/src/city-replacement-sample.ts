@@ -20,6 +20,8 @@ export function replacementExample(kind: ReplacementCase = 'split'): Replacement
   const top = kind === 'mismatch' ? 76 : kind === 'double' ? 72 : 74;
   if (kind === 'single') meta.entrances.splice(1);
   if (kind === 'sealed') {
+    asset.id = meta.assetId = 'slope-market-sealed';
+    asset.name = '鱼市上门封墙样板';
     asset.blocks.push([1, 9, 10, 0], [1, 10, 10, 0]);
     asset.digest = meta.digest = 'market-walled-v1';
   }
