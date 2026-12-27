@@ -1,0 +1,197 @@
+export const actions = {
+  forward: '前进',
+  back: '后退',
+  left: '左移',
+  right: '右移',
+  up: '上升',
+  down: '下降',
+  boost: '加速',
+  spectator: '旁观飞行',
+  release: '释放 / 收回鼠标',
+  rotate: '旋转方块',
+  sample: '吸取方块',
+  slot1: '槽 1',
+  slot2: '槽 2',
+  slot3: '槽 3',
+  slot4: '槽 4',
+  slot5: '槽 5',
+  slot6: '槽 6',
+  slot7: '槽 7',
+  slot8: '槽 8',
+  slot9: '槽 9',
+} as const;
+export type InputAction = keyof typeof actions;
+export type InputSettings = {
+  camera: 'mc' | 'ue';
+  build: 'editor' | 'mc';
+  keys: Record<InputAction, string>;
+  primary: 'tool' | 'erase' | 'place';
+  secondary: 'menu' | 'erase' | 'place';
+  sensitivity: number;
+};
+export const flightActions: InputAction[] = [
+  'forward',
+  'back',
+  'left',
+  'right',
+  'up',
+  'down',
+  'boost',
+];
+export const slotActions: InputAction[] = [
+  'slot1',
+  'slot2',
+  'slot3',
+  'slot4',
+  'slot5',
+  'slot6',
+  'slot7',
+  'slot8',
+  'slot9',
+];
+export function defaultInputSettings(): InputSettings {
+  return {
+    camera: 'mc',
+    build: 'editor',
+    primary: 'tool',
+    secondary: 'menu',
+    sensitivity: 1,
+    keys: {
+      forward: 'KeyW',
+      back: 'KeyS',
+      left: 'KeyA',
+      right: 'KeyD',
+      up: 'Space',
+      down: 'Shift',
+      boost: '',
+      spectator: 'F8',
+      release: 'Tab',
+      rotate: 'KeyR',
+      sample: 'KeyI',
+      slot1: 'Digit1',
+      slot2: 'Digit2',
+      slot3: 'Digit3',
+      slot4: 'Digit4',
+      slot5: 'Digit5',
+      slot6: 'Digit6',
+      slot7: 'Digit7',
+      slot8: 'Digit8',
+      slot9: 'Digit9',
+    },
+  };
+}
+export function cameraPreset(s: InputSettings, camera: InputSettings['camera']): InputSettings {
+  const keys = { ...s.keys };
+  const defaults = defaultInputSettings().keys;
+  for (const k of flightActions) keys[k] = defaults[k];
+  if (camera === 'ue') Object.assign(keys, { up: 'KeyE', down: 'KeyQ', boost: 'Shift' });
+  return { ...s, camera, keys };
+}
+export function buildPreset(s: InputSettings, build: InputSettings['build']): InputSettings {
+  return {
+    ...s,
+    build,
+    primary: build === 'editor' ? 'tool' : 'erase',
+    secondary: build === 'editor' ? 'menu' : 'place',
+  };
+}
+export const keyCode = (code: string) => (/^Shift(Left|Right)$/.test(code) ? 'Shift' : code);
+export const keyLabel = (code: string) =>
+  code === 'Space' ? '空格' : code.replace(/^(Key|Digit)/, '');
+const reserved = new Set(['KeyB', 'KeyT', 'KeyV', 'KeyQ', 'KeyP', 'KeyZ', 'KeyF', 'KeyG', 'KeyL']);
+export function inputConflict(s: InputSettings) {
+  if (
+    !s ||
+    !['ue', 'mc'].includes(s.camera) ||
+    !['editor', 'mc'].includes(s.build) ||
+    !s.keys ||
+    !['tool', 'place', 'erase'].includes(s.primary) ||
+    !['menu', 'place', 'erase'].includes(s.secondary) ||
+    !Number.isFinite(s.sensitivity) ||
+    s.sensitivity < 0.2 ||
+    s.sensitivity > 3
+  )
+    return '按键配置无效，请恢复默认。';
+  if (s.primary === s.secondary) return '左右键不能执行同一建造动作。';
+  const seen = new Map<string, InputAction>();
+  for (const a of Object.keys(actions) as InputAction[]) {
+    const code = s.keys[a];
+    if (a === 'boost' && s.camera === 'mc') {
+      if (code !== '') return 'MC 飞行不使用加速键。';
+      continue;
+    }
+    if (
+      typeof code !== 'string' ||
+      !/^(Key[A-Z]|Digit\d|Arrow(Up|Down|Left|Right)|Space|Shift|F[1-9]|Tab)$/.test(code) ||
+      (code === 'Tab' && a !== 'release') ||
+      (code === 'Shift' && !flightActions.includes(a)) ||
+      (code === 'Space' && !flightActions.includes(a)) ||
+      ['F1', 'F5', 'F6'].includes(code)
+    )
+      return actions[a] + ' 的按键不可用，请换一个。';
+    if (
+      !flightActions.includes(a) &&
+      (reserved.has(code) || (a === 'spectator' && code.startsWith('Digit')))
+    )
+      return keyLabel(code) + ' 已用于编辑器快捷键，请换一个。';
+    const same = seen.get(code);
+    if (same)
+      return actions[same] + ' 与' + actions[a] + ' 都使用 ' + keyLabel(code) + '，请换一个。';
+    seen.set(code, a);
+  }
+}
+const storage = 'owf.viewport.input.v1';
+function read(): InputSettings {
+  try {
+    const v = JSON.parse(localStorage.getItem(storage) ?? 'null');
+    if (v && !inputConflict(v)) return v;
+  } catch {
+    /* Missing or malformed settings never prevent the editor from starting. */
+  }
+  return defaultInputSettings();
+}
+let settings = read();
+const listeners = new Set<() => void>();
+export function getInputSettings() {
+  return settings;
+}
+export function subscribeInputSettings(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+export function saveInputSettings(next: InputSettings) {
+  const reason = inputConflict(next);
+  if (reason) throw Error(reason);
+  const value = JSON.stringify(next);
+  localStorage.setItem(storage, value);
+  settings = JSON.parse(value);
+  for (const listener of listeners) listener();
+}
+export function flightHint(s = getInputSettings()) {
+  const k = s.keys;
+  return (
+    [k.forward, k.left, k.back, k.right].map(keyLabel).join('') +
+    ' 移动 · ' +
+    keyLabel(k.up) +
+    ' 上升 · ' +
+    keyLabel(k.down) +
+    ' 下降' +
+    (s.camera === 'ue' ? ' · ' + keyLabel(k.boost) + ' 加速' : '')
+  );
+}
+export function buildHint(s = getInputSettings()) {
+  const labels = { tool: '当前工具', place: '放置', erase: '拆除', menu: '菜单' };
+  return (
+    '左键' +
+    labels[s.primary] +
+    ' · 右键' +
+    labels[s.secondary] +
+    (s.primary === 'tool' ? ' · Shift 擦除' : '') +
+    (s.secondary !== 'menu' ? ' · Ctrl+右键菜单' : '') +
+    ' · 中键取样 · ' +
+    keyLabel(s.keys.rotate) +
+    ' 旋转'
+  );
+}
