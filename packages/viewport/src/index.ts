@@ -12,6 +12,7 @@ import { maskOverlay } from './mask-overlay';
 import type { SelectionGesture, MaskSummary } from '@owf/client';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createStudy, type SceneId, type PartId } from './study';
+import { viewMenu } from './view-menu';
 import { attachFlight } from './flight';
 import { attachBuild, type BuildEvents } from './build-stroke';
 export type { BuildStroke, BuildEvents } from './build-stroke';
@@ -653,6 +654,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     options.onViewChange?.('perspective');
     render();
   }
+  const fallbackMenu = viewMenu(canvas);
   const flight = attachFlight(canvas, perspective, {
     perspective: () => camera === perspective,
     activate: activatePerspective,
@@ -668,12 +670,25 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       const r = canvas.getBoundingClientRect();
       const aiming = flight.aim();
       if (aiming) flight.release(true);
-      options.onContextMenu?.(
-        aiming ? r.left + r.width / 2 : e.clientX,
-        aiming ? r.top + r.height / 2 : e.clientY,
-        target?.hit ?? null,
-        target?.at ?? null,
-      );
+      const x = aiming ? r.left + r.width / 2 : e.clientX,
+        y = aiming ? r.top + r.height / 2 : e.clientY;
+      if (options.onContextMenu)
+        options.onContextMenu(x, y, target?.hit ?? null, target?.at ?? null);
+      else
+        fallbackMenu.show(
+          x,
+          y,
+          target?.at ?? null,
+          () => flight.setSpectator(true),
+          () => {
+            if (!target || !voxels) return;
+            const next = new T.Vector3(...target.at).addScalar(0.5).sub(voxels.anchor);
+            camera.position.add(next.clone().sub(controls.target));
+            controls.target.copy(next);
+            controls.update();
+            render();
+          },
+        );
     },
     onSpeed: options.onSpeed,
     onFlight(active) {
@@ -858,7 +873,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     },
     pickBlockAt(clientX: number, clientY: number) {
       if (!voxels || previewing) return null;
-      if (!cast({ clientX, clientY })) return null;
+      if (!cast({ clientX, clientY }, true)) return null;
       return voxels.pick(raycaster);
     },
     pickWorkplaneAt(clientX: number, clientY: number): XYZ | null {
@@ -921,6 +936,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       highlight(selection);
     },
     loadWorld(world: VoxelPreview | null, preserve: boolean | 'rebase' = false, plane?: Workplane) {
+      fallbackMenu.close();
       interrupt();
       down = null;
       const next = world
@@ -933,9 +949,9 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
         const shift = voxels.anchor.clone().sub(next.anchor);
         camera.position.add(shift);
         controls.target.add(shift);
-        range = null;
-        maskSummary = null;
-        mask.draw(null);
+        if (range) frameBox.box.translate(shift);
+        fillBox.position.add(shift);
+        mask.draw(maskSummary, next.rangeBox);
       }
       if (voxels) {
         scene.remove(voxels.group);
@@ -1140,12 +1156,13 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
     dispose() {
+      fallbackMenu.close();
       inputLifetime.abort();
       smart.cancel();
       annotation.dispose();
-      if (timer !== undefined) clearTimeout(timer);
       clearHorizon();
       build.dispose();
+      if (timer !== undefined) clearTimeout(timer);
       voxels?.dispose();
       flight.dispose();
       canvas.removeEventListener('pointerdown', startPick);

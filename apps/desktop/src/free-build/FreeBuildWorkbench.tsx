@@ -1,5 +1,12 @@
-import { memo } from 'react';
-import { Blocks, RotateCw } from 'lucide-react';
+import { memo, useSyncExternalStore } from 'react';
+import {
+  buildHint,
+  getInputSettings,
+  keyLabel,
+  slotActions,
+  subscribeInputSettings,
+} from '@owf/viewport';
+import { Blocks, RotateCw, Box, Eraser } from 'lucide-react';
 import { ToolButton } from '@owf/ui';
 import {
   aliasFor,
@@ -12,6 +19,8 @@ import { CatalogThumbnail } from '../CatalogThumbnail';
 import './free-build.css';
 
 export interface FreeBuildWorkbenchProps {
+  action?: 'place' | 'erase';
+  onAction?: (mode: 'place' | 'erase') => void;
   slots: readonly (MaterialSelectionRecord | null)[];
   current: MaterialSelectionRecord | null;
   activeSlot: number;
@@ -49,6 +58,7 @@ const Hotbar = memo(function Hotbar({
   busy,
   onSlot,
 }: Pick<FreeBuildWorkbenchProps, 'slots' | 'activeSlot' | 'packs' | 'busy' | 'onSlot'>) {
+  const { keys } = useSyncExternalStore(subscribeInputSettings, getInputSettings, getInputSettings);
   return (
     <div className="fb-hotbar" role="group" aria-label="建造九槽快捷栏">
       {Array.from({ length: 9 }, (_, i) => {
@@ -65,7 +75,7 @@ const Hotbar = memo(function Hotbar({
             title={record ? details(record) : label}
             onClick={() => onSlot(i)}
           >
-            <kbd>{i + 1}</kbd>
+            <kbd>{keyLabel(keys[slotActions[i]!])}</kbd>
             {record && <CatalogThumbnail record={record} packs={packs} size={26} />}
           </button>
         );
@@ -85,8 +95,13 @@ export function FreeBuildWorkbench({
   onSlot,
   onCatalog,
   onRotate,
+  action = 'place',
+  onAction,
 }: FreeBuildWorkbenchProps) {
-  const hint = '左键放置或拖铺 · Shift 左键擦除 · 中键吸取 · R 旋转 · 1–9 换槽 · B 框选 · Q 选择';
+  const settings = useSyncExternalStore(subscribeInputSettings, getInputSettings, getInputSettings);
+  const hint =
+    buildHint(settings).replace('当前工具', action === 'place' ? '放置或拖铺' : '擦除') +
+    ' · B 框选 · Q 选择';
   return (
     <section className="fb-panel" aria-label="自由建造" title={hint}>
       <div className="fb-row">
@@ -94,11 +109,29 @@ export function FreeBuildWorkbench({
           {current && <CatalogThumbnail record={current} packs={packs} size={24} />}
           <span>{current ? materialName(current) : '尚未选材'}</span>
         </div>
+        {settings.primary === 'tool' && onAction && (
+          <div className="fb-tool-toggle" role="group" aria-label="左键建造工具">
+            <ToolButton
+              label="放置方块"
+              icon={Box}
+              active={action === 'place'}
+              disabled={busy}
+              onClick={() => onAction('place')}
+            />
+            <ToolButton
+              label="擦除方块"
+              icon={Eraser}
+              active={action === 'erase'}
+              disabled={busy}
+              onClick={() => onAction('erase')}
+            />
+          </div>
+        )}
         <ToolButton label="方块库" icon={Blocks} disabled={busy} onClick={onCatalog} />
         <ToolButton
           label="绕 Y 旋转"
           icon={RotateCw}
-          shortcut="R"
+          shortcut={keyLabel(settings.keys.rotate)}
           compact
           disabled={busy || !current}
           onClick={onRotate}
@@ -115,10 +148,7 @@ export function FreeBuildWorkbench({
         </div>
       ) : (
         <div className="fb-tip" title={hint}>
-          <span>
-            左键放置<span className="fb-wide">或拖铺</span> · Shift 擦除 · 中键吸取
-          </span>
-          <span className="fb-wide"> · 1–9 换槽 · B 框选</span> · R 旋转 · Q 选择
+          {hint}
         </div>
       )}
     </section>

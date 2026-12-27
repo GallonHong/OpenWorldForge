@@ -1,0 +1,134 @@
+.ui-dialog:has(.input-settings) {
+  width: min(652px, 92vw);
+  max-width: 92vw;
+  overflow: hidden;
+}
+.ui-dialog .ui-dialog-content:has(.input-settings) {
+  padding: 0;
+  overflow: hidden;
+}
+.input-scroll {
+  overflow: auto;
+  min-height: 0;
+  padding-right: 4px;
+}
+.input-settings {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  max-height: calc(90dvh - 54px);
+  box-sizing: border-box;
+  width: 100%;
+  padding: 12px;
+  color: var(--ui-text);
+  font-size: var(--ui-body);
+}
+.input-settings section + section {
+  margin-top: 14px;
+  border-top: 1px solid var(--ui-rule);
+  padding-top: 12px;
+}
+.input-settings .input-row,
+.input-settings .input-footer,
+.input-settings label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.input-settings strong {
+  margin-right: 6px;
+  color: var(--ui-bright);
+}
+.input-settings .input-row label:has(input) {
+  margin-left: auto;
+}
+.input-settings p {
+  color: var(--ui-muted);
+  margin: 7px 0;
+  line-height: 1.55;
+}
+.input-settings button,
+.input-settings select,
+.viewport-context button {
+  border: 1px solid var(--ui-rule);
+  background: var(--ui-raised);
+  border-radius: 3px;
+  padding: 4px 8px;
+  min-height: 25px;
+  color: var(--ui-text);
+  font: inherit;
+}
+.input-settings button:enabled:hover,
+.viewport-context button:enabled:is(:hover, :focus) {
+  background: var(--ui-hover);
+}
+.input-settings button:disabled,
+.viewport-context button:disabled {
+  opacity: 0.45;
+}
+.input-settings button[aria-pressed='true'],
+.input-settings .input-apply {
+  background: var(--ui-selected);
+  color: var(--ui-bright);
+  border-color: var(--ui-focus);
+}
+.input-keys {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 5px;
+  margin-top: 7px;
+}
+.input-settings .input-key {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  background: var(--ui-field);
+  font-size: var(--ui-small);
+}
+.input-key kbd {
+  color: var(--ui-focus);
+  font: inherit;
+  font-weight: 600;
+}
+.input-message[data-error='true'] {
+  color: var(--ui-error);
+}
+.input-message {
+  padding-top: 5px;
+  color: var(--ui-bright);
+  min-height: 24px;
+}
+.input-settings .input-footer {
+  border-top: 1px solid var(--ui-rule);
+  background: var(--ui-panel);
+  padding: 8px 0 0;
+}
+.input-settings .input-footer button:first-child {
+  margin-right: auto;
+}
+.viewport-context {
+  position: fixed;
+  z-index: 1200;
+  min-width: 180px;
+  max-height: 85vh;
+  overflow: auto;
+  display: grid;
+  gap: 1px;
+  background: var(--ui-panel);
+  box-shadow: 0 8px 24px #0007;
+  border: 1px solid var(--ui-rule);
+  border-radius: 5px;
+  font-size: var(--ui-body);
+  padding: 4px;
+}
+.viewport-context button {
+  text-align: left;
+  background: transparent;
+  border: none;
+}
+.viewport-context small {
+  color: var(--ui-muted);
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--ui-rule);
+}

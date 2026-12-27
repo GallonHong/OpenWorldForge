@@ -42,6 +42,31 @@
 .fb-row .ui-tool {
   background: var(--ui-raised);
 }
+.fb-tool-toggle {
+  display: flex;
+  gap: 2px;
+}
+.fb-tool-toggle .ui-tool {
+  padding-inline: 5px;
+}
+.fb-tool-toggle .ui-tool[aria-pressed='true'] {
+  background: var(--ui-selected);
+  color: var(--ui-focus);
+}
+@container (max-width:680px) {
+  .fb-tool-toggle .ui-tool span {
+    display: none;
+  }
+  .fb-tool-toggle .ui-tool {
+    width: 25px;
+    padding-inline: 4px;
+  }
+}
+.fb-slot kbd {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .fb-hotbar {
   display: grid;
   grid-template-columns: repeat(9, minmax(0, 1fr));

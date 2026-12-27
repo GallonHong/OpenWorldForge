@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { createSchematic, encodeSchematic } from '../packages/client/src/archivox';
 import { encodeExtra } from '../packages/client/src/archivox/extra';
 import { textureArchive } from './material-inputs';
@@ -236,6 +236,69 @@ test('voxel preview picks an individual block and returns to the original scene'
   expect(errors).toEqual([]);
 });
 
+async function inputSettings(page: Page) {
+  await page.getByRole('button', { name: '视图', exact: true }).click();
+  await page.getByRole('menuitem', { name: '视口与按键…', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '视口与按键' });
+  await expect(dialog).toBeVisible();
+  return (name: string) => dialog.getByRole('button', { name, exact: true });
+}
+
+test('MC spectator owns movement, supports a temporary cursor and validates remapping', async ({
+  page,
+}, testInfo) => {
+  await page.goto('/');
+  await expect(page.getByText('浏览器模拟数据')).toBeVisible();
+  const canvas = page.getByRole('region', { name: '三维视口' }).locator('canvas').first();
+  const cursor = page.locator('[data-viewport-reticle]');
+  await canvas.click({ button: 'right' });
+  await expect(page.getByRole('menu', { name: '视口菜单' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 780, height: 520 });
+  let setting = await inputSettings(page);
+  await expect(setting('MC 飞行')).toHaveAttribute('aria-pressed', 'true');
+  await expect(setting('编辑器建造')).toHaveAttribute('aria-pressed', 'true');
+  await setting('MC 建造').click();
+  await setting('改键 · 前进').click();
+  await page.keyboard.press('a');
+  await expect(setting('应用按键')).toBeDisabled();
+  await setting('改键 · 前进').click();
+  await page.keyboard.press('w');
+  await setting('改键 · 旁观飞行').click();
+  await page.keyboard.press('F7');
+  await page.screenshot({ path: testInfo.outputPath('viewport-settings.png') });
+  await setting('应用按键').click();
+  await page.reload();
+  await expect(page.getByText('浏览器模拟数据')).toBeVisible();
+  await canvas.focus();
+  await page.keyboard.press('F7');
+  await expect(canvas).toHaveAttribute('data-spectator', 'active');
+  await expect(cursor).toBeVisible();
+  for (const key of ['Space', 'Shift']) {
+    const before = await canvas.screenshot();
+    await page.keyboard.down(key);
+    await expect.poll(async () => !(await canvas.screenshot()).equals(before)).toBe(true);
+    await page.keyboard.up(key);
+  }
+  await page.keyboard.press('Tab');
+  await expect(canvas).toHaveAttribute('data-spectator', 'released');
+  await expect(cursor).toHaveCount(0);
+  await page.keyboard.press('Tab');
+  await expect(cursor).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(canvas).toHaveAttribute('data-spectator', 'off');
+  setting = await inputSettings(page);
+  await expect(setting('MC 建造')).toHaveAttribute('aria-pressed', 'true');
+  await setting('恢复默认按键').click();
+  await expect(setting('编辑器建造')).toHaveAttribute('aria-pressed', 'true');
+  await expect(setting('改键 · 旁观飞行')).toContainText('F8');
+  await setting('应用按键').click();
+  await canvas.focus();
+  await page.keyboard.press('F8');
+  await expect(cursor).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await expect(cursor).toHaveCount(0);
+});
 test('perspective flight owns movement keys only while active and stops on blur', async ({
   page,
 }, testInfo) => {
@@ -247,6 +310,9 @@ test('perspective flight owns movement keys only while active and stops on blur'
   const viewport = page.getByRole('region', { name: '三维视口' });
   const view = page.getByLabel('切换视角');
   const speed = page.getByLabel('飞行速度');
+  const setting = await inputSettings(page);
+  await setting('UE 飞行').click();
+  await setting('应用按键').click();
   await page.keyboard.press('v');
   await expect(view).toHaveValue('perspective');
   await expect(speed).toHaveValue('3');
