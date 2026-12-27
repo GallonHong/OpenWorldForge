@@ -32,6 +32,8 @@ export interface FineTile {
   rgb: Uint32Array;
   textures?: (Uint32Array | undefined)[];
   profile?: Profile;
+  /** Do not blend a user's painted columns into an unedited skyline. */
+  edited?: Uint8Array;
   overflow?: boolean;
   shaded?: Uint32Array;
   size: number;
@@ -116,6 +118,11 @@ export function refine(
       else runs.push(a, b, tint);
     };
     const replace = (y: number, state: string) => {
+      if (!result.edited) {
+        result.edited = new Uint8Array(256);
+        result.size += result.edited.byteLength;
+      }
+      result.edited[i] = 1;
       while (p < col.length && col[p + 1]! < y) {
         emit(lo, col[p + 1]!, col[p + 2]!);
         p += 3;

@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { createViewport } from '@owf/viewport';
+import { horizonBytesPerFace } from '../../../../packages/viewport/src/horizon';
 import type { BrowserView } from '../../../../packages/client/src/world-browser/desktop';
 import type { SurfaceAtlas } from '../../../../packages/client/src/world-browser/surface-atlas';
 import {
@@ -26,6 +27,7 @@ const initial = {
   skipped: 0,
   reads: 0,
   stacked: 0,
+  editedColumns: 0,
   sides: 0,
   undersides: 0,
   highest: 0,
@@ -114,6 +116,7 @@ export function useWorldHorizon(
     const budget = options.budget * MiB;
     meshes.limit = Math.floor(budget * 0.12);
     meshes.trim();
+    // Keep the existing workload ceiling, including transient vertex buffers.
     const maxFaces = Math.min(80000, Math.floor((budget * 0.38) / (2 * 248)));
     const cx = Math.floor(view.center[0] / 16),
       cz = Math.floor(view.center[1] / 16);
@@ -194,7 +197,22 @@ export function useWorldHorizon(
             .sort((a, b) => a - b)
             .join(',');
           if (committed !== signature) {
-            viewer!.setHorizon(batch);
+            viewer!.setHorizon(batch, (x, z) =>
+              stopped
+                ? []
+                : meshes.bridge(
+                    x,
+                    z,
+                    cx,
+                    cz,
+                    options.radius,
+                    batch,
+                    layers!.tile,
+                    camera,
+                    options.automatic,
+                    maxFaces,
+                  ),
+            );
             committed = signature;
           }
           const s = layers!.stats,
@@ -208,7 +226,7 @@ export function useWorldHorizon(
             middleTriangles: middleFaces * 2,
             farTriangles: (faces - middleFaces) * 2,
             loaded: available.filter((t) => t.profile).length,
-            bytes: s.bytes + meshes.bytes + faces * 2 * 248,
+            bytes: s.bytes + meshes.bytes + faces * 2 * horizonBytesPerFace,
             pending: s.pending,
             missing: available.filter((t) => t.overflow).length,
             skipped,
@@ -216,11 +234,12 @@ export function useWorldHorizon(
             center: view!.center.join(','),
             pixels: Math.round(camera.pixels * 100) / 100,
             stacked: batch.reduce((n, t) => n + t.stacked, 0),
+            editedColumns: batch.reduce((n, t) => n + t.editedColumns, 0),
             sides: batch.reduce((n, t) => n + t.sides, 0),
             undersides: batch.reduce((n, t) => n + t.undersides, 0),
             highest: batch.length ? Math.max(...batch.map((t) => t.highest)) : 0,
             lowest: batch.length ? Math.min(...batch.map((t) => t.lowest)) : 0,
-            gpuEstimate: faces * 248,
+            gpuEstimate: faces * horizonBytesPerFace,
           };
           setStats((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
         }
@@ -229,6 +248,9 @@ export function useWorldHorizon(
           raf = requestAnimationFrame(() => schedule(true));
         }
       }
+      // Neighbor transitions already have a clipped handoff. Coalesce the
+      // editor's post-install refresh with this frame instead of submitting
+      // the same geometry from two consecutive React effects.
       raf = requestAnimationFrame(step);
     }
     trigger.current = () => {
@@ -293,6 +315,7 @@ export function HorizonControls({ horizon }: { horizon: ReturnType<typeof useWor
         data-near={s.near}
         data-center={s.center}
         data-stacked-columns={s.stacked}
+        data-edited-columns={s.editedColumns}
         data-side-faces={s.sides}
         data-under-faces={s.undersides}
         data-highest-y={s.highest}

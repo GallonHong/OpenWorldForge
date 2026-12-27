@@ -60,7 +60,7 @@ export function buildFaces(
   // same height in a 4x4 footprint, while retaining the original roof outlines.
   const shades = new Map<number, number>();
   function tint(i: number, y: number, c: number) {
-    if (!far) return c;
+    if (!far || tile.edited?.[i]) return c;
     const key = y * 16 + ((i & 15) >> 2) + ((i >> 6) << 2);
     const t = shades.get(key);
     if (t !== undefined) return t;
@@ -91,7 +91,8 @@ export function buildFaces(
         original = spans[at + 2]!;
       if (at === start[i] || spans[at - 2]! + 1 < lo)
         quads.push([X, lo, Z, 2, 1, 1, tint(i, lo, original)]);
-      if (far) while (at + 3 < end && spans[at + 1]! + 1 === spans[at + 3]) at += 3;
+      if (far && !tile.edited?.[i])
+        while (at + 3 < end && spans[at + 1]! + 1 === spans[at + 3]) at += 3;
       const hi = spans[at + 1]!,
         rgb = tint(i, hi, spans[at + 2]!);
       if (at + 3 === end || spans[at + 3]! > hi + 1) quads.push([X, hi, Z, 3, 1, 1, rgb]);
@@ -132,6 +133,7 @@ export interface HorizonEntry extends HorizonTile {
   level: WorldLevel;
   serial: number;
   stacked: number;
+  editedColumns: number;
   sides: number;
   undersides: number;
   highest: number;
@@ -146,6 +148,39 @@ export class WorldMeshes {
   private readonly recent = new Map<HorizonEntry, WeakRef<FineTile>>();
   bytes = 0;
   constructor(public limit = 8 * 1024 * 1024) {}
+  // Rebase only the overlap of the two footprints. Reuse processed tiles,
+  // adding at most the vacated 3×3 from the already decoded column cache.
+  bridge(
+    cx: number,
+    cz: number,
+    oldX: number,
+    oldZ: number,
+    radius: number,
+    previous: readonly HorizonEntry[],
+    lookup: Lookup,
+    camera: LayerCamera,
+    automatic: boolean,
+    maxFaces: number,
+  ) {
+    let left = maxFaces;
+    const out: HorizonEntry[] = [];
+    const include = (x: number, z: number, cached?: HorizonEntry) => {
+      const d = Math.max(Math.abs(x - cx), Math.abs(z - cz));
+      if (d <= 1 || d > radius || left <= 0) return;
+      const tile = lookup(x, z);
+      if (!tile?.profile) return;
+      // Never resurrect an evicted entry, e.g. after a source or pack change.
+      if (cached && this.entries.get(tile)?.entry !== cached) return;
+      const entry = cached ?? this.resolve(tile, lookup, camera, automatic);
+      if (!entry?.faces.length || entry.faces.length / 7 > left) return;
+      left -= entry.faces.length / 7;
+      out.push(entry);
+    };
+    for (let x = oldX - 1; x <= oldX + 1; x++)
+      for (let z = oldZ - 1; z <= oldZ + 1; z++) include(x, z);
+    for (const p of previous) include(Math.floor(p.x / 16), Math.floor(p.z / 16), p);
+    return out;
+  }
   trim() {
     while ((this.bytes > this.limit || this.recent.size > 4096) && this.recent.size) {
       const [entry, tile] = this.recent.entries().next().value!;
@@ -213,6 +248,7 @@ export class WorldMeshes {
       level,
       serial: ++this.serial,
       stacked,
+      editedColumns: tile.edited?.reduce((total, n) => total + n, 0) ?? 0,
       sides,
       undersides,
       highest,

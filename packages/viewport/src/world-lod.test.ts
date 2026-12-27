@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import * as T from 'three';
 import { refine } from '../../client/src/world-browser/world-profile';
 import { buildFaces, worldLevel, WorldMeshes, type LayerCamera } from './world-lod';
-import { horizonMesh, horizonPoint } from './horizon';
+import { horizonMesh, horizonPoint, handoffHorizon, horizonBytesPerFace } from './horizon';
 import { meanColor, topPattern } from './world-colors';
 import type { FineTile } from '../../client/src/world-browser/world-profile';
 
@@ -27,6 +27,67 @@ function bridge(x: number) {
   );
 }
 const camera: LayerCamera = { perspective: false, pixels: 8, eye: [0, 30, 0], target: [0, 0, 0] };
+it('跨负坐标迁移用新原点重建空出的 3×3，拒绝新窗口覆盖、换源、换层、修订或跳远', () => {
+  const cache = new WorldMeshes();
+  const tiles = [-3, -2, -1, 0, 1, 2, 3].map(bridge);
+  const lookup = (x: number, z: number) => (z === -1 ? tiles[x + 3] : undefined);
+  const previous = tiles
+    .filter((t) => Math.abs(t.x) > 1)
+    .map((t) => cache.resolve(t, lookup, camera, true)!);
+  const initial = { source: 's', dimension: 'overworld', revision: 1, center: [0, 0] as const };
+  const next = { ...initial, center: [-1, 0] as const };
+  const collect = (cx: number, cz: number) =>
+    cache.bridge(cx, cz, 0, 0, 4, previous, lookup, camera, true, 2000);
+  const carried = handoffHorizon(initial, next, collect);
+  expect(carried.map((v) => v.x).sort((a, b) => a - b)).toEqual([-48, 16, 32, 48]);
+  const origin = new T.Vector3(-17.5, 13, 7);
+  const mesh = horizonMesh(carried, origin);
+  const ray = new T.Raycaster(new T.Vector3(16.5, 20, -10).sub(origin), new T.Vector3(0, -1, 0));
+  expect(horizonPoint(mesh, ray, origin)).toEqual([16, 6, -10]);
+  expect(ray.intersectObject(mesh)).toHaveLength(0);
+  const bytes = Object.values(mesh.geometry.attributes).reduce(
+    (n, a) => n + a.array.byteLength,
+    mesh.geometry.index!.array.byteLength,
+  );
+  expect(bytes).toBe(carried.reduce((n, t) => n + (t.faces!.length / 7) * horizonBytesPerFace, 0));
+  for (const update of [
+    { source: 'new' },
+    { revision: 2 },
+    { dimension: 'nether' },
+    { center: [4, 0] as const },
+  ]) {
+    expect(handoffHorizon(initial, { ...next, ...update }, collect)).toEqual([]);
+  }
+  mesh.geometry.dispose();
+  mesh.material.dispose();
+});
+it('天际线保留一格改色的屋顶，撤销后恢复原颜色，不扩散到 4×4 相邻列', () => {
+  const original = bridge(0);
+  const source = original.profile!;
+  const bands: number[] = [];
+  for (let i = 0; i < 256; i++)
+    for (let p = source.start[i]!; p < source.start[i + 1]!; p += 3)
+      bands.push(i, source.spans[p]!, source.spans[p + 1]!, 1);
+  const input = {
+    chunkX: 0,
+    chunkZ: -1,
+    status: 'loaded' as const,
+    top: [...original.top],
+    blocks: Array(256).fill('stone'),
+    bands: Int32Array.from(bands),
+    profilePalette: ['air', 'stone'],
+  };
+  const color = (name: string) => (name === 'gold' ? 0xffff00 : 0x777777);
+  const edited = refine(input, color, undefined, [6, 6], new Map([[85, [[6, 'gold']]]]));
+  const restored = refine(input, color);
+  for (const tile of [edited, restored]) {
+    const faces = buildFaces(tile, () => undefined, 'skyline')!;
+    const patches = [];
+    for (let p = 0; p < faces.length; p += 7)
+      if (faces[p + 3] === 3 && faces[p + 6] === 0xffff00) patches.push([...faces.slice(p, p + 6)]);
+    expect(patches).toEqual(tile === edited ? [[5, 6, -11, 3, 1, 1]] : []);
+  }
+});
 it('跨零坐标连续高架保留桥下、水面、立面和底面，远景仅能定位', () => {
   const left = bridge(-1),
     right = bridge(0);

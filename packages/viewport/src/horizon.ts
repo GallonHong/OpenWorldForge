@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { pageGeometry } from './voxels';
 import type { DrawQuad } from './shapes';
-import type { XYZ } from '@owf/client';
+import type { VoxelPreview, XYZ } from '@owf/client';
 
 // Navigation-only chunk tops. Keep these outside the exact voxel scene graph,
 // selection bounds, LOD page statistics, CPU ray batches and shadow maps.
@@ -13,6 +13,51 @@ export type HorizonTile = {
   /** World-space voxel faces in DrawQuad order, final lane is packed RGB. */
   faces?: Int32Array;
 };
+
+type Handoff = {
+  source: string;
+  dimension: string;
+  revision: number;
+  center: readonly [number, number];
+};
+// Four positions and linear RGB values (3 floats each), six Uint32 indices.
+export const horizonBytesPerFace = 4 * 3 * 4 * 2 + 6 * 4;
+export function horizonWindow(world: VoxelPreview | null): Handoff | undefined {
+  const edit = world?.edit,
+    project = edit?.worldProject;
+  if (!edit || !project || edit.pending) return;
+  const { source, center } = project;
+  return {
+    source: source.sourceId,
+    dimension: 'dimension' in project ? String(project.dimension) : 'overworld',
+    revision: edit.revision,
+    center,
+  };
+}
+/** Only carry nearby, same-revision profiles. The caller rebuilds positions
+ * against the incoming anchor; no mesh-local offsets survive this transition. */
+export function handoffHorizon(
+  before: Handoff | undefined,
+  after: Handoff | undefined,
+  collect: ((cx: number, cz: number) => readonly HorizonTile[]) | undefined,
+) {
+  if (
+    !before ||
+    !after ||
+    !collect ||
+    before.source !== after.source ||
+    before.dimension !== after.dimension ||
+    before.revision !== after.revision
+  )
+    return [];
+  const [cx, cz] = after.center;
+  if (Math.max(Math.abs(cx - before.center[0]), Math.abs(cz - before.center[1])) > 2) return [];
+  return collect(cx, cz).filter(
+    (t) =>
+      t.faces &&
+      (Math.abs(Math.floor(t.x / 16) - cx) > 1 || Math.abs(Math.floor(t.z / 16) - cz) > 1),
+  );
+}
 
 export function horizonMesh(tiles: readonly HorizonTile[], origin: T.Vector3) {
   const colors: T.Color[] = [];
@@ -45,8 +90,12 @@ export function horizonMesh(tiles: readonly HorizonTile[], origin: T.Vector3) {
         color(faces[i + 6]!),
       ]);
   }
+  const geometry = pageGeometry(quads, colors);
+  // This shader needs no texture atlas, normals or editable surface ids.
+  // Mesh.raycast computes its face normal from vertex positions.
+  if (solid) for (const key of ['normal', 'surface', 'uv']) geometry.deleteAttribute(key);
   const mesh = new T.Mesh(
-    pageGeometry(quads, colors),
+    geometry,
     new T.MeshBasicMaterial({ vertexColors: true, depthWrite: solid }),
   );
   // A tall cached roof must never cover a real selectable face.

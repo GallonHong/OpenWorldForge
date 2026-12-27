@@ -3,11 +3,12 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { writeLodFixture } from './editor-lod-fixtures';
+import { verifyLodRoof } from './editor-lod-roof';
 
 const mib = 1024 * 1024;
 const p95 = (values: number[]) =>
   [...values].sort((a, b) => a - b)[Math.max(0, Math.ceil(0.95 * values.length) - 1)] ?? null;
-function peakNative() {
+function nativeUsage() {
   if (process.platform !== 'win32') return null;
   const target = resolve(process.env.CARGO_TARGET_DIR ?? 'target', 'release/openworldforge.exe');
   const result = execFileSync(
@@ -16,7 +17,13 @@ function peakNative() {
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      '$owned=@(Get-Process -Name openworldforge -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $env:OWF_VALIDATION_EXE});if($owned.Count -eq 1){$owned[0].PeakWorkingSet64}',
+      `$owned=@(Get-Process -Name openworldforge -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $env:OWF_VALIDATION_EXE})
+       if($owned.Count -eq 1){
+         $app=$owned[0]
+         $io=Get-CimInstance Win32_Process -Filter ("ProcessId="+$app.Id) -Property ReadTransferCount,WriteTransferCount -ErrorAction SilentlyContinue
+         $scratch=Get-ChildItem -LiteralPath $env:TEMP -File -Filter ("owf-world-"+$app.Id+"-*.tmp") -ErrorAction SilentlyContinue | Measure-Object Length -Sum
+         [pscustomobject]@{peak=$app.PeakWorkingSet64;read=$io.ReadTransferCount;written=$io.WriteTransferCount;stage=$scratch.Sum}|ConvertTo-Json -Compress
+       }`,
     ],
     {
       windowsHide: true,
@@ -25,7 +32,14 @@ function peakNative() {
       timeout: 10000,
     },
   );
-  return Number(result.trim()) || null;
+  return result.trim()
+    ? (JSON.parse(result) as {
+        peak: number;
+        read: number | null;
+        written: number | null;
+        stage: number | null;
+      })
+    : null;
 }
 const ticks = (page: Page, n = 2) =>
   page.evaluate(async (count) => {
@@ -105,12 +119,23 @@ export async function verifyEditorLodFlow(page: Page, root: string, only?: strin
       }
       raf = requestAnimationFrame(frame);
       const peaks = { cache: 0, projectedGpu: 0, hd: 0, missedLimit: 0 };
+      const actions: number[] = [];
+      let eventAt = 0;
+      const buttonClick = (event: MouseEvent) => {
+        const button = (event.target as Element)?.closest('button');
+        if (button?.textContent?.trim() === '进入三维') eventAt = performance.now();
+      };
+      document.addEventListener('click', buttonClick, true);
       const observer = new MutationObserver(() => {
         const stats = document.querySelector<HTMLElement>(
           '.wb-editing [data-stacked-columns]',
         )?.dataset;
         const hd = document.querySelector<HTMLElement>('[data-hd-bytes]')?.dataset;
         if (stats) {
+          if (eventAt && Number(stats.near) > 0) {
+            actions.push(Math.round(performance.now() - eventAt));
+            eventAt = 0;
+          }
           peaks.cache = Math.max(peaks.cache, Number(stats.cacheBytes));
           peaks.projectedGpu = Math.max(peaks.projectedGpu, Number(stats.gpuEstimate));
           if (Number(stats.cacheBytes) > Number(stats.cacheLimit)) peaks.missedLimit++;
@@ -121,15 +146,17 @@ export async function verifyEditorLodFlow(page: Page, root: string, only?: strin
         subtree: true,
         childList: true,
         attributes: true,
-        attributeFilter: ['data-cache-bytes', 'data-hd-bytes', 'data-gpu-estimate'],
+        attributeFilter: ['data-cache-bytes', 'data-hd-bytes', 'data-gpu-estimate', 'data-near'],
       });
       return {
         stop() {
           observer.disconnect();
+          document.removeEventListener('click', buttonClick, true);
           cancelAnimationFrame(raf);
           durations.sort((a, b) => a - b);
           return {
             ...peaks,
+            actions,
             frames: durations.length,
             frameP95: Math.round(durations[Math.ceil(durations.length * 0.95) - 1]!),
             worstFrameMs: Math.round(durations.at(-1)!),
@@ -262,6 +289,10 @@ export async function verifyEditorLodFlow(page: Page, root: string, only?: strin
     const measured = await monitor.evaluate((m) => m.stop());
     await monitor.dispose();
     expect(measured.missedLimit).toBe(0);
+    const native = nativeUsage();
+    const storage = await cdp
+      .send('Storage.getUsageAndQuota', { origin: new URL(page.url()).origin })
+      .catch(() => undefined);
     const summary = {
       kind,
       sourceBytes: fixture.bytes,
@@ -275,11 +306,17 @@ export async function verifyEditorLodFlow(page: Page, root: string, only?: strin
       warmReads,
       jumpMs: jumps,
       p95: p95(jumps),
+      eventToNearP95: p95(measured.actions),
       end,
       measured,
       heapPeak,
       arrayBufferPeak,
-      nativePeak: peakNative(),
+      nativePeak: native?.peak ?? null,
+      native,
+      profileBytes: storage?.usage ?? null,
+      indexedBytes:
+        storage?.usageBreakdown.find((part) => part.storageType === 'indexeddb')?.usage ?? null,
+      roof: await verifyLodRoof(page),
     };
     console.log('EditorLOD', JSON.stringify(summary));
     output.push(summary);
