@@ -16,7 +16,6 @@ import {
   ChevronRight,
   CirclePause,
   Clock3,
-  Clipboard,
   Combine,
   FolderPlus,
   Download,
@@ -44,6 +43,7 @@ import { SmartJob, explain, type SmartAction, type SmartCandidate } from './Smar
 import { SmartSurface, chip } from './SmartSurface';
 import { SmartGuide } from './SmartGuide';
 import { ArtworkPacks } from '../BlockArtwork';
+import { GrantPanel } from '../mcp/McpControls';
 import { PinBudget } from './PinBudget';
 import {
   entityReport,
@@ -54,9 +54,15 @@ import { BenchmarkWorkbench, BenchBar, useBenchmark } from './Benchmark';
 import './smart-studio.css';
 
 const kinds = { building: '建筑', unit: '店铺', space: '共用空间', object: '内饰', set: '组合' };
-type Props = { src: Snapshot; library: AssetLibraryStore; onClose: () => void; blind?: boolean };
+type Props = {
+  src: Snapshot;
+  library: AssetLibraryStore;
+  onClose: () => void;
+  blind?: boolean;
+  startMcp?: boolean;
+};
 
-export function SmartStudio({ src, library, onClose, blind }: Props) {
+export function SmartStudio({ src, library, onClose, blind, startMcp }: Props) {
   const job = useMemo(() => new SmartJob(src, library), [src, library]);
   const state = useSyncExternalStore(job.subscribe, job.getSnapshot);
   const { candidates, busy, revision, connection, stopped, undone, saved } = state;
@@ -72,6 +78,7 @@ export function SmartStudio({ src, library, onClose, blind }: Props) {
   const [logs, showLogs] = useState(false);
   const [ask, setAsk] = useState<'undo' | 'new'>();
   const [granting, grant] = useState(false);
+  const [mcpError, setMcpError] = useState('');
   const [feedback, say] = useState('');
   const list = useRef<HTMLDivElement>(null);
   const studio = useRef<HTMLDivElement>(null);
@@ -82,6 +89,8 @@ export function SmartStudio({ src, library, onClose, blind }: Props) {
   const training = src.mode === 'training';
   const legacyHint = legacyCopyHint(src);
   const packs = useContext(ArtworkPacks);
+  const latestPacks = useRef(packs);
+  latestPacks.current = packs;
   const grantText =
     (training
       ? '授权整个提取窗口，可调整候选和撤回本批，禁止入库。关闭工作台或停用 MCP 即撤权。'
@@ -114,8 +123,35 @@ export function SmartStudio({ src, library, onClose, blind }: Props) {
   for (let item = active; item; item = candidates.find((c) => c.id === item?.parent))
     lineage.unshift(item);
   useEffect(() => {
-    void job.open().catch((e) => say(explain(e)));
-    return () => job.close();
+    let live = true;
+    if (startMcp) grant(true);
+    void job
+      .open()
+      .then(async () => {
+        if (!live || !startMcp) return;
+        const ready = job.getSnapshot();
+        if (!ready.revision || ready.stopped || ready.undone || blind) {
+          setMcpError(
+            ready.stopped
+              ? '提取已暂停。请点「继续」再启用 MCP。'
+              : '提取 MCP 未启动。' + (ready.notice || '请先完成识别。'),
+          );
+          return;
+        }
+        await job.enableMcp(latestPacks.current);
+      })
+      .catch((e) => {
+        if (!live) return;
+        if (startMcp) setMcpError('提取 MCP 启用失败。' + explain(e));
+        else say(explain(e));
+      })
+      .finally(() => {
+        if (live) grant(false);
+      });
+    return () => {
+      live = false;
+      job.close();
+    };
   }, [job]);
   useEffect(() => say(''), [state.notice]);
   useEffect(() => {
@@ -228,28 +264,18 @@ export function SmartStudio({ src, library, onClose, blind }: Props) {
       void run(() => job.open(undefined, true));
     }
   }
-  async function copy(field: 'port' | 'secret') {
-    if (
-      !connection ||
-      job.getSnapshot().connection !== connection ||
-      connection.expiresAt <= Date.now()
-    )
-      return;
-    try {
-      await navigator.clipboard.writeText(String(connection[field]));
-      say(field === 'port' ? '已复制端口' : '已复制临时密钥，请仅提供给可信本机客户端');
-    } catch {
-      say('无法写入剪贴板，请检查系统权限');
-    }
-  }
   function toggleMcp() {
+    setMcpError('');
     if (connection) {
       job.disableMcp();
       say('MCP 已停用');
       return;
     }
     grant(true);
-    void run(() => job.enableMcp(packs)).finally(() => grant(false));
+    void job
+      .enableMcp(packs)
+      .catch((e) => setMcpError('提取 MCP 启用失败。' + explain(e)))
+      .finally(() => grant(false));
   }
   const all = visible.length > 0 && visible.every((c) => selected.includes(c.id));
   const checkedPending = pending.filter((c) => selected.includes(c.id)).length;
@@ -354,21 +380,20 @@ export function SmartStudio({ src, library, onClose, blind }: Props) {
               </span>
             </div>
           )}
+          {mcpError && !connection && (
+            <div role="alert" className="smart-row smart-grant">
+              {mcpError}
+            </div>
+          )}
+          {granting && !connection && (
+            <div role="status" className="smart-row smart-grant">
+              正在完成识别并启用提取 MCP…
+            </div>
+          )}
           {connection && (
             <div className="smart-row smart-grant">
-              <span className="smart-port" data-port={connection.port}>
-                本机端口 {connection.port}
-              </span>
-              <span>
-                授权至 {new Date(connection.expiresAt).toLocaleTimeString()} ·{grantText}
-              </span>
-              <span className="smart-space" />
-              <ToolButton label="复制端口" icon={Clipboard} onClick={() => void copy('port')} />
-              <ToolButton
-                label="复制临时密钥"
-                icon={Clipboard}
-                onClick={() => void copy('secret')}
-              />
+              <GrantPanel port={connection.port} compact />
+              <span>{grantText}</span>
             </div>
           )}
           <div className="smart-body" inert={bench.paused || !!bench.trial?.busy}>

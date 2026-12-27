@@ -290,6 +290,14 @@ export function CommandMenu({ label, items }: { label: string; items: MenuAction
       className="ui-menu"
       ref={holder}
       onKeyDown={handleKey}
+      onMouseDown={(e) => {
+        // WebKit blurs the focused item to the document body on a mouse
+        // press. Keep focus inside until the real click (or drag-away).
+        const target = (e.target as Element).closest('button');
+        if (e.button !== 0 || !target || target.disabled) return;
+        e.preventDefault();
+        target.focus({ preventScroll: true });
+      }}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
       }}

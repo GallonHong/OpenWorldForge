@@ -10,6 +10,7 @@ export {
 } from '@owf/client';
 export interface WorldPlannerProps {
   initial: PlanDocument;
+  startMcp?: boolean;
   library?: AssetLibraryStore;
   onPreview: (doc: PlanDocument) => Promise<PlanPreview>;
   onSave: (doc: PlanDocument) => void;

@@ -174,6 +174,7 @@ import {
   type Snapshot,
 } from '../../../packages/client/src/extraction';
 import { WorldPlanStudio, saveWorldPlan } from './world-planning/WorldPlanStudio';
+import { McpHub, McpShortcut, StudioBoundary } from './mcp/McpControls';
 import { worldPlanInput, type PlanDocument } from '@owf/client';
 import { PlanningPanel } from './PlanningPanel';
 import { DistrictRuntime } from './district-graph';
@@ -339,6 +340,9 @@ function App() {
   const [toolHost, setToolHost] = useState<HTMLDivElement | null>(null);
   const { visible: sidebar, toggle: toggleSidebar } = workspace;
   const [dialog, setDialog] = useState<DialogName>();
+  const [mcpHub, setMcpHub] = useState(false);
+  const [mcpStart, setMcpStart] = useState<'planning' | 'extraction'>();
+  const mcpRequest = useRef(0);
   const [extracted, setExtracted] = useState<Snapshot>();
   const [smart, setSmart] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -709,20 +713,85 @@ function App() {
     }
   }
 
+  const studioBlock = !desktop
+    ? connection?.source === 'fixture'
+      ? '当前是浏览器预览。请用 pnpm dev 启动 OWF 桌面版。'
+      : '桌面引擎尚未连接。请等待启动完成或重新连接。'
+    : pending
+      ? '请先应用或取消当前修改预览。'
+      : selection.checking || picked.busy
+        ? '正在检查选区。请等待完成或取消选区操作。'
+        : busy
+          ? '正在处理当前工程。请等操作完成后重试。'
+          : dialog
+            ? '请先返回并关闭「' + dialog + '」，再切换工作台。'
+            : undefined;
+  const mcpFrame = annotation ? picked.frame : undefined;
+  const extractionBlock =
+    !edit || !world
+      ? '请先打开含方块的工程或存档，或用下方示例试用。'
+      : overlay
+        ? '请先进入可编辑的三维视口，再框选要提取的范围。'
+        : !world.data.pages.length
+          ? '当前没有可见方块。先放置方块或打开已有建筑，再框选。'
+          : annotation && (picked.stale || picked.firstCorner)
+            ? '请先完成框选或刷新已变化的选区。'
+            : annotation
+              ? !mcpFrame || !picked.count
+                ? '请先在主视口框选建筑或打点选中目标。'
+                : undefined
+              : !activeBox
+                ? '请先在三维视口按 B 框选要提取的范围。'
+                : undefined;
+  function openMcp() {
+    viewer.current?.setSpectator(false);
+    setMcpHub(true);
+  }
+  function closeMcp() {
+    mcpRequest.current++;
+    setMcpHub(false);
+  }
+  function studioFailure(name: string, reason: string) {
+    closeMcp();
+    setMcpStart(undefined);
+    setPlanDirty(false);
+    setDialog(undefined);
+    setExtracted(undefined);
+    setLoadError(name + '未能打开。请重试。' + reason);
+  }
   function openStudio(
     name: '浏览完整世界' | '世界规划' | '选址与智能放置' | '导出新结构' | '街区生成图',
+    startMcp = false,
   ) {
-    if (busy || pending || selection.checking) return;
-    viewer.current?.cancelBuildStroke();
-    setLoadError('');
-    if (name === '浏览完整世界') {
-      if (browser?.mode === '3d' && showMap.current) showMap.current();
-      else openBrowser();
-    } else setDialog(name);
+    const detached = workspace.floating.get('studio-' + name);
+    if (detached) {
+      detached.focus();
+      setNotice(name + '已在独立窗口打开，可通过「窗口」收回。');
+      return;
+    }
+    if (studioBlock) {
+      setLoadError(name + '未打开。' + studioBlock);
+      return;
+    }
+    try {
+      viewer.current?.cancelBuildStroke();
+      viewer.current?.setSpectator(false);
+      setLoadError('');
+      if (name === '浏览完整世界') {
+        if (browser?.mode === '3d' && showMap.current) showMap.current();
+        else openBrowser();
+      } else {
+        setMcpStart(startMcp ? 'planning' : undefined);
+        setDialog(name);
+      }
+    } catch (e) {
+      studioFailure(name, String(e));
+    }
   }
-  function inspectBuilding(src: Snapshot, automatic = false) {
-    setSmart(automatic);
+  function inspectBuilding(src: Snapshot, automatic = false, startMcp = false) {
     sourceBlocks(src);
+    setSmart(automatic);
+    setMcpStart(startMcp ? 'extraction' : undefined);
     viewer.current?.cancelBuildStroke();
     setLibraryOpen(false);
     setExtracted(src);
@@ -740,6 +809,31 @@ function App() {
       new TextEncoder().encode(JSON.stringify([input.name, project])),
     );
     return src;
+  }
+  async function authorizeMcp(kind: 'planning' | 'extraction' | 'sample') {
+    if (studioBlock) throw Error(studioBlock);
+    if (kind === 'planning') {
+      closeMcp();
+      openStudio('世界规划', true);
+      return;
+    }
+    if (kind === 'extraction' && extractionBlock) throw Error(extractionBlock);
+    const turn = ++mcpRequest.current;
+    const src =
+      kind === 'sample'
+        ? recognitionSample('shops')
+        : mcpFrame
+          ? mcpFrame.src
+          : activeBox &&
+            (await currentSnapshot(
+              selection.selected?.spec ??
+                selectionStep(undefined, null, activeBox, 'replace', false),
+            ));
+    if (turn !== mcpRequest.current) return;
+    if (!src || !src.cells.some(([, id]) => id > 0))
+      throw Error('选区内没有实心方块，请重新框选。');
+    inspectBuilding(src, true, true);
+    closeMcp();
   }
   async function inspectNearbyObject() {
     if (!world || !edit || !activeBox || busy || pending || selection.checking) return;
@@ -777,6 +871,7 @@ function App() {
     }
   }
   function closeExtraction() {
+    setMcpStart(undefined);
     setDialog(undefined);
     setExtracted(undefined);
   }
@@ -1692,7 +1787,16 @@ function App() {
   // state. A passive effect can still be handling the previous frame on slow WebView2.
   useLayoutEffect(() => {
     function keydown(e: KeyboardEvent) {
-      if (!ready || dialog || saved || context || e.isComposing || e.repeat || e.defaultPrevented)
+      if (
+        !ready ||
+        dialog ||
+        mcpHub ||
+        saved ||
+        context ||
+        e.isComposing ||
+        e.repeat ||
+        e.defaultPrevented
+      )
         return;
       if (overlay) {
         if (e.code === 'Escape' && !busy) {
@@ -2067,13 +2171,9 @@ function App() {
                       run: () => openStudio('街区生成图'),
                       disabled: busy || !edit || !!pending,
                     },
-                    {
-                      label: '世界规划…',
-                      run: () => openStudio('世界规划'),
-                      disabled: busy || !!pending,
-                    },
                   ]
                 : []),
+              { label: '世界规划…', run: () => openStudio('世界规划') },
               { label: '键盘与鼠标…', run: () => setDialog('视口与按键') },
             ]}
           />
@@ -2177,6 +2277,7 @@ function App() {
               { label: '关于 OpenWorldForge', run: () => setDialog('运行信息') },
             ]}
           />
+          <McpShortcut open={openMcp} />
         </nav>
         <span className="doc-title">
           <Layers />
@@ -3178,6 +3279,7 @@ function App() {
         />
         <Separator />
         <ToolButton label="运行信息" icon={SquareTerminal} onClick={() => setDialog('运行信息')} />
+        <McpShortcut open={openMcp} footer />
         <Separator />
         {ready && connection && (
           <span className="stats">
@@ -3424,32 +3526,79 @@ function App() {
           ]}
         />
       )}
+      {mcpHub && (
+        <StudioBoundary
+          onFailure={(text) => {
+            closeMcp();
+            setLoadError('MCP 连接面板未打开。' + text);
+          }}
+        >
+          <McpHub
+            close={closeMcp}
+            blocked={studioBlock}
+            extraction={extractionBlock}
+            description={
+              mcpFrame
+                ? '授权当前观察范围（含选区周边） ' +
+                  mcpFrame.bounds.map((p) => p.join(', ')).join(' 至 ')
+                : activeBox
+                  ? '当前选区 ' + activeBox.min.join(', ') + ' 至 ' + activeBox.max.join(', ')
+                  : undefined
+            }
+            authorize={authorizeMcp}
+            choose={
+              edit && world?.data.pages.length && !overlay
+                ? () => {
+                    closeMcp();
+                    startSelection('visible');
+                  }
+                : undefined
+            }
+            workspace={
+              dialog &&
+              workspace.floating.get(
+                'studio-' + (dialog === '单栋提取' ? '智能识别工作台' : dialog),
+              )
+            }
+          />
+        </StudioBoundary>
+      )}
       {dialog === '单栋提取' && extracted ? (
-        <ArtworkPacks.Provider value={activePacks}>
-          <ExtractionStudio
-            src={extracted}
-            library={libraryStore.current ?? undefined}
-            smart={smart}
-            onClose={closeExtraction}
-            onOpen={openExtractedCopy}
-            onStore={async (name, bytes) => {
-              if (!libraryStore.current) throw new Error('素材库不可用');
-              await libraryStore.current.addAsset({ name, bytes, tags: ['建筑提取'] });
-            }}
-          />
-        </ArtworkPacks.Provider>
+        <StudioBoundary
+          key="extraction"
+          onFailure={(text) => studioFailure('智能识别工作台', text)}
+        >
+          <ArtworkPacks.Provider value={activePacks}>
+            <ExtractionStudio
+              src={extracted}
+              startMcp={mcpStart === 'extraction'}
+              library={libraryStore.current ?? undefined}
+              smart={smart}
+              onClose={closeExtraction}
+              onOpen={openExtractedCopy}
+              onStore={async (name, bytes) => {
+                if (!libraryStore.current) throw new Error('素材库不可用');
+                await libraryStore.current.addAsset({ name, bytes, tags: ['建筑提取'] });
+              }}
+            />
+          </ArtworkPacks.Provider>
+        </StudioBoundary>
       ) : dialog === '世界规划' ? (
-        <ArtworkPacks.Provider value={activePacks}>
-          <WorldPlanStudio
-            library={libraryStore.current ?? undefined}
-            onClose={() => {
-              setPlanDirty(false);
-              setDialog(undefined);
-            }}
-            onCopy={openPlanCopy}
-            onDirty={setPlanDirty}
-          />
-        </ArtworkPacks.Provider>
+        <StudioBoundary key="planning" onFailure={(text) => studioFailure('世界规划', text)}>
+          <ArtworkPacks.Provider value={activePacks}>
+            <WorldPlanStudio
+              startMcp={mcpStart === 'planning'}
+              library={libraryStore.current ?? undefined}
+              onClose={() => {
+                setMcpStart(undefined);
+                setPlanDirty(false);
+                setDialog(undefined);
+              }}
+              onCopy={openPlanCopy}
+              onDirty={setPlanDirty}
+            />
+          </ArtworkPacks.Provider>
+        </StudioBoundary>
       ) : dialog === '保存世界工程' && edit?.worldProject && world ? (
         <ProjectSave
           input={world.input}

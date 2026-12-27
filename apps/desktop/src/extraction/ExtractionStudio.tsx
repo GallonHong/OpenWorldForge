@@ -56,11 +56,20 @@ type Props = {
   src: Snapshot;
   library?: AssetLibraryStore;
   smart?: boolean;
+  startMcp?: boolean;
   onClose: () => void;
   onStore: (name: string, bytes: Uint8Array) => Promise<void>;
   onOpen: (file: File) => Promise<void>;
 };
-export function ExtractionStudio({ src, onClose, onStore, onOpen, smart = false, library }: Props) {
+export function ExtractionStudio({
+  src,
+  onClose,
+  onStore,
+  onOpen,
+  smart = false,
+  library,
+  startMcp,
+}: Props) {
   const direct = smart || !!src.geometry;
   const legacyHint = legacyCopyHint(src);
   const [recognizing, setRecognizing] = useState(direct);
@@ -258,6 +267,7 @@ export function ExtractionStudio({ src, onClose, onStore, onOpen, smart = false,
     return (
       <SmartStudio
         src={src}
+        startMcp={startMcp}
         library={library}
         blind={blind}
         onClose={

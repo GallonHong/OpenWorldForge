@@ -264,10 +264,12 @@ function PlanScene({
 
 export function WorldPlanStudio({
   library,
+  startMcp,
   onClose,
   onCopy,
   onDirty,
 }: {
+  startMcp?: boolean;
   onClose: () => void;
   onCopy: (doc: PlanDocument) => Promise<void>;
   library?: AssetLibraryStore;
@@ -287,6 +289,7 @@ export function WorldPlanStudio({
     <>
       <WorldPlanner
         initial={initial.doc}
+        startMcp={startMcp && !initial.warning}
         library={library}
         onDirty={onDirty}
         onClose={onClose}
@@ -330,6 +333,7 @@ export function WorldPlanStudio({
       {warning && (
         <Dialog title="世界规划草稿" onClose={() => setWarning(undefined)}>
           {warning}
+          {startMcp && <p>规划 MCP 尚未启用。核对当前草稿后，可在「规划 MCP」中手动启用。</p>}
         </Dialog>
       )}
       {model && <PlanScene model={model} close={() => setModel(undefined)} copy={onCopy} />}

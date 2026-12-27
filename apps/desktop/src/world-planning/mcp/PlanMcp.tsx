@@ -1,6 +1,7 @@
-import { useContext, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { Clipboard, Plug, Unplug, X } from 'lucide-react';
+import { Plug, RefreshCw, Unplug, X } from 'lucide-react';
+import { GrantPanel } from '../../mcp/McpControls';
 import { ToolButton } from '@owf/ui';
 import type { PlanDocument, PlanPreview, PackSource } from '@owf/client';
 import { ArtworkPacks } from '../../BlockArtwork';
@@ -18,7 +19,13 @@ export interface PlanPanel {
   undo: () => void;
 }
 
-export function PlanMcp(props: PlanPanel) {
+export function PlanMcp(
+  props: PlanPanel & {
+    startMcp?: boolean;
+    previewError?: string;
+    retryPreview: () => void;
+  },
+) {
   const packs = useContext(ArtworkPacks);
   const dialog = useRef<HTMLDialogElement>(null);
   const state = useRef(props);
@@ -32,6 +39,40 @@ export function PlanMcp(props: PlanPanel) {
   const [working, setWorking] = useState(false);
   const [info, setInfo] = useState<Connection['info']>();
   const [status, setStatus] = useState('');
+  const [queued, setQueued] = useState(!!props.startMcp);
+  const [visible, setVisible] = useState(false);
+  const [dialogError, setDialogError] = useState('');
+  const blocked = props.previewError
+    ? '规划预览失败。' + props.previewError
+    : props.disabled
+      ? '请先完成当前绘制、试排或预览，再返回规划地图。'
+      : selected && props.selection === undefined
+        ? '请先选择一个分区，或关闭范围限制。'
+        : !props.preview
+          ? '正在生成规划预览…'
+          : '';
+  function show() {
+    const pane = dialog.current;
+    if (!pane) return;
+    try {
+      if (!pane.open) pane.showModal();
+      setVisible(true);
+      setDialogError('');
+    } catch {
+      setDialogError('授权面板打开失败，请重新点击「规划 MCP」。');
+      setQueued(false);
+    }
+  }
+  useEffect(() => {
+    // Wait for the parent world-planning dialog to enter the top layer.
+    if (!props.startMcp) return;
+    const timer = window.setTimeout(show, 0);
+    return () => window.clearTimeout(timer);
+  }, [props.startMcp]);
+  useEffect(() => {
+    if (!queued || !visible || !dialog.current?.open || blocked || working || live.current) return;
+    void connect();
+  }, [queued, visible, blocked, working, props.preview]);
   function stop(reason: string) {
     const active = live.current;
     live.current = null;
@@ -63,24 +104,20 @@ export function PlanMcp(props: PlanPanel) {
     [],
   );
   async function connect() {
-    if (
-      live.current ||
-      props.disabled ||
-      !props.preview ||
-      (selected && props.selection === undefined)
-    )
-      return;
+    if (live.current || blocked || !dialog.current?.open) return;
+    setQueued(false);
     setWorking(true);
     setStatus('');
     const region = selected ? props.selection : undefined;
-    const session = new PlanningSession(() => state.current, write, setStatus, undefined, region);
-    live.current = { session, selected: region };
+    let session: PlanningSession | undefined;
     try {
+      session = new PlanningSession(() => state.current, write, setStatus, undefined, region);
+      live.current = { session, selected: region };
       const connection = await openDesktopMcp(
         session.batchId,
         session.call,
         () => {
-          if (live.current?.session === session) stop('授权已过期或被其他工作台替换');
+          if (live.current?.session === session) stop('授权已撤销或过期，请重新启用。');
         },
         write ? 'planning-draft' : 'planning-preview',
       );
@@ -92,35 +129,41 @@ export function PlanMcp(props: PlanPanel) {
       setInfo(connection.info);
       setWorking(false);
       setStatus('本机连接已启用');
-    } catch {
-      if (live.current?.session === session) stop('连接失败，请在桌面版检查规划服务');
-    }
-  }
-  async function copy(secret: boolean) {
-    if (!info || Date.now() >= info.expiresAt) return;
-    try {
-      await navigator.clipboard.writeText(secret ? info.secret : String(info.port));
-      setStatus(secret ? '已复制临时密钥，仅供可信本机客户端使用' : '已复制端口');
-    } catch {
-      setStatus('无法写入剪贴板，请检查系统权限');
+    } catch (e) {
+      if (!session || live.current?.session === session)
+        stop(
+          '规划 MCP 启用失败，请检查桌面服务并重试。' +
+            (e instanceof Error ? e.message : String(e)),
+        );
     }
   }
   return (
     <>
       <ToolButton
-        compact
         icon={info ? Unplug : Plug}
         label="规划 MCP"
         active={!!info}
         title={info ? '本机规划授权中，打开可撤销' : '配置本机规划工具'}
-        onClick={() => dialog.current?.showModal()}
+        onClick={show}
       />
+      {dialogError && (
+        <span className="wp-warning" role="alert">
+          {dialogError}
+        </span>
+      )}
       <dialog
         ref={dialog}
         className="wp-mcp"
         aria-label="规划 MCP 授权"
         onKeyDown={(e) => e.stopPropagation()}
         onCancel={(e) => e.stopPropagation()}
+        onClose={() => {
+          // Moving a detachable studio closes and immediately reopens its dialogs.
+          if (dialog.current?.open) return;
+          setQueued(false);
+          setVisible(false);
+          if (live.current && !live.current.connection) stop('已取消启用。');
+        }}
       >
         <div className="wp-mcp-row">
           <strong>规划 MCP</strong>
@@ -143,6 +186,7 @@ export function PlanMcp(props: PlanPanel) {
             type="checkbox"
             checked={write}
             onChange={(e) => {
+              setQueued(false);
               if (live.current) stop('权限已变化，旧授权已撤销');
               setWrite(e.target.checked);
             }}
@@ -155,6 +199,7 @@ export function PlanMcp(props: PlanPanel) {
             checked={selected}
             disabled={!selected && props.selection === undefined}
             onChange={(e) => {
+              setQueued(false);
               if (live.current) stop('范围已变化，旧授权已撤销');
               setSelected(e.target.checked);
             }}
@@ -173,33 +218,15 @@ export function PlanMcp(props: PlanPanel) {
           <br />
           OWF_MCP_MODE=planning
         </code>
-        {info && (
-          <>
-            <div className="wp-mcp-row" data-plan-port={info.port}>
-              <span>
-                本机端口 {info.port} · 有效至 {new Date(info.expiresAt).toLocaleTimeString()}
-              </span>
-            </div>
-            <div className="wp-mcp-row">
-              <ToolButton
-                icon={Clipboard}
-                label="复制端口"
-                title="OWF_MCP_PORT"
-                onClick={() => void copy(false)}
-              />
-              <ToolButton
-                icon={Clipboard}
-                label="复制临时密钥"
-                title="OWF_MCP_TOKEN"
-                onClick={() => void copy(true)}
-              />
-            </div>
-          </>
+        {info && <GrantPanel port={info.port} />}
+        {!info && props.previewError && (
+          <ToolButton label="重试预览" icon={RefreshCw} onClick={props.retryPreview} />
         )}
         <div className="wp-mcp-row">
           <span role="status">
-            {status ||
-              (!props.preview ? '请等待当前规划预览完成' : write ? '可应用到独立草稿' : '仅预览')}
+            {working
+              ? '正在启用规划 MCP…'
+              : (!info && blocked) || status || (write ? '可应用到独立草稿' : '仅预览')}
           </span>
           {info ? (
             <ToolButton icon={Unplug} label="撤销规划授权" onClick={() => stop('规划授权已撤销')} />
@@ -207,12 +234,7 @@ export function PlanMcp(props: PlanPanel) {
             <ToolButton
               icon={Plug}
               label="启用规划 MCP"
-              disabled={
-                working ||
-                props.disabled ||
-                !props.preview ||
-                (selected && props.selection === undefined)
-              }
+              disabled={working || !!blocked}
               onClick={() => void connect()}
             />
           )}

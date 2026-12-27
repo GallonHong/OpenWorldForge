@@ -3,6 +3,7 @@ import {
   extractionRequest as invoke,
 } from '../../../../packages/client/src/extraction/desktop';
 import type { PackSource, XYZ } from '@owf/client';
+import { reportMcp, type McpCredentials } from '../mcp/access';
 import {
   captureSnapshot,
   capturePng,
@@ -68,7 +69,7 @@ type Message<A> = {
   cancelled?: boolean;
 };
 export type Connection = {
-  info: { port: number; secret: string; expiresAt: number };
+  info: McpCredentials;
   close: () => void;
 };
 type LastFrame = {
@@ -484,13 +485,20 @@ export async function openDesktopMcp<A>(
   const secret = (crypto.randomUUID() + crypto.randomUUID()).replaceAll('-', '');
   const pending = new Map<number, AbortController>();
   let closed = false;
+  let status: ReturnType<typeof reportMcp> | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  function close(native = false) {
+    if (closed) return;
+    closed = true;
+    status?.ended();
+    clearTimeout(timeout);
+    pending.forEach((c) => c.abort());
+    if (!native) void invoke('extraction_mcp_close', { scope }).catch(() => {});
+  }
   channel.onmessage = (msg) => {
     if (closed || scope !== msg.scope) return;
     if (msg.name === '__revoked__') {
-      closed = true;
-      clearTimeout(timeout);
-      pending.forEach((c) => c.abort());
+      close(true);
       expire();
       return;
     }
@@ -499,6 +507,7 @@ export async function openDesktopMcp<A>(
       return;
     }
     if (msg.deadline <= Date.now()) return;
+    status?.received();
     const ctrl = new AbortController();
     pending.set(msg.id, ctrl);
     const timer = setTimeout(() => ctrl.abort(), msg.deadline - Date.now());
@@ -521,22 +530,29 @@ export async function openDesktopMcp<A>(
   const { port, expiresAt } = await invoke<{ port: number; expiresAt: number }>(
     'extraction_mcp_open',
     { scope, secret, channel, batchId, ...(domain ? { domain } : {}) },
-  );
-  if (!closed)
-    timeout = setTimeout(
-      () => {
-        if (!closed) expire();
-      },
-      Math.max(0, expiresAt - Date.now()),
-    );
-  return {
-    info: { port, expiresAt, secret },
-    close() {
-      if (closed) return;
-      closed = true;
-      clearTimeout(timeout);
-      pending.forEach((c) => c.abort());
-      void invoke('extraction_mcp_close', { scope }).catch(() => {});
-    },
+  ).catch((e: unknown) => {
+    close();
+    const reason = e instanceof Error ? e.message : String(e);
+    throw Error(reason.replaceAll(secret, '***').replaceAll(scope, '***').slice(0, 300));
+  });
+  if (closed) throw Error('授权已撤销，请重新启用 MCP。');
+  if (
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535 ||
+    !Number.isSafeInteger(expiresAt) ||
+    expiresAt <= Date.now()
+  ) {
+    close();
+    throw Error('本机端口或授权期限无效，请重新启用 MCP。');
+  }
+  const info = { port, expiresAt, secret };
+  const revoke = () => {
+    if (closed) return;
+    close();
+    expire();
   };
+  status = reportMcp(domain ?? 'extraction', info, revoke);
+  timeout = setTimeout(revoke, expiresAt - Date.now());
+  return { info, close: () => close() };
 }

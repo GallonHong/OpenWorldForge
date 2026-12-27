@@ -1,0 +1,148 @@
+.ui-workspace .mcp-shortcut {
+  color: var(--ui-text);
+  flex: none;
+  white-space: nowrap;
+  gap: 5px;
+}
+.ui-workspace .mcp-shortcut.is-live,
+.mcp-port {
+  color: var(--ui-ok);
+}
+.mcp-shortcut.is-live em {
+  background: var(--ui-ok);
+}
+.ui-workspace > header .mcp-shortcut {
+  height: 26px;
+  margin-inline-start: 4px;
+  padding-inline: 8px;
+}
+.mcp-status {
+  color: var(--ui-muted);
+  font-size: var(--ui-small);
+}
+.is-live .mcp-status {
+  color: inherit;
+}
+.ui-dialog:has(.mcp-hub) {
+  width: min(530px, calc(100vw - 24px));
+}
+.mcp-hub,
+.mcp-parameters {
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+  line-height: 1.55;
+  font-size: var(--ui-small);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.mcp-hub > section {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  background: var(--ui-bar);
+  border: 1px solid var(--ui-edge);
+  border-radius: var(--ui-radius);
+}
+.mcp-hub h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ui-bright);
+  margin: 0;
+  font-size: 14px;
+}
+.mcp-hub h3 svg {
+  width: 17px;
+  height: 17px;
+  color: var(--ui-accent);
+}
+.mcp-hub p,
+.mcp-parameters p {
+  color: var(--ui-muted);
+  margin: 0;
+}
+.mcp-hub .mcp-reason,
+.mcp-hub [role='alert'] {
+  color: var(--ui-warn, #ffd16d);
+}
+.mcp-hub .ui-tool {
+  justify-self: start;
+}
+.mcp-hub .ui-tool[aria-label^='启用']:enabled {
+  color: white;
+  background: var(--ui-selected);
+}
+.mcp-status-line,
+.mcp-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.mcp-parameters {
+  user-select: text;
+  gap: 6px;
+}
+.mcp-parameters code {
+  display: block;
+  background: var(--ui-field);
+  padding: 5px;
+  overflow-wrap: anywhere;
+}
+.mcp-parameters summary {
+  cursor: pointer;
+  color: var(--ui-accent);
+}
+.mcp-parameters input {
+  width: 100%;
+  min-width: 0;
+  font-family: monospace;
+}
+.mcp-parameters.compact {
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+  align-items: center;
+  gap: 6px 14px;
+}
+.smart-grant:has(.mcp-parameters) {
+  max-height: min(32dvh, 260px);
+  overflow: auto;
+  white-space: normal;
+}
+.mcp-parameters.compact details[open] {
+  width: 100%;
+}
+@media (max-width: 1040px) {
+  .ui-workspace > footer .stats code {
+    display: none;
+  }
+  .ui-workspace > footer {
+    gap: 3px;
+  }
+  .ui-workspace > footer .ui-tool {
+    padding-inline: 5px;
+  }
+}
+@media (max-width: 850px) {
+  .ui-workspace > header .mcp-shortcut svg,
+  .mcp-shortcut:not(.is-live) .mcp-status {
+    display: none;
+  }
+  .ui-workspace > footer .mcp-shortcut {
+    padding-inline: 5px;
+  }
+}
+@media (max-width: 720px) {
+  .ui-workspace > footer .mcp-status,
+  .ui-workspace > footer .mcp-shortcut em {
+    display: none;
+  }
+}
+@media (max-width: 490px) {
+  .ui-workspace > header .mcp-shortcut {
+    margin: 0;
+    padding-inline: 4px;
+  }
+}

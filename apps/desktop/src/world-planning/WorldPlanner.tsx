@@ -60,6 +60,7 @@ type Result = { doc: PlanDocument; preview?: PlanPreview; error?: string };
 
 export function WorldPlanner({
   initial,
+  startMcp,
   library,
   onPreview,
   onSave,
@@ -152,6 +153,11 @@ export function WorldPlanner({
 
   useEffect(() => {
     let live = true;
+    const watchdog = window.setTimeout(() => {
+      if (!live) return;
+      live = false;
+      setResult({ doc, error: '等待地形预览超时，请重试预览或重新打开世界规划。' });
+    }, 30000);
     const timer = window.setTimeout(async () => {
       try {
         const sample = await onPreview(doc);
@@ -159,10 +165,13 @@ export function WorldPlanner({
         if (live) setResult({ doc, preview: sample });
       } catch (reason) {
         if (live) setResult({ doc, error: String(reason) });
+      } finally {
+        window.clearTimeout(watchdog);
       }
     }, 120);
     return () => {
       live = false;
+      window.clearTimeout(watchdog);
       window.clearTimeout(timer);
     };
   }, [doc, onPreview, retry]);
@@ -467,6 +476,12 @@ export function WorldPlanner({
             />
             <div className="wp-push" />
             <PlanMcp
+              startMcp={startMcp}
+              previewError={previewError || current?.error}
+              retryPreview={() => {
+                setResult(undefined);
+                setRetry((n) => n + 1);
+              }}
               doc={doc}
               preview={preview}
               selection={selection}
