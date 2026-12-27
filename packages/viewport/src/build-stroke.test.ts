@@ -4,6 +4,7 @@ import type { VoxelPreview, XYZ } from '@owf/client';
 import { interpolateLine3 } from '../../client/src/free-build/gesture';
 import { buildTarget, lockedCell } from './build-stroke';
 import { createViewport, type Workplane } from './index';
+import { buildPreset, defaultInputSettings, saveInputSettings } from './input-settings';
 
 const spec: Workplane = { min: [-16, 60, -16], max: [15, 75, 15], planeY: 64 };
 const world: VoxelPreview = {
@@ -45,10 +46,16 @@ vi.mock('three', async (original) => {
 let view: ReturnType<typeof createViewport>;
 afterEach(() => {
   view?.dispose();
+  if (typeof localStorage !== 'undefined') saveInputSettings(defaultInputSettings());
   vi.unstubAllGlobals();
 });
 function setup(input = world) {
   const doc = new EventTarget();
+  vi.stubGlobal(
+    'requestAnimationFrame',
+    vi.fn(() => 14),
+  );
+  vi.stubGlobal('localStorage', { setItem: vi.fn() });
   vi.stubGlobal('window', Object.assign(new EventTarget(), { devicePixelRatio: 1 }));
   vi.stubGlobal('document', doc);
   vi.stubGlobal('cancelAnimationFrame', vi.fn());
@@ -98,6 +105,11 @@ function setup(input = world) {
   } as unknown as HTMLCanvasElement;
   const callbacks = {
     onBuildStart: vi.fn(),
+    onBuildSlot: vi.fn(),
+    onBuildRotate: vi.fn(),
+    onContextMenu: vi.fn(),
+    onTerrainStroke: vi.fn(),
+    onSpectator: vi.fn(),
     onBuildStroke: vi.fn(),
     onBuildHover: vi.fn(),
     onBuildSample: vi.fn(),
@@ -120,6 +132,7 @@ function setup(input = world) {
     button = 0,
     shiftKey = false,
     buttons = type === 'pointerup' ? 0 : [1, 4, 2][button],
+    mods: { altKey?: boolean; ctrlKey?: boolean } = {},
   ) {
     const e = Object.assign(new Event(type, { cancelable: true }), {
       pointerId: 1,
@@ -132,6 +145,7 @@ function setup(input = world) {
       button,
       buttons,
       shiftKey,
+      ...mods,
     });
     let stopped = false;
     const stop = e.stopImmediatePropagation.bind(e);
@@ -142,7 +156,12 @@ function setup(input = world) {
     capture.dispatchEvent(e);
     if (!stopped) bubble.dispatchEvent(e);
   }
-  return { ...callbacks, pointer };
+  function key(code: string, type = 'keydown') {
+    const event = Object.assign(new Event(type, { cancelable: true }), { code });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+  return { ...callbacks, pointer, key };
 }
 
 it('locks every face to its adjacent layer and erases inside the surface', () => {
@@ -249,6 +268,8 @@ it('preserves right-button flight and never writes during flight', () => {
   const { pointer, onFlight, onBuildStroke } = setup();
   view.setView('perspective');
   pointer('pointerdown', 400, 300, 2);
+  expect(onFlight).not.toHaveBeenCalled();
+  pointer('pointermove', 410, 300, 2);
   expect(onFlight).toHaveBeenCalledWith(true);
   pointer('pointerdown', 400, 300, 0, false, 3);
   pointer('pointerup', 400, 300, 2);
@@ -270,4 +291,107 @@ it('rejects a drag across the project boundary, and disables building during a p
   pointer('pointerdown', 383);
   pointer('pointerup', 383);
   expect(onBuildStroke).not.toHaveBeenCalled();
+});
+it('uses the MC build preset independently and does not place after movement, look or a modifier menu', () => {
+  const { pointer, key, onBuildStroke, onContextMenu } = setup(stone);
+  saveInputSettings(buildPreset(defaultInputSettings(), 'mc'));
+  for (const button of [0, 2]) {
+    pointer('pointerdown', 405, 305, button);
+    pointer('pointerup', 405, 305, button);
+  }
+  expect(onBuildStroke.mock.calls.map((c) => c[0].mode)).toEqual(['erase', 'place']);
+  pointer('pointerdown', 405, 305, 2, false, 2, { ctrlKey: true });
+  pointer('pointerup', 405, 305, 2, false, 0, { ctrlKey: true });
+  expect(onContextMenu).toHaveBeenCalledWith(
+    405,
+    305,
+    expect.objectContaining({ at: [0, 63, 0] }),
+    [0, 63, 0],
+  );
+  pointer('pointerdown', 405, 305, 2);
+  pointer('pointermove', 425, 305, 2);
+  pointer('pointerup', 405, 305, 2);
+  for (const pressed of [true, false]) {
+    if (pressed) key('KeyW');
+    pointer('pointerdown', 405, 305, 2);
+    if (!pressed) key('KeyW');
+    key('KeyW', 'keyup');
+    pointer('pointerup', 405, 305, 2);
+  }
+  expect(onBuildStroke).toHaveBeenCalledTimes(2);
+  expect(onContextMenu).toHaveBeenCalledTimes(1);
+});
+it('reserves Alt drag for orbit even in build, box, terrain and smart modes', () => {
+  const { pointer, onBuildStroke, onSelection, onTerrainStroke } = setup(stone);
+  const pick = vi.fn();
+  for (const tool of ['build', 'box', 'brush', 'smart']) {
+    view.setView('front');
+    if (tool === 'box') view.setBoxMode(true);
+    if (tool === 'brush') {
+      view.setBoxMode(false);
+      view.setTerrainBrush({ tool: 'raise', radius: 3, strength: 0.5, falloff: 'linear' });
+    }
+    if (tool === 'smart') {
+      view.setTerrainBrush(null);
+      view.setSmartSelection({ mode: 'click', onPick: pick, onBox: vi.fn(), onSelect: vi.fn() });
+    }
+    const before = view.capture();
+    for (const [type, x] of [
+      ['pointerdown', 405],
+      ['pointermove', 445],
+      ['pointermove', 405],
+      ['pointerup', 405],
+    ] as const)
+      pointer(type, x, 305, 0, false, undefined, { altKey: true });
+    expect(view.capture().position).toEqual(expect.any(Array));
+    expect(view.capture().target).toEqual(before.target);
+  }
+  expect(onBuildStroke).not.toHaveBeenCalled();
+  expect(onTerrainStroke).not.toHaveBeenCalled();
+  expect(onSelection).not.toHaveBeenCalled();
+  expect(pick).not.toHaveBeenCalled();
+  view.setView('top');
+  pointer('pointerdown', 405, 305, 0, false, 1, { altKey: true });
+  pointer('pointerup', 405, 305, 0, false, 0, { altKey: true });
+  expect(pick).toHaveBeenCalledExactlyOnceWith([0, 63, 0], true);
+});
+it('routes F8, Tab, Escape and context-sensitive shortcuts and releases on blur', () => {
+  const { key, pointer, onSpectator, onBuildSlot, onBuildRotate, onContextMenu, onBuildStroke } =
+    setup(stone);
+  key('Digit9');
+  key('KeyR');
+  expect(onBuildSlot).toHaveBeenCalledWith(8);
+  expect(onBuildRotate).toHaveBeenCalledOnce();
+  pointer('pointerdown', 405, 305, 2);
+  pointer('pointerup', 405, 305, 2);
+  expect(onContextMenu).toHaveBeenCalledOnce();
+  expect(onBuildStroke).not.toHaveBeenCalled();
+  expect(key('F8')).toBe(true);
+  expect(view.cameraFrame().view).toBe('perspective');
+  expect(onSpectator).toHaveBeenLastCalledWith(true, false);
+  key('Tab');
+  expect(onSpectator).toHaveBeenLastCalledWith(true, true);
+  key('Tab');
+  expect(onSpectator).toHaveBeenLastCalledWith(true, false);
+  key('Escape');
+  expect(onSpectator).toHaveBeenLastCalledWith(false, false);
+  key('F8');
+  window.dispatchEvent(new Event('blur'));
+  expect(onSpectator).toHaveBeenLastCalledWith(false, false);
+});
+it('submits a single curved terrain stroke and drops abandoned terrain presses', () => {
+  const { pointer, onTerrainStroke } = setup(stone);
+  view.setTerrainBrush({ tool: 'raise', radius: 3, strength: 1, falloff: 'linear' });
+  pointer('pointerdown', 400, 300);
+  pointer('pointermove', 480, 300);
+  pointer('pointerup', 480, 360);
+  expect(onTerrainStroke).toHaveBeenCalledOnce();
+  const { samples, start, end } = onTerrainStroke.mock.calls[0]![0];
+  expect(samples.length).toBeGreaterThan(3);
+  expect(samples[0]).toEqual(start);
+  expect(samples.at(-1)).toEqual(end);
+  pointer('pointerdown', 410, 302);
+  window.dispatchEvent(new Event('blur'));
+  pointer('pointerup', 460, 320);
+  expect(onTerrainStroke).toHaveBeenCalledOnce();
 });

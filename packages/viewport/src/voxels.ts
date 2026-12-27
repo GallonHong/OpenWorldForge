@@ -264,6 +264,13 @@ export function buildVoxels(
     return locateCell(page.at, q, hit.point.sub(hit.object.position));
   }
   return {
+    // Exact, read-only meshes are also the input to the occlusion-tested selection pass.
+    selectionSurfaces: targets.map((mesh, i) => ({
+      geometry: mesh.geometry,
+      position: mesh.position,
+      at: batches[i]!.at,
+      blend: batches[i]!.blend,
+    })),
     workplane,
     updateLod,
     group,

@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { getInputSettings, slotActions } from './input-settings';
 import type { XYZ } from '@owf/client';
 import type { buildVoxels, BlockHit } from './voxels';
 import { interpolateLine3 } from '../../client/src/free-build/gesture';
@@ -13,6 +14,8 @@ type Axis = 0 | 1 | 2;
 type Mode = 'place' | 'erase';
 export type BuildStroke = { mode: Mode; axis: Axis; samples: XYZ[] };
 export interface BuildEvents {
+  onBuildSlot?: (index: number) => void;
+  onBuildRotate?: () => void;
   onBuildStroke?: (stroke: BuildStroke) => void;
   onBuildStart?: (mode: Mode) => void;
   onBuildSample?: (at: XYZ) => void;
@@ -127,7 +130,9 @@ type Dependencies = {
   scene: T.Scene;
   canvas: HTMLCanvasElement;
   events: BuildEvents;
-  cast: (e: PointerEvent) => boolean;
+  cast: (e: Pick<PointerEvent, 'clientX' | 'clientY'>) => boolean;
+  aiming: () => boolean;
+  orbiting: () => boolean;
   raycaster: T.Raycaster;
   render: () => void;
   bounds: () => WritableBounds | undefined;
@@ -142,9 +147,46 @@ export function attachBuild({
   raycaster,
   render,
   world,
+  aiming,
+  orbiting,
   bounds,
 }: Dependencies) {
   let enabled = false;
+  let action: Mode = 'place';
+  let last: Pick<PointerEvent, 'clientX' | 'clientY'> | undefined;
+  function primary(shift: boolean): Mode {
+    const { primary } = getInputSettings();
+    return primary === 'tool' ? (shift && !aiming() ? 'erase' : action) : primary;
+  }
+  function sampleBlock(at: Pick<PointerEvent, 'clientX' | 'clientY'>) {
+    const hit = cast(at) ? world()?.pick(raycaster) : null;
+    if (hit) events.onBuildSample?.(hit.at);
+    else events.onBuildError?.('请指向已有方块取样');
+  }
+  function shortcut(code: string) {
+    if (!enabled || !world()) return false;
+    const { keys } = getInputSettings();
+    const slot = slotActions.findIndex((a) => keys[a] === code);
+    if (code === keys.rotate) events.onBuildRotate?.();
+    else if (slot !== -1) events.onBuildSlot?.(slot);
+    else if (code === keys.sample) {
+      if (last || aiming()) sampleBlock(last ?? { clientX: 0, clientY: 0 });
+      else events.onBuildError?.('请先指向要取样的方块');
+    } else return false;
+    return true;
+  }
+  function tap(e: PointerEvent) {
+    const mode = getInputSettings().secondary;
+    if (!enabled || mode === 'menu' || e.ctrlKey || e.metaKey) return false;
+    if (!world()) return true;
+    const locked = show(e, mode);
+    cancel();
+    if (locked) {
+      events.onBuildStart?.(mode);
+      events.onBuildStroke?.({ mode, axis: locked.axis, samples: [locked.at] });
+    }
+    return true;
+  }
   let active:
     | (BuildStroke & {
         pointer: number;
@@ -182,13 +224,12 @@ export function attachBuild({
     cancel();
     events.onBuildError?.(reason);
   }
-  function show(e: PointerEvent) {
+  function show(e: PointerEvent, mode = primary(e.shiftKey)) {
     const v = world();
-    const mode = e.shiftKey ? 'erase' : 'place';
     const lock = v && cast(e) ? buildTarget(v.target(raycaster), mode) : null;
     if (!lock || !v || !valid(lock.at, bounds())) {
       cancel();
-      if (e.type === 'pointerdown')
+      if (e.type === 'pointerdown' || e.type === 'pointerup')
         events.onBuildError?.(
           lock
             ? '坐标超出可写范围'
@@ -207,7 +248,8 @@ export function attachBuild({
     return lock;
   }
   function begin(e: PointerEvent) {
-    if (!enabled || !e.isPrimary) return;
+    if (!enabled || !e.isPrimary || orbiting() || (e.altKey && e.button === 0)) return;
+    last = e;
     if (e.button !== 0) {
       cancel();
       if (e.button === 1 && world()) {
@@ -222,8 +264,8 @@ export function attachBuild({
     const lock = show(e);
     if (!lock) return;
     canvas.focus({ preventScroll: true });
-    canvas.setPointerCapture(e.pointerId);
-    const mode = e.shiftKey ? 'erase' : 'place';
+    if (document.pointerLockElement !== canvas) canvas.setPointerCapture(e.pointerId);
+    const mode = primary(e.shiftKey);
     active = {
       mode,
       axis: lock.axis,
@@ -242,7 +284,7 @@ export function attachBuild({
     const s = active,
       v = world();
     if (!s || !v || !cast(e)) return false;
-    if (e.clientX === s.x && e.clientY === s.y) return true;
+    if (!aiming() && e.clientX === s.x && e.clientY === s.y) return true;
     const at = lockedCell(raycaster.ray, v.anchor, s.lock);
     if (!at || !valid(at, bounds())) {
       fail('笔划超出可写范围，已取消整笔');
@@ -274,7 +316,8 @@ export function attachBuild({
     return true;
   }
   function move(e: PointerEvent) {
-    if (!enabled || !e.isPrimary) return;
+    if (!enabled || !e.isPrimary || orbiting()) return;
+    last = e;
     if (middle && middle.pointer === e.pointerId) {
       middle.moved ||= Math.hypot(e.clientX - middle.x, e.clientY - middle.y) > 4;
       if (!middle.moved) e.stopImmediatePropagation();
@@ -296,9 +339,7 @@ export function attachBuild({
         !middle.moved &&
         Math.hypot(e.clientX - middle.x, e.clientY - middle.y) <= 4;
       middle = undefined;
-      const hit = click && cast(e) ? world()?.pick(raycaster) : null;
-      if (hit) events.onBuildSample?.(hit.at);
-      else if (click) events.onBuildError?.('请用中键点击已有方块取样');
+      if (click) sampleBlock(e);
       return;
     }
     if (!active || active.pointer !== e.pointerId) return;
@@ -317,6 +358,7 @@ export function attachBuild({
   canvas.addEventListener(
     'pointerleave',
     () => {
+      last = undefined;
       if (!active && !middle) cancel();
     },
     opts,
@@ -327,6 +369,12 @@ export function attachBuild({
   document.addEventListener('visibilitychange', cancel, opts);
   return {
     cancel,
+    tap,
+    shortcut,
+    setAction(mode: Mode) {
+      if (action !== mode) cancel();
+      action = mode;
+    },
     get enabled() {
       return enabled;
     },

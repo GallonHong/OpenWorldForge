@@ -1,6 +1,9 @@
 import * as T from 'three';
 import type { LodStats } from './lod';
-import { horizonMesh, type HorizonTile } from './horizon';
+import { smartMask, selectionTool, visibleCells, type SmartSelection } from './smart-selection';
+import { TerrainTrail } from './terrain-trail';
+export type { SmartSelection } from './smart-selection';
+import { horizonPoint, horizonMesh, type HorizonTile } from './horizon';
 export type { HorizonTile } from './horizon';
 export type { LodStats } from './lod';
 import type { Workplane } from './workplane';
@@ -23,6 +26,7 @@ export {
 } from './catalog-thumbnail';
 import { buildVoxels, type BlockHit } from './voxels';
 export { blockColor, type BlockHit } from './voxels';
+export * from './input-settings';
 export { speeds } from './flight';
 export { partIds, type PartId, type SceneId, type PartInfo } from './study';
 
@@ -33,6 +37,7 @@ export type CameraPose = {
   target: [number, number, number];
   zoom: number;
 };
+export type CameraFrame = { view: View; eye: XYZ; target: XYZ; zoom: number; fov: number };
 export type Mode = 'select' | 'pan' | 'zoom';
 export type Display = 'lit' | 'unlit' | 'wire';
 export type TerrainBrushConfig = {
@@ -45,6 +50,7 @@ export type TerrainStrokeEvent = {
   start: [number, number];
   end: [number, number];
   hitY: number;
+  samples: [number, number][];
 };
 
 type Options = BuildEvents & {
@@ -60,9 +66,15 @@ type Options = BuildEvents & {
   onFlight: (active: boolean) => void;
   onSpeed: (index: number) => void;
   onTerrainStroke?: (stroke: TerrainStrokeEvent) => void;
+  onTerrainError?: (message: string) => void;
+  onCameraChange?: (frame: CameraFrame) => void;
+  onViewChange?: (view: View) => void;
+  onSpectator?: (active: boolean, released: boolean) => void;
+  onContextMenu?: (x: number, y: number, hit: BlockHit | null, at: XYZ | null) => void;
 };
 
 export function createViewport(canvas: HTMLCanvasElement, options: Options) {
+  if (canvas.tabIndex === undefined || canvas.tabIndex < 0) canvas.tabIndex = 0;
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.shadowMap.enabled = true;
@@ -140,6 +152,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   let previewing = false;
   scene.add(frameBox, fillBox, lockedBox);
   const mask = maskOverlay(scene);
+  const annotation = smartMask(scene);
   let maskSummary: MaskSummary | null = null;
   let boxing = false;
   let modeWhenBoxing: SelectionGesture = 'replace';
@@ -188,10 +201,11 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   };
   const outerRing = makeRing(0x4ade80);
   const innerRing = makeRing(0xffffff);
-  const dragLineGeo = new T.BufferGeometry().setFromPoints([
-    new T.Vector3(0, 0, 0),
-    new T.Vector3(0, 0, 0),
-  ]);
+  const dragLineGeo = new T.BufferGeometry();
+  const trailVertices = new T.BufferAttribute(new Float32Array(4097 * 3), 3);
+  dragLineGeo.setAttribute('position', trailVertices);
+  let trail: TerrainTrail | undefined;
+  let trailLength = 0;
   const dragLineMat = new T.LineBasicMaterial({
     color: 0xfacc15,
     depthTest: false,
@@ -199,6 +213,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     opacity: 0.95,
   });
   const dragLine = new T.Line(dragLineGeo, dragLineMat);
+  dragLine.frustumCulled = false;
   dragLine.renderOrder = 7;
   dragLine.visible = false;
   terrainGizmo.add(outerRing, innerRing);
@@ -247,7 +262,41 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     );
     (outerRing.material as T.LineBasicMaterial).color.setHex(brushColors[terrainBrush.tool]);
   }
+  function cancelTerrain() {
+    const id = brushDragging;
+    brushDragging = undefined;
+    brushStartWorld = brushStartScene = null;
+    trail = undefined;
+    if (id !== undefined && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+    dragLine.visible = false;
+    if (id !== undefined) render();
+    return id !== undefined;
+  }
+  function trace(pt: { world: [number, number]; scene: T.Vector3 }) {
+    if (!trail || !voxels) return;
+    try {
+      trail.add(pt.world);
+    } catch (error) {
+      cancelTerrain();
+      options.onTerrainError?.(String(error));
+      return;
+    }
+    while (trailLength < trail.samples.length) {
+      const p = trail.samples[trailLength]!;
+      trailVertices.setXYZ(
+        trailLength++,
+        p[0] + 0.5 - voxels.anchor.x,
+        pt.scene.y,
+        p[1] + 0.5 - voxels.anchor.z,
+      );
+    }
+    trailVertices.setXYZ(trailLength, pt.scene.x, pt.scene.y, pt.scene.z);
+    trailVertices.needsUpdate = true;
+    dragLineGeo.setDrawRange(0, trailLength + 1);
+    dragLine.visible = true;
+  }
   function terrainHover(e: PointerEvent) {
+    if (orbit || (e.buttons && brushDragging === undefined)) return;
     if (!terrainBrush || !voxels || previewing) {
       terrainGizmo.visible = false;
       return;
@@ -259,16 +308,26 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     }
     updateBrushGizmo(pt.scene);
     if (brushDragging === e.pointerId && brushStartScene) {
-      const posAttr = dragLineGeo.getAttribute('position') as T.BufferAttribute;
-      posAttr.setXYZ(0, brushStartScene.x, brushStartScene.y, brushStartScene.z);
-      posAttr.setXYZ(1, pt.scene.x, pt.scene.y, pt.scene.z);
-      posAttr.needsUpdate = true;
-      dragLine.visible = true;
+      if (e.buttons !== 1) {
+        cancelTerrain();
+        return;
+      }
+      trace(pt);
     }
     render();
   }
   function terrainDown(e: PointerEvent) {
-    if (!terrainBrush || !voxels || previewing || e.button !== 0 || !e.isPrimary) return;
+    if (
+      orbit ||
+      smart.enabled ||
+      !terrainBrush ||
+      !voxels ||
+      previewing ||
+      e.button !== 0 ||
+      e.buttons !== 1 ||
+      !e.isPrimary
+    )
+      return;
     e.preventDefault();
     e.stopImmediatePropagation();
     down = null;
@@ -278,31 +337,41 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     brushStartWorld = pt.world;
     brushStartScene = pt.scene.clone();
     brushStartY = pt.hitY;
-    canvas.setPointerCapture(e.pointerId);
+    if (document.pointerLockElement !== canvas) canvas.setPointerCapture(e.pointerId);
     updateBrushGizmo(pt.scene);
-    const posAttr = dragLineGeo.getAttribute('position') as T.BufferAttribute;
-    posAttr.setXYZ(0, pt.scene.x, pt.scene.y, pt.scene.z);
-    posAttr.setXYZ(1, pt.scene.x, pt.scene.y, pt.scene.z);
-    posAttr.needsUpdate = true;
-    dragLine.visible = true;
+    trail = new TerrainTrail(pt.world, terrainBrush.radius);
+    trailLength = 0;
+    trace(pt);
     render();
   }
   function terrainUp(e: PointerEvent) {
     if (brushDragging !== e.pointerId) return;
     const sWorld = brushStartWorld;
     const hitY = brushStartY;
-    brushDragging = undefined;
-    brushStartWorld = null;
-    brushStartScene = null;
-    dragLine.visible = false;
-    if (e.type === 'pointerup' && sWorld && terrainBrush && !previewing) {
+    const path = trail;
+    cancelTerrain();
+    if (
+      e.type === 'pointerup' &&
+      e.button === 0 &&
+      !e.buttons &&
+      path &&
+      sWorld &&
+      terrainBrush &&
+      !previewing
+    ) {
       const pt = pickTerrainPoint(e);
-      const endWorld = pt ? pt.world : sWorld;
-      options.onTerrainStroke?.({ start: sWorld, end: endWorld, hitY });
+      const endWorld = pt ? pt.world : path.samples.at(-1)!;
+      try {
+        const samples = path.finish(endWorld);
+        options.onTerrainStroke?.({ start: sWorld, end: endWorld, hitY, samples });
+      } catch (error) {
+        options.onTerrainError?.(String(error));
+      }
     }
     render();
   }
   function syncLeftButton() {
+    if (orbit) return;
     controls.mouseButtons.LEFT = terrainBrush
       ? (null as unknown as T.MOUSE)
       : {
@@ -354,6 +423,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     options.onBlock(null);
   }
   function startPick(e: PointerEvent) {
+    if (orbit || flight.temporary()) return;
     down =
       e.button === 0 && controls.mouseButtons.LEFT === T.MOUSE.ROTATE
         ? { x: e.clientX, y: e.clientY }
@@ -362,7 +432,13 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   function pick(e: PointerEvent) {
     const origin = down;
     down = null;
-    if (previewing || !origin || Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 4) return;
+    if (
+      previewing ||
+      !origin ||
+      e.button !== 0 ||
+      (!flight.aim() && Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 4)
+    )
+      return;
     if (!cast(e)) return;
     if (voxels) {
       const target = voxels.target(raycaster);
@@ -378,7 +454,11 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     const id = [...model.meshes].find(([, mesh]) => mesh === hit?.object)?.[0];
     options.onPick(id ?? 'scene');
   }
-  function cast(e: Pick<PointerEvent, 'clientX' | 'clientY'>) {
+  function cast(e: Pick<PointerEvent, 'clientX' | 'clientY'>, screen = false) {
+    if (!screen && flight.aim()) {
+      raycaster.setFromCamera(new T.Vector2(), camera);
+      return true;
+    }
     const rect = canvas.getBoundingClientRect();
     if (
       !rect.width ||
@@ -401,9 +481,11 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     return true;
   }
   function corner(e: PointerEvent) {
-    if (build.enabled) return;
+    if (orbit || smart.enabled || build.enabled || terrainBrush || (e.buttons && e.buttons !== 1))
+      return;
+    const shift = e.shiftKey && !flight.aim();
     const extendSelection =
-      e.shiftKey && (block || range) && controls.mouseButtons.LEFT === T.MOUSE.ROTATE;
+      shift && (block || range) && controls.mouseButtons.LEFT === T.MOUSE.ROTATE;
     if (previewing || (!boxing && !extendSelection) || !voxels || e.button !== 0 || !e.isPrimary)
       return;
     e.preventDefault();
@@ -418,14 +500,14 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       ? 'subtract'
       : e.ctrlKey || e.metaKey
         ? 'add'
-        : e.shiftKey && previous
+        : shift && previous
           ? 'adjust'
           : modeWhenBoxing;
     savedRange = range;
     dragHit = target.hit;
     start = gesture === 'adjust' && previous ? previous : target.at;
     dragging = e.pointerId;
-    canvas.setPointerCapture(dragging);
+    if (document.pointerLockElement !== canvas) canvas.setPointerCapture(dragging);
     extend(e);
   }
   function extend(e: PointerEvent) {
@@ -456,7 +538,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   }
   function finish(e: PointerEvent) {
     if (dragging !== e.pointerId) return;
-    if (e.type !== 'pointerup') {
+    if (e.type !== 'pointerup' || e.button !== 0 || e.buttons) {
       cancelSelectionDrag();
       return;
     }
@@ -468,19 +550,6 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     if (!hit) clearSurface();
     options.onSelection(selection, gesture, hit);
   }
-  window.addEventListener('blur', cancelSelectionDrag);
-  canvas.addEventListener('pointercancel', finish, true);
-  canvas.addEventListener('pointerdown', terrainDown, true);
-  canvas.addEventListener('pointermove', terrainHover);
-  canvas.addEventListener('pointerup', terrainUp, true);
-  canvas.addEventListener('lostpointercapture', terrainUp);
-  canvas.addEventListener('pointerdown', corner, true);
-  canvas.addEventListener('pointermove', extend);
-  canvas.addEventListener('pointerup', finish, true);
-  canvas.addEventListener('lostpointercapture', finish);
-  canvas.addEventListener('pointerdown', startPick);
-  canvas.addEventListener('pointerup', pick);
-
   const axes = [new T.Vector3(1, 0, 0), new T.Vector3(0, 1, 0), new T.Vector3(0, 0, 1)];
   let lodEnabled = true;
   const noWorld: LodStats = { total: 0, simplified: 0, fullTriangles: 0, visibleTriangles: 0 };
@@ -488,6 +557,36 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   const invalidateShadows = () => {
     renderer.shadowMap.needsUpdate = true;
   };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let previousFrame = '';
+  let lastFrame = -Infinity;
+  function cameraFrame(): CameraFrame {
+    const offset = voxels?.anchor ?? new T.Vector3();
+    return {
+      view: currentView,
+      eye: camera.position.clone().add(offset).toArray(),
+      target: controls.target.clone().add(offset).toArray(),
+      zoom: camera.zoom,
+      fov: camera === perspective ? perspective.fov : 0,
+    };
+  }
+  function publishCamera() {
+    if (!options.onCameraChange || timer !== undefined) return;
+    const wait = lastFrame + 100 - performance.now();
+    if (wait > 0) {
+      timer = setTimeout(() => {
+        timer = undefined;
+        publishCamera();
+      }, Math.ceil(wait));
+      return;
+    }
+    const frame = cameraFrame(),
+      key = JSON.stringify(frame);
+    if (key === previousFrame) return;
+    previousFrame = key;
+    lastFrame = performance.now();
+    options.onCameraChange(frame);
+  }
   const render = () => {
     camera.updateMatrixWorld();
     const stats =
@@ -507,15 +606,75 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       options.onLodChange?.({ ...stats });
     }
     renderer.render(scene, camera);
+    publishCamera();
     options.onRotate(
       axes.map((axis) => axis.clone().transformDirection(camera.matrixWorldInverse)),
     );
   };
   const forward = new T.Vector3();
   let orbitDistance = 1;
+  let orbit: { id: number; x: number; y: number; dragged: boolean } | undefined;
   let flying = false;
+  const smart = selectionTool(canvas, {
+    pick: (p) => (cast(p) ? voxels?.pick(raycaster)?.at : undefined),
+    visible: (a, b) => (voxels ? visibleCells(renderer, camera, voxels, a, b) : []),
+    enabled: () => !orbit && !previewing && !!voxels,
+    aiming: () => flight.aim(),
+  });
+  function interrupt() {
+    down = null;
+    let cancelled = cancelSelectionDrag();
+    if (cancelTerrain()) cancelled = true;
+    if (smart.cancel()) cancelled = true;
+    if (build.cancel()) cancelled = true;
+    if (orbit) {
+      orbit = undefined;
+      syncLeftButton();
+      cancelled = true;
+    }
+    return cancelled;
+  }
+  function activatePerspective() {
+    if (camera === perspective) return;
+    const span = (ortho.top - ortho.bottom) / ortho.zoom;
+    perspective.zoom = 1;
+    const dist = span / (2 * Math.tan(T.MathUtils.degToRad(perspective.fov / 2)));
+    perspective.position
+      .copy(ortho.position)
+      .sub(controls.target)
+      .setLength(dist)
+      .add(controls.target);
+    perspective.quaternion.copy(ortho.quaternion);
+    perspective.updateProjectionMatrix();
+    currentView = 'perspective';
+    camera = perspective;
+    controls.object = camera;
+    controls.maxPolarAngle = Math.PI;
+    options.onViewChange?.('perspective');
+    render();
+  }
   const flight = attachFlight(canvas, perspective, {
-    available: () => camera === perspective,
+    perspective: () => camera === perspective,
+    activate: activatePerspective,
+    interrupt,
+    onSpectator(active, released) {
+      controls.enabled = !active || released;
+      options.onSpectator?.(active, released);
+    },
+    shortcut: (code) => build.shortcut(code),
+    tap(e) {
+      if (build.tap(e)) return;
+      const target = voxels && cast(e) ? voxels.target(raycaster) : null;
+      const r = canvas.getBoundingClientRect();
+      const aiming = flight.aim();
+      if (aiming) flight.release(true);
+      options.onContextMenu?.(
+        aiming ? r.left + r.width / 2 : e.clientX,
+        aiming ? r.top + r.height / 2 : e.clientY,
+        target?.hit ?? null,
+        target?.at ?? null,
+      );
+    },
     onSpeed: options.onSpeed,
     onFlight(active) {
       flying = active;
@@ -541,12 +700,75 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     cast,
     raycaster,
     render,
-    world: () => (flying || previewing || terrainBrush || boxing ? undefined : voxels),
+    aiming: () => flight.aim(),
+    orbiting: () => !!orbit || smart.enabled,
+    world: () =>
+      (flying && !flight.aim()) || previewing || terrainBrush || boxing || smart.enabled
+        ? undefined
+        : voxels,
   });
   function syncMiddleButton() {
-    controls.mouseButtons.MIDDLE =
-      build.enabled || camera === perspective ? T.MOUSE.PAN : T.MOUSE.DOLLY;
+    controls.mouseButtons.MIDDLE = T.MOUSE.PAN;
   }
+  function navigation(e: PointerEvent) {
+    if (!e.isPrimary) return;
+    const flip = e.ctrlKey || e.shiftKey || e.metaKey;
+    down = null;
+    if (e.button === 1) controls.mouseButtons.MIDDLE = flip ? T.MOUSE.ROTATE : T.MOUSE.PAN;
+    if (e.button === 0 && e.altKey) {
+      interrupt();
+      orbit = { id: e.pointerId, x: e.clientX, y: e.clientY, dragged: false };
+      controls.mouseButtons.LEFT = flip ? T.MOUSE.PAN : T.MOUSE.ROTATE;
+    }
+    canvas.focus({ preventScroll: true });
+  }
+  function moveOrbit(e: PointerEvent) {
+    if (!orbit || orbit.id !== e.pointerId) return;
+    orbit.dragged ||= Math.hypot(e.clientX - orbit.x, e.clientY - orbit.y) > 4;
+    if (!orbit.dragged) e.stopImmediatePropagation();
+  }
+  function endOrbit(e: PointerEvent) {
+    if (!orbit || orbit.id !== e.pointerId) return;
+    const state = orbit;
+    orbit = undefined;
+    syncLeftButton();
+    if (
+      e.type !== 'pointerup' ||
+      e.button !== 0 ||
+      e.buttons ||
+      state.dragged ||
+      previewing ||
+      Math.hypot(e.clientX - state.x, e.clientY - state.y) > 4
+    )
+      return;
+    if (smart.enabled) smart.subtract(e);
+    else if (boxing && voxels && cast(e)) {
+      const target = voxels.target(raycaster);
+      if (target)
+        options.onSelection({ min: target.at, max: [...target.at] }, 'subtract', target.hit);
+    }
+  }
+  const inputLifetime = new AbortController();
+  const capture = { capture: true, signal: inputLifetime.signal };
+  window.addEventListener('blur', interrupt, capture);
+  document.addEventListener('visibilitychange', interrupt, capture);
+  canvas.addEventListener('blur', interrupt, capture);
+  canvas.addEventListener('pointerdown', navigation, capture);
+  canvas.addEventListener('pointerdown', smart.down, capture);
+  canvas.addEventListener('pointerdown', terrainDown, capture);
+  canvas.addEventListener('pointerdown', corner, capture);
+  canvas.addEventListener('pointermove', moveOrbit, capture);
+  canvas.addEventListener('pointermove', smart.move, capture);
+  canvas.addEventListener('pointermove', terrainHover);
+  canvas.addEventListener('pointermove', extend);
+  for (const end of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
+    canvas.addEventListener(end, endOrbit, capture);
+    canvas.addEventListener(end, smart.end, capture);
+    canvas.addEventListener(end, terrainUp, capture);
+    canvas.addEventListener(end, finish, capture);
+  }
+  canvas.addEventListener('pointerdown', startPick);
+  canvas.addEventListener('pointerup', pick);
   function setBuildMode(enabled: boolean) {
     if (enabled) {
       cancelSelectionDrag();
@@ -564,7 +786,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     syncMiddleButton();
   }
   function project(view: View) {
-    build.cancel();
+    interrupt();
     flight.stop();
     currentView = view;
     camera = view === 'perspective' ? perspective : ortho;
@@ -608,6 +830,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     perspective.aspect = aspect;
     perspective.updateProjectionMatrix();
     renderer.setSize(w, h, false);
+    flight.marker();
     render();
   }
   setView('iso');
@@ -645,6 +868,21 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     },
     cancelSelectionDrag,
     setBuildMode,
+    setBuildAction: build.setAction,
+    setSpectator: flight.setSpectator,
+    cameraFrame,
+    setSmartSelection(config: SmartSelection | null) {
+      if (config && !smart.enabled) interrupt();
+      smart.set(config);
+    },
+    setSmartMask(value: ReadonlyMap<string, number> | null) {
+      annotation.show(value, voxels);
+      render();
+    },
+    horizonPointAt(clientX: number, clientY: number) {
+      if (horizon && voxels && cast({ clientX, clientY }, true))
+        return horizonPoint(horizon, raycaster, voxels.anchor);
+    },
     cancelBuildStroke: build.cancel,
     setBoxMode(value: boolean, mode: SelectionGesture = 'replace') {
       if (value) setBuildMode(false);
@@ -656,6 +894,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       if (config) setBuildMode(false);
       terrainBrush = config;
       if (!config) {
+        cancelTerrain();
         brushDragging = undefined;
         brushStartWorld = null;
         brushStartScene = null;
@@ -682,8 +921,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       highlight(selection);
     },
     loadWorld(world: VoxelPreview | null, preserve: boolean | 'rebase' = false, plane?: Workplane) {
-      build.cancel();
-      cancelSelectionDrag();
+      interrupt();
       down = null;
       const next = world
         ? buildVoxels(world, render, preserve === true ? voxels?.anchor : undefined, plane)
@@ -704,6 +942,8 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
         voxels.dispose();
       }
       voxels = next;
+      if (!preserve) annotation.show(null);
+      else annotation.refresh(next);
       buildBounds = next?.workplane ? plane : undefined;
       grid.visible = gridEnabled && !next?.workplane;
       if (next?.workplane) next.workplane.grid.visible = gridEnabled;
@@ -763,6 +1003,12 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       if (!horizon && !tiles.length) return;
       clearHorizon();
       if (voxels && tiles.length) {
+        const far = Math.max(controls.maxDistance + 1200, perspective.far, ortho.far);
+        if (ortho.far !== far || perspective.far !== far) {
+          ortho.far = perspective.far = far;
+          ortho.updateProjectionMatrix();
+          perspective.updateProjectionMatrix();
+        }
         horizon = horizonMesh(tiles, voxels.anchor);
         scene.add(horizon);
       }
@@ -894,6 +1140,10 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       render();
     },
     dispose() {
+      inputLifetime.abort();
+      smart.cancel();
+      annotation.dispose();
+      if (timer !== undefined) clearTimeout(timer);
       clearHorizon();
       build.dispose();
       voxels?.dispose();
