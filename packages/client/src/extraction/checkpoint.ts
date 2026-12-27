@@ -23,13 +23,17 @@ function open() {
   return connection;
 }
 
+function checkKey(key: string) {
+  if (!key.trim() || key.length > 512 || /[\x00-\x1f\x7f]/.test(key))
+    throw new Error('提取断点标识无效');
+}
+
 async function transact(
   key: string,
   mode: IDBTransactionMode,
   request: (s: IDBObjectStore) => IDBRequest,
 ) {
-  if (!key.trim() || key.length > 512 || /[\x00-\x1f\x7f]/.test(key))
-    throw new Error('提取断点标识无效');
+  checkKey(key);
   if (typeof indexedDB === 'undefined') throw new Error('当前环境无法保存提取断点');
   const db = await open();
   return new Promise<unknown>((resolve, reject) => {
@@ -44,7 +48,7 @@ export async function loadCheckpoint(key: string): Promise<unknown | undefined> 
   return transact(key, 'readonly', (s) => s.get(key));
 }
 
-export async function saveCheckpoint(key: string, data: unknown): Promise<void> {
+function snapshot(data: unknown) {
   // Snapshot before awaiting the database. No source File handles, binary blobs
   // or transient workspace credentials may survive a restart.
   const json = JSON.stringify(data, (field, value: unknown) => {
@@ -62,7 +66,33 @@ export async function saveCheckpoint(key: string, data: unknown): Promise<void> 
     return value;
   });
   if (!json) throw new Error('提取断点为空');
-  await transact(key, 'readwrite', (s) => s.put(JSON.parse(json), key));
+  return JSON.parse(json);
+}
+
+export async function saveCheckpoint(key: string, data: unknown): Promise<void> {
+  const value = snapshot(data);
+  await transact(key, 'readwrite', (s) => s.put(value, key));
+}
+
+// Update the independent project and the pristine-source selection together.
+// IDB rolls both writes back on an aborted transaction or quota failure.
+export async function replaceCheckpoints(entries: readonly [string, unknown][]) {
+  if (!entries.length || entries.length > 2) throw Error('提取断点批次无效');
+  const updates = entries.map(([key, value]) => {
+    checkKey(key);
+    return [key, value === undefined ? undefined : snapshot(value)] as const;
+  });
+  await transact(updates[0]![0], 'readwrite', (store) => {
+    let result: IDBRequest | undefined;
+    try {
+      for (const [key, value] of updates)
+        result = value === undefined ? store.delete(key) : store.put(value, key);
+      return result!;
+    } catch (error) {
+      store.transaction.abort();
+      throw error;
+    }
+  });
 }
 
 export async function deleteCheckpoint(key: string): Promise<void> {

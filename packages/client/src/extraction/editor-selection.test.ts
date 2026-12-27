@@ -20,7 +20,14 @@ import {
   type Frame,
   type SelectionDraft,
 } from '../../../../apps/desktop/src/extraction/selection-frame';
-import { bookmark, replay } from '../../../../apps/desktop/src/extraction/selection-journal';
+import {
+  bookmark,
+  replay,
+  pristineOrigin,
+  recover,
+  persist,
+  flushSelectionJournal,
+} from '../../../../apps/desktop/src/extraction/selection-journal';
 const ipc = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: ipc, isTauri: () => true }));
 const pane: XYZ = [-17, 65, 5],
@@ -200,6 +207,8 @@ it('replays an explicit confirmation from metadata and writes a real sparse sche
     job.storeReviewed({ ...item, incomplete: true }, 'test', 'bad', signal),
   ).rejects.toThrow('复核');
   expect(storeExtracted).toHaveBeenCalledTimes(1);
+  src.palette[1] = { id: 'minecraft:stone' };
+  await expect(replay(mark, async () => src, signal)).rejects.toThrow('变化');
   await expect(
     replay(
       mark,
@@ -231,4 +240,79 @@ it('retries only missing context pages and never shrinks the actual picked exten
   });
   await expect(readContext(refused, scope, [first], signal)).rejects.toThrow('快照');
   expect(refused).toHaveBeenCalledOnce();
+});
+
+const records = vi.hoisted(() => new Map<string, unknown>());
+vi.mock('./checkpoint', () => ({
+  loadCheckpoint: async (key: string) => structuredClone(records.get(key)),
+  replaceCheckpoints: async (entries: [string, unknown][]) => {
+    for (const [k, v] of entries) {
+      if (v === undefined) records.delete(k);
+      else records.set(k, JSON.parse(JSON.stringify(v)));
+    }
+  },
+}));
+
+it('isolates working copies but can re-open the pristine source before the first edit', async () => {
+  records.clear();
+  const origin = pristineOrigin({
+    selectionOrigin: 'java-digest',
+    revision: 0,
+    edit: { cursor: 0, pending: 0 },
+  });
+  expect(origin).toBe('java-digest');
+  for (const [revision, cursor, pending] of [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 5],
+  ] as const) {
+    expect(
+      pristineOrigin({ selectionOrigin: 'java-digest', revision, edit: { cursor, pending } }),
+    ).toBeUndefined();
+  }
+  const frame = mock(read(bounds), playerDraft());
+  const first = await bookmark(frame, 'unedited');
+  void persist('project-A', first, origin);
+  await flushSelectionJournal();
+  expect(await recover('project-B', origin)).toEqual(first);
+  expect(await recover('project-B', 'another-origin')).toBeUndefined();
+  expect(await recover('project-B')).toBeUndefined();
+  const modified = await bookmark(frame, 'personal');
+  await persist('project-B', modified);
+  expect(await recover('project-A')).toEqual(first);
+  expect(await recover('project-B', origin)).toEqual(modified);
+  expect(await recover('project-C', origin)).toEqual(first);
+  await persist('project-C', undefined, origin);
+  expect(await recover('project-D', origin)).toBeUndefined();
+  expect(await recover('project-B')).toEqual(modified);
+  expect(JSON.stringify([...records])).not.toMatch(
+    /java-digest|project-A|minecraft|fingerprint|nativeProof/,
+  );
+});
+
+it('rejects changed checkpoints, copied ownership and stale versions before hydrating a selection', async () => {
+  records.clear();
+  const mark = await bookmark(mock(read(bounds), playerDraft()), 'source');
+  await persist('project', mark, 'digest');
+  const [[key, record], [other]] = Array.from(records) as [
+    [string, { mark: typeof mark; check: string }],
+    [string, unknown],
+  ];
+  records.set(other, record);
+  await expect(recover('new-project', 'digest')).rejects.toThrow('草稿');
+  for (const diff of [
+    { version: 1 },
+    { confirmed: true },
+    { cells: [[0, 1]] },
+    { draft: emptyDraft() },
+  ]) {
+    records.set(key, { ...record, mark: { ...record.mark, ...diff } });
+    await expect(recover('project')).rejects.toThrow('草稿');
+  }
+  const reader = vi.fn(async (b: ExtractionBox) => read(b));
+  await expect(replay({ ...mark, version: 1 } as never, reader, signal)).rejects.toThrow('无效');
+  await expect(replay({ ...mark, cells: [[0, 1]] } as never, reader, signal)).rejects.toThrow(
+    '无效',
+  );
+  expect(reader).not.toHaveBeenCalled();
 });

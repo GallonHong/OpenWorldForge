@@ -2,7 +2,7 @@ import { Int8, Int32, write } from '../packages/client/node_modules/nbtify/dist/
 import { writeWorldFixture } from './world-browser-fixtures';
 
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { expect, type Page } from '@playwright/test';
@@ -12,30 +12,7 @@ export async function verifySelectionJourney(page: Page, root: string) {
   page.on('pageerror', (error) => errors.push(error.message));
   const b = (name: string) => page.getByRole('button', { name, exact: true });
   const canvas = page.getByLabel('方块世界视口', { exact: true });
-  const blocks = [];
-  for (let y = 1; y <= 6; y++)
-    for (let z = 1; z <= 9; z++)
-      for (let x = 1; x <= 11; x++) {
-        if (
-          y === 1 ||
-          y === 6 ||
-          x === 1 ||
-          x === 6 ||
-          x === 11 ||
-          z === 9 ||
-          (z === 1 && !(x % 5 === 3 && y < 4))
-        )
-          blocks.push({
-            x,
-            y,
-            z,
-            state: y === 6 ? 'minecraft:oak_planks' : 'minecraft:stone_bricks',
-          });
-      }
-  const bytes = await encodeSchematic(
-    { ...createSchematic({ width: 13, height: 9, length: 11 }, 3465), offset: [-19, 63, -5] },
-    blocks,
-  );
+  const bytes = await twinStore();
   await page.getByLabel('选择世界文件').setInputFiles({
     name: '双店.schem',
     mimeType: 'application/octet-stream',
@@ -303,5 +280,87 @@ export async function verifyWorldSelection(page: Page, root: string, known = tru
   await b('重做').click();
   await expect(groups.getByLabel('操作对象')).toHaveValue('1');
   expect(await original()).toBe(hash);
+  expect(errors).toEqual([]);
+}
+
+async function twinStore() {
+  const blocks = [];
+  for (let y = 1; y <= 6; y++)
+    for (let z = 1; z <= 9; z++)
+      for (let x = 1; x <= 11; x++) {
+        if (
+          y === 1 ||
+          y === 6 ||
+          x === 1 ||
+          x === 6 ||
+          x === 11 ||
+          z === 9 ||
+          (z === 1 && !(x % 5 === 3 && y < 4))
+        )
+          blocks.push({
+            x,
+            y,
+            z,
+            state: y === 6 ? 'minecraft:oak_planks' : 'minecraft:stone_bricks',
+          });
+      }
+  return encodeSchematic(
+    { ...createSchematic({ width: 13, height: 9, length: 11 }, 3465), offset: [-19, 63, -5] },
+    blocks,
+  );
+}
+
+// Run these two phases in separate native processes with the same isolated
+// profile. Neither opens an existing .owfedit or applies a voxel edit.
+export async function verifySelectionRestart(page: Page, root: string, phase: 'mark' | 'restore') {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const b = (name: string) => page.getByRole('button', { name, exact: true });
+  const f = (name: string) => page.getByLabel(name, { exact: true });
+  if (phase === 'mark') {
+    await writeFile(root + '.schem', Buffer.from(await twinStore()), { flag: 'wx' });
+    await writeWorldFixture(root, 1024, await longShop(false));
+  }
+  const canvas = f('方块世界视口');
+  const smart = page.locator('section[aria-label="智能选择"]');
+  const summary = smart.locator('.editor-selection-summary');
+  const status = page.locator('.editor-selection-actions [role="status"]').first();
+  for (const format of ['schem', 'world']) {
+    if (format === 'schem') {
+      await f('选择世界文件').setInputFiles(root + '.schem');
+    } else {
+      await b('打开世界').click();
+      await page.locator('[data-world-folder]').setInputFiles(root);
+      await expect(f('主世界地图')).toBeVisible();
+      await f('世界 X').fill('0');
+      await f('世界 Z').fill('8');
+      await b('进入三维').click();
+    }
+    await expect(canvas).toBeVisible();
+    await b('智能选择').click();
+    if (phase === 'mark') {
+      await f('切换视角').selectOption('top');
+      await smart.getByRole('button', { name: '正点', exact: true }).click();
+      const rect = (await canvas.boundingBox())!;
+      await canvas.click({
+        position: { x: rect.width * (format === 'world' ? 0.5 : 0.45), y: rect.height * 0.44 },
+      });
+      await expect(summary).toContainText('正点 1');
+      if (format === 'schem') {
+        await smart.getByRole('button', { name: '单选', exact: true }).click();
+        await smart.getByRole('button', { name: '扣除', exact: true }).click();
+        await canvas.click({ position: { x: rect.width * 0.39, y: rect.height * 0.5 } });
+        await expect(summary).toContainText('扣除 1');
+      }
+    } else {
+      await expect(status).toContainText('已复核并恢复本机选区草稿', { timeout: 10000 });
+      await expect(summary).toContainText('正点 1');
+      await expect(summary).toContainText(format === 'schem' ? '扣除 1' : '扣除 0');
+    }
+    if (format === 'schem') {
+      await b('返回小屋').click();
+      await expect(page.getByText('7 / 7 部件可见')).toBeVisible();
+    }
+  }
   expect(errors).toEqual([]);
 }

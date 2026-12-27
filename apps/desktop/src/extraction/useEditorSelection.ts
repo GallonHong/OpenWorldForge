@@ -35,6 +35,7 @@ import {
 import {
   bookmark,
   persist,
+  pristineOrigin,
   recover,
   replay,
   type Bookmark,
@@ -44,6 +45,7 @@ import {
 type HistoryEvent = { label: string; undo: () => Promise<boolean>; redo: () => Promise<boolean> };
 export type EditorSelectionInput = {
   sourceKey: string;
+  selectionOrigin?: string;
   revision: number;
   edit?: Pick<EditStatus, 'groups' | 'cursor' | 'pending' | 'activeGroup'>;
   enabled: boolean;
@@ -132,7 +134,7 @@ export function useEditorSelection(options: EditorSelectionInput) {
     say(message);
     const sourceKey = opts.current.sourceKey;
     if (save && sourceKey)
-      void persist(sourceKey, next?.mark).catch((e) => {
+      void persist(sourceKey, next?.mark, pristineOrigin(opts.current)).catch((e) => {
         if (present.current === next && sourceKey === opts.current.sourceKey)
           say('当前结果仍在内存，草稿保存失败 · ' + explain(e));
       });
@@ -153,7 +155,8 @@ export function useEditorSelection(options: EditorSelectionInput) {
     const sourceKey = options.sourceKey;
     if (sourceKey)
       void run('检查选区草稿', async (signal) => {
-        const mark = await recover(sourceKey);
+        const origin = pristineOrigin(options);
+        const mark = await recover(sourceKey, origin);
         signal.throwIfAborted();
         if (!mark) return;
         if (mark.draft.local && !opts.current.finiteBlueprint)
@@ -161,6 +164,7 @@ export function useEditorSelection(options: EditorSelectionInput) {
         const frame = await replay(mark, opts.current.observe, signal);
         signal.throwIfAborted();
         update({ frame, mark, revision: opts.current.revision }, '已复核并恢复本机选区草稿', false);
+        if (origin) await persist(sourceKey, mark);
       });
     return () => {
       operation.current?.abort();

@@ -1,9 +1,8 @@
 import type { XYZ } from '@owf/client';
 import { brushState, type Snapshot } from '../../../../packages/client/src/extraction';
 import {
-  deleteCheckpoint,
   loadCheckpoint,
-  saveCheckpoint,
+  replaceCheckpoints,
 } from '../../../../packages/client/src/extraction/checkpoint';
 import { selectionSize } from '../../../../packages/client/src/world-browser/extraction';
 import { snapshotHash } from './SmartJob';
@@ -13,54 +12,69 @@ import { type Frame, type Reader, inside, previewSelection, readFrame } from './
 export type SelectionReceipt = { assetId: string; version: number; name: string };
 // No source payloads, native proofs, camera or local paths in the journal.
 export type Bookmark = Pick<Frame, 'draft' | 'bounds'> & {
-  version: 1;
+  version: 2;
   batch: string;
   digest: string;
   confirmed: boolean;
   receipt?: SelectionReceipt;
 };
-const digests = new WeakMap<Snapshot, Promise<string>>();
+// A reader may reuse the same Snapshot object after refreshing its cells.
+// Hash the active content every time it is replayed or explicitly confirmed.
 function content(src: Snapshot) {
-  let digest = digests.get(src);
-  if (!digest) {
-    const palette = src.palette.map(brushState);
-    const states = Array<string | null>(src.cells.length + src.holes.length).fill(null);
-    for (const [i, id] of src.cells) states[i] = palette[id]!;
-    digest = snapshotHash([
-      src.source.platform,
-      src.source.dimension,
-      src.dataVersion,
-      src.mode,
-      src.geometry,
-      src.min,
-      src.size,
-      states,
-      src.restricted,
-      src.stripped,
-      src.entities,
-      src.entityTypes,
-      src.entityVersions,
-      src.entityPairs,
-    ]);
-    digests.set(src, digest);
-  }
-  return digest;
+  const palette = src.palette.map(brushState);
+  const states = Array<string | null>(src.cells.length + src.holes.length).fill(null);
+  for (const [i, id] of src.cells) states[i] = palette[id]!;
+  return snapshotHash([
+    src.source.platform,
+    src.source.dimension,
+    src.dataVersion,
+    src.mode,
+    src.geometry,
+    src.min,
+    src.size,
+    states,
+    src.restricted,
+    src.stripped,
+    src.entities,
+    src.entityTypes,
+    src.entityVersions,
+    src.entityPairs,
+  ]);
 }
 export async function bookmark(frame: Frame, batch: string): Promise<Bookmark> {
   const { draft, bounds, item } = frame;
   return {
-    version: 1,
+    version: 2,
     draft,
     bounds,
     batch,
     confirmed: !item.reasons.length,
-    digest: await snapshotHash([await content(frame.src), item.kind, item.cells]),
+    digest: await snapshotHash([await content(frame.src), batch, draft, item.kind, item.cells]),
   };
 }
 export async function replay(mark: Bookmark, reader: Reader, signal: AbortSignal) {
   if (
-    mark.version !== 1 ||
+    mark.version !== 2 ||
     !mark.draft ||
+    typeof mark.digest !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(mark.digest) ||
+    Object.keys(mark).some(
+      (k) => !['version', 'draft', 'bounds', 'batch', 'digest', 'confirmed', 'receipt'].includes(k),
+    ) ||
+    Object.keys(mark.draft).some(
+      (k) =>
+        !['include', 'exclude', 'negative', 'positive', 'shared', 'target', 'local'].includes(k),
+    ) ||
+    (mark.draft.local !== undefined && typeof mark.draft.local !== 'boolean') ||
+    (mark.receipt !== undefined &&
+      (!mark.confirmed ||
+        !mark.receipt ||
+        typeof mark.receipt.assetId !== 'string' ||
+        !mark.receipt.assetId ||
+        !Number.isSafeInteger(mark.receipt.version) ||
+        mark.receipt.version < 1 ||
+        typeof mark.receipt.name !== 'string')) ||
+    typeof mark.batch !== 'string' ||
     typeof mark.confirmed !== 'boolean' ||
     !/^[-a-z0-9]{1,80}$/i.test(mark.batch)
   )
@@ -79,23 +93,76 @@ export async function replay(mark: Bookmark, reader: Reader, signal: AbortSignal
     throw Error('选区草稿坐标或数量异常');
   const src = await readFrame(reader, mark.bounds, signal);
   const frame = await previewSelection(src, mark.draft, signal, mark.confirmed);
-  if ((await bookmark(frame, mark.batch)).digest !== mark.digest)
+  const checked = await bookmark(frame, mark.batch);
+  if (checked.digest !== mark.digest || checked.confirmed !== mark.confirmed)
     throw Error('来源或选区已变化，无法沿用旧结果，请重新选取');
   signal.throwIfAborted();
   return frame;
 }
-let queue = Promise.resolve();
-const journalKey = async (sourceKey: string) =>
-  'editor-selection.v1.' + (await draftKey(sourceKey));
-export async function recover(sourceKey: string) {
-  await queue;
-  return (await loadCheckpoint(await journalKey(sourceKey))) as Bookmark | undefined;
+// A pristine file may get a different working-copy ID each time it opens.
+// Only unchanged sessions are eligible for a secondary lookup. Revisions,
+// previews, saved workspaces and explicit drafts use their own project IDs.
+export function pristineOrigin(input: {
+  selectionOrigin?: string;
+  revision: number;
+  edit?: { cursor?: number; pending?: number };
+}) {
+  return input.revision === 0 &&
+    !input.edit?.cursor &&
+    !input.edit?.pending &&
+    input.selectionOrigin?.trim()
+    ? input.selectionOrigin
+    : undefined;
 }
-export function persist(sourceKey: string, mark?: Bookmark) {
-  const write = queue.then(async () => {
-    const id = await journalKey(sourceKey);
-    return mark ? saveCheckpoint(id, mark) : deleteCheckpoint(id);
-  });
-  queue = write.catch(() => {});
+
+let queue = Promise.resolve();
+let retry: (() => Promise<void>) | undefined;
+const journalKey = async (key: string, origin = false) =>
+  'editor-selection.v2.' + (origin ? 'origin.' : 'project.') + (await draftKey(key));
+type Entry = { mark: Bookmark; check: string };
+async function read(key: string) {
+  const entry = (await loadCheckpoint(key)) as Entry | undefined;
+  if (entry === undefined) return;
+  if (
+    !entry?.mark ||
+    entry.mark.version !== 2 ||
+    entry.check !== (await snapshotHash([key, entry.mark]))
+  )
+    throw Error('本机选区草稿版本或内容已变化，请重新选择');
+  return entry.mark;
+}
+export async function recover(sourceKey: string, origin?: string) {
+  await queue;
+  const primary = await read(await journalKey(sourceKey));
+  return primary ?? (origin ? read(await journalKey(origin, true)) : undefined);
+}
+export function persist(sourceKey: string, mark?: Bookmark, origin?: string) {
+  const save = async () => {
+    const ids = [await journalKey(sourceKey)];
+    if (origin) ids.push(await journalKey(origin, true));
+    const entries: [string, Entry | undefined][] = [];
+    for (const id of ids)
+      entries.push([id, mark ? { mark, check: await snapshotHash([id, mark]) } : undefined]);
+    await replaceCheckpoints(entries);
+  };
+  const write = queue.then(save);
+  queue = write.then(
+    () => {
+      retry = undefined;
+    },
+    () => {
+      retry = save;
+    },
+  );
   return write;
+}
+export function flushSelectionJournal() {
+  const flushed = queue.then(async () => {
+    if (retry) {
+      await retry();
+      retry = undefined;
+    }
+  });
+  queue = flushed.catch(() => {});
+  return flushed;
 }
