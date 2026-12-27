@@ -187,8 +187,10 @@ export function WorldPlanner({
     reset();
     if (
       next.city?.joint &&
-      doc.city === next.city &&
-      (doc.regions !== next.regions || doc.nature !== next.nature || doc.seed !== next.seed)
+      (next.city.joint.local || next.city.joint.selected || next.city.joint.approvals) &&
+      (doc.seed !== next.seed ||
+        JSON.stringify(doc.regions) !== JSON.stringify(next.regions) ||
+        JSON.stringify(doc.nature) !== JSON.stringify(next.nature))
     )
       next = { ...next, city: refreshJoint(next.city) };
     setHistory((s) => record(s, { doc: next, selection: id }));

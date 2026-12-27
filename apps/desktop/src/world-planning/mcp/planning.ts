@@ -10,6 +10,7 @@ import {
 } from '@owf/client';
 import { PlanFrames, planCamera } from './plan-frames';
 import { reviseJoint, reviewSummary, type JointArgs } from './plan-joint';
+import { localChange, refreshJoint } from '../joint-edit';
 import { toggleLot } from '../city-edit';
 import { inspectPlaces, placeIndex, type PlaceQuery } from './plan-places';
 import { inspectRoutes, type RouteQuery } from './plan-routes';
@@ -120,8 +121,14 @@ function revise(name: string, args: Args, base: PlanDocument, map: PlanPreview, 
       region.depth = args.depth ?? region.depth;
     } else throw Error('山地使用 height，森林使用 density，湖泊使用 depth 或 waterLevel');
   } else throw Error('未开放该规划工具');
-  if (name !== 'plan_choose' && next.city?.joint && JSON.stringify(next) !== JSON.stringify(base))
-    delete next.city.joint.selected;
+  if (name !== 'plan_choose' && next.city?.joint && JSON.stringify(next) !== JSON.stringify(base)) {
+    next.city =
+      name === 'plan_adjust' && base.city
+        ? localChange(base.city, next.city, map.city?.joint)
+        : refreshJoint(next.city);
+    if (name === 'plan_adjust' && !next.city.joint?.local)
+      throw Error('找不到已通过复核的原始方案，不能进行局部调整');
+  }
   if (!isWorldPlan(next)) throw Error('规划参数超限或引用无效');
   return next;
 }

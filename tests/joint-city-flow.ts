@@ -203,6 +203,7 @@ export async function verifyJointCityFlow(page: Page, output: string) {
       expect(response.worldWrites).toBe(0);
       await ready();
       await expect(summary).not.toHaveAttribute('data-digest', digest!);
+      await expect(plan.locator('[data-local-edit]')).toHaveAttribute('data-local-edit', tavern);
       await click('撤销');
       await ready();
       await expect(summary).toHaveAttribute('data-digest', digest!);

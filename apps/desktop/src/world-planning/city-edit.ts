@@ -131,7 +131,20 @@ export function useCity(
   const display = activeTrial?.preview ?? preview;
   const available = detached?.doc === doc ? detached.assets : [];
   function change(next: CityPlan) {
-    setPending(playerChange(plan, next));
+    // Keep the last reviewed branch while a player edits the X and Z fields
+    // separately. A new input invalidates its display, not its provenance.
+    const validTrial =
+      trial?.doc === doc && trial.preview?.city?.valid && trial.preview.city.joint?.selected
+        ? trial
+        : undefined;
+    setPending(
+      playerChange(
+        plan,
+        next,
+        validTrial?.preview?.city?.joint ?? preview?.city?.joint,
+        validTrial?.plan ?? base,
+      ),
+    );
   }
   function toggle(source: OptionalSource) {
     const next = toggleSource(plan, source, available);

@@ -252,9 +252,16 @@ it('reuses exactly the same framing, protects decisions and accepts one undoable
     frame: { reason: 'correction', center: [31, 63, 14], span: 28 },
   });
   expect(engine.map.mock.calls[0]![0].city!.joint!.selected).toBeUndefined();
-  expect(engine.map.mock.calls[0]![0].city!.joint!.approvals).toEqual([
-    { id: 'r1-market', digest },
-  ]);
+  const adjusted = engine.map.mock.calls[0]![0].city!.joint!;
+  expect(adjusted.approvals).toBeUndefined();
+  expect(adjusted.local).toEqual({
+    strategy: 'split',
+    digest,
+    focus: 'r1-market',
+    program: original.city!.joint!.program,
+  });
+  expect(adjusted.local!.program).not.toBe(original.city!.joint!.program);
+  expect(original.city!.joint!.approvals).toEqual([{ id: 'r1-market', digest }]);
   expect((await call('plan_adjust', args)).replayed).toBe(true);
   expect((await call('plan_adjust', { ...args, opId: 'another' })).error).toMatchObject({
     code: 'STALE_FRAME',
@@ -286,4 +293,32 @@ it('blocks stale alternatives, scoped choices and pending interior changes', asy
     (await call('plan_apply', { opId: 'x', previewId: result.previewId })).error,
   ).toMatchObject({ code: 'BLOCKED' });
   expect(history).toHaveLength(0);
+});
+it('expires local guards on ordinary MCP edits, and cannot create them for unrelated input', async () => {
+  const { call, panel, engine } = setup();
+  const before = panel.doc.city!.joint!;
+  before.local = {
+    strategy: 'split',
+    digest,
+    focus: 'r1-market',
+    program: structuredClone(before.program),
+  };
+  before.program[0]!.facing = '+Z';
+  before.approvals = [{ id: 'r1-shop', digest }];
+  const proposal = await call('plan_style', { regionId: 1, style: 'oldtown', spacing: 27 });
+  expect(proposal.effective).toBe(true);
+  expect(engine.map.mock.calls[0]![0].city?.joint?.local).toBeUndefined();
+  expect(before.local?.focus).toBe('r1-market');
+  expect(before.approvals).toHaveLength(1);
+  const initial = await call('plan_observe', { textOnly: true });
+  const result = await call('plan_relation', {
+    regionId: 1,
+    objectId: 'r1-market',
+    frameId: initial.frameId,
+    relation: 'facePlaza',
+    required: false,
+    opId: 'plaza',
+  });
+  expect(result.effective).toBe(true);
+  expect(engine.map.mock.calls.at(-1)![0].city?.joint?.local).toBeUndefined();
 });

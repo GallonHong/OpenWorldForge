@@ -111,7 +111,10 @@ it.skipIf(!exe)(
       span: 36,
     });
     expect(proposal.difference).toMatchObject({ changed: expect.any(Number) });
-    expect((proposal.difference as { changed: number }).changed).toBeGreaterThan(0);
+    const changed = (proposal.difference as { changed: number }).changed;
+    expect(changed).toBeGreaterThan(0);
+    expect(proposal.joint).toMatchObject({ changes: changed });
+
     expect((await call('plan_adjust', args)).replayed).toBe(true);
     expect(
       (await call('plan_apply', { opId: 'commit', previewId: proposal.previewId })).worldWrites,
@@ -119,6 +122,19 @@ it.skipIf(!exe)(
     expect(panel.doc.city!.joint!.program.find((o) => o.id === 'r1-tavern')!.facing).toBe(
       facing === 'east' ? '+X' : '-X',
     );
+    expect(panel.doc.city?.joint?.local).toMatchObject({
+      digest: review!.digest,
+      focus: 'r1-tavern',
+      program: doc.city!.joint!.program,
+    });
+    const reloaded: PlanDocument = JSON.parse(JSON.stringify(panel.doc));
+    expect(isWorldPlan(reloaded)).toBe(true);
+    const replay = await engine.map(reloaded);
+    expect(replay.city?.joint?.selected).toBe((proposal.joint as { selected: string }).selected);
+    expect(replay.city?.joint?.changes.length).toBe(changed);
+    expect(replay.city?.joint?.alternatives.filter((a) => a.valid).map((a) => a.strategy)).toEqual([
+      panel.doc.city!.joint!.local!.strategy,
+    ]);
     await call('plan_undo', { opId: 'undo', revision: 1 });
     expect(panel.doc).toBe(doc);
   },

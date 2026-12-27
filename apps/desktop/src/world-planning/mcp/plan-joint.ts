@@ -35,6 +35,9 @@ export function reviseJoint(
     const a = review.alternatives.find((a) => a.id === args.alternativeId && a.valid);
     if (!a || review.digest !== args.digest)
       throw Error('方案已过期或无法使用，请按最新排名重新选择');
+    if (spec.local) throw Error('局部返工需保留原路网，请由玩家切回全区试排');
+    if (spec.selected?.strategy === a.strategy && spec.selected.digest === review.digest) return;
+    delete spec.approvals;
     spec.selected = { digest: review.digest, strategy: a.strategy };
     return;
   }
@@ -50,7 +53,7 @@ export function reviseJoint(
     if (args.state !== undefined) {
       if (args.state !== 'open' && args.state !== 'closed' && args.state !== 'removed')
         throw Error('未知通行状态');
-      target.state = args.state;
+      if ((target.state ?? 'open') !== args.state) target.state = args.state;
     }
     if (args.anchorX !== undefined || args.anchorZ !== undefined) {
       if (args.anchorX === undefined || args.anchorZ === undefined)

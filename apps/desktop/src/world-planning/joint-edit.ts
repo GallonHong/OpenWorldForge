@@ -4,6 +4,7 @@ import {
   type CityPlan,
   type JointRequest,
   type JointSpec,
+  type JointReview,
   type PlanDocument,
 } from '@owf/client';
 
@@ -68,7 +69,7 @@ export function prepareJoint(plan: CityPlan, regionId?: number) {
 }
 export function refreshJoint(next: CityPlan): CityPlan {
   if (!next.joint) return next;
-  const { selected: _, approvals: __, ...spec } = next.joint;
+  const { selected: _, approvals: __, local: ___, ...spec } = next.joint;
   return { ...next, joint: spec };
 }
 export function updateJointRequest(spec: JointSpec, id: string, patch: Partial<JointRequest>) {
@@ -85,12 +86,65 @@ export function updateJointRequest(spec: JointSpec, id: string, patch: Partial<J
   });
   return { ...spec, program };
 }
-export function playerChange(plan: CityPlan, next: CityPlan): CityPlan {
+// A local adjustment is relative to an actual, selected review, never the first
+// card in the ranking. Keep only one generation of input and no inherited approvals.
+export function localChange(previous: CityPlan, next: CityPlan, review?: JointReview): CityPlan {
+  const clean = refreshJoint(next);
+  const before = previous.joint,
+    after = clean.joint;
+  const selected = review?.alternatives.find((a) => a.id === review.selected && a.valid);
+  if (!before || !after || !review || !selected || before.program.length !== after.program.length)
+    return clean;
+  const common = (city: CityPlan) => {
+    const { joint, ...layout } = city;
+    const { program: _, local: __, selected: ___, approvals: ____, ...rules } = joint!;
+    return JSON.stringify([layout, rules]);
+  };
+  if (common(previous) !== common(next)) return clean;
+  const sameIdentity = ({ facing: _, anchor: __, state: ___, ...request }: JointRequest) =>
+    JSON.stringify(request);
+  let focus: string | undefined;
+  for (let i = 0; i < before.program.length; i++) {
+    const p = before.program[i]!,
+      q = after.program[i]!;
+    if (JSON.stringify(p) === JSON.stringify(q)) continue;
+    if (focus || p.locked || sameIdentity(p) !== sameIdentity(q)) return clean;
+    focus = p.id;
+  }
+  if (!focus) return clean;
+  return {
+    ...clean,
+    joint: {
+      ...after,
+      local: {
+        strategy: selected.strategy,
+        digest: review.digest,
+        focus,
+        program: structuredClone(before.program),
+      },
+    },
+  };
+}
+export function playerChange(
+  plan: CityPlan,
+  next: CityPlan,
+  review?: JointReview,
+  previous = plan,
+): CityPlan {
   if (!plan.joint || !next.joint) return next;
   // Only a fresh choice/approval action can keep its own proof. All ordinary
   // changes (including an input toggled from the flow graph) expire them.
   const joint = next.joint;
-  if (joint.selected && plan.joint.selected !== joint.selected) return next;
-  if (joint.approvals && plan.joint.approvals !== joint.approvals) return next;
-  return refreshJoint(next);
+  if (
+    (joint.selected || joint.approvals) &&
+    JSON.stringify(refreshJoint(plan)) === JSON.stringify(refreshJoint(next))
+  ) {
+    if (joint.selected && JSON.stringify(plan.joint.selected) !== JSON.stringify(joint.selected)) {
+      const clean = refreshJoint(next);
+      return { ...clean, joint: { ...clean.joint!, selected: joint.selected } };
+    }
+    if (joint.approvals && JSON.stringify(plan.joint.approvals) !== JSON.stringify(joint.approvals))
+      return next;
+  }
+  return localChange(previous, next, review);
 }

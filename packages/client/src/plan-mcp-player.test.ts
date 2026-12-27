@@ -6,6 +6,7 @@ import {
   townExample,
   type CityPlan,
   type JointSpec,
+  type JointReview,
 } from './world-plan';
 import {
   playerChange,
@@ -86,4 +87,68 @@ describe('player-controlled joint siting', () => {
     };
     expect(playerChange(before, approved).joint?.approvals).toEqual(approved.joint.approvals);
   });
+});
+it('binds only a single object pose edit to the previous winning strategy and never nests old guards', () => {
+  const doc = townJointExample(),
+    plan = doc.city!,
+    spec = plan.joint!,
+    digest = 'b'.repeat(64);
+  spec.approvals = [{ id: 'r1-shop', digest }];
+  spec.selected = { digest, strategy: 'split' };
+  const review = {
+    selected: 'B',
+    digest,
+    alternatives: [
+      { id: 'A', strategy: 'split', valid: true },
+      { id: 'B', strategy: 'terrace', valid: true },
+    ],
+  } as JointReview;
+  for (const patch of [
+    { facing: '+Z' as const },
+    { anchor: [12, -33] as [number, number] },
+    { state: 'closed' as const },
+    { state: 'removed' as const },
+  ]) {
+    const next = playerChange(
+      plan,
+      { ...plan, joint: updateJointRequest(spec, 'r1-market', patch) },
+      review,
+    );
+    expect(next.joint?.local).toEqual({
+      digest,
+      strategy: 'terrace',
+      focus: 'r1-market',
+      program: spec.program,
+    });
+    expect(next.joint?.selected).toBeUndefined();
+    expect(next.joint?.approvals).toBeUndefined();
+    expect(next.joint?.local?.program[0]).not.toBe(spec.program[0]);
+    expect(isCityPlan(next)).toBe(true);
+    const moved = playerChange(
+      next,
+      { ...next, joint: updateJointRequest(next.joint!, 'r1-shop', { anchor: [8, 12] }) },
+      { ...review, digest: 'c'.repeat(64) },
+    );
+    expect(moved.joint!.local?.program).toEqual(next.joint!.program);
+    expect(moved.joint!.local?.digest).toBe('c'.repeat(64));
+    expect(playerChange(next, { ...next, width: 7 }, review).joint?.local).toBeUndefined();
+    expect(
+      playerChange(next, { ...next, joint: { ...next.joint!, relations: [] } }, review).joint
+        ?.local,
+    ).toBeUndefined();
+    expect(
+      playerChange(
+        plan,
+        { ...next, joint: updateJointRequest(next.joint!, 'r1-tavern', { state: 'removed' }) },
+        review,
+      ).joint?.local,
+    ).toBeUndefined();
+  }
+  expect(
+    playerChange(
+      plan,
+      { ...plan, joint: updateJointRequest(spec, 'r1-market', { use: 'school' }) },
+      review,
+    ).joint?.local,
+  ).toBeUndefined();
 });

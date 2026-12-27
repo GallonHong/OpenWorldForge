@@ -18,6 +18,7 @@ import {
   effects,
   routeNames,
   prepareJoint,
+  refreshJoint,
   updateJointRequest,
 } from './joint-edit';
 import type { CityEditor } from './city-edit';
@@ -519,6 +520,17 @@ export function JointPanel({ editor: e, regionId, locked }: Props) {
       {!spec && <small>把重要建筑和街道一起试排。没有合适素材时可先搭白模。</small>}
       {spec && target && (
         <>
+          {spec.local && (
+            <div data-local-edit={spec.local.focus}>
+              <small>
+                局部返工 · {uses[spec.program.find((p) => p.id === spec.local!.focus)!.use]}
+                。核对与上次方案相连的街道、入口和保护范围。
+              </small>
+              <button type="button" onClick={() => void e.test(refreshJoint(plan))}>
+                重新试排全区
+              </button>
+            </div>
+          )}
           {review && <Alternatives review={review} editor={e} />}
           {e.trial?.error && (
             <p className="wp-warning" role="alert">
@@ -573,11 +585,13 @@ export function JointPanel({ editor: e, regionId, locked }: Props) {
                     <MapPin size={12} />
                     {purposes[d.purpose]} · {d.at.join(', ')} · 朝{faces[d.face]}
                     <small>
-                      {d.reserved
-                        ? '预留门位，尚未通行'
-                        : d.streetId
-                          ? '接 ' + d.streetId + ' · ' + d.path.length + ' 格'
-                          : '未接街道'}{' '}
+                      {obj.state === 'removed'
+                        ? '原门位，建筑已拆除'
+                        : d.reserved
+                          ? '预留门位，尚未通行'
+                          : d.streetId
+                            ? '接 ' + d.streetId + ' · ' + d.path.length + ' 格'
+                            : '未接街道'}{' '}
                       · 宽 {d.width} 高 {d.height}
                     </small>
                   </button>
