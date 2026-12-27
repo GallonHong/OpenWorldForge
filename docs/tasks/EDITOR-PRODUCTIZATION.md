@@ -17,6 +17,8 @@
 
 ## 复测规则
 
+合并版 `d82f468` 的[独立大图记录](../qa/EDITOR-JOURNEY.md#合并版本的整图独立试用)将首次重启失败与离线重试分别列出。[设备与样本对照](../qa/EDITOR-LOD.md#合并版的两种渲染环境)列出同一版本的首屏、远近切换及资源采样。
+
 按[开发环境说明](../DEVELOPMENT.md)运行 `pnpm check`、`pnpm test:e2e`、`pnpm build` 和 `pnpm test:desktop`。桌面使用独立配置，不占用玩家当前工程。合成世界、独立读取器、玩家存档和游戏内重新进入分别记录。独立读取器通过只说明相应数据可回读。
 
 [独立大世界测试](../../tests/editor-world-trial.ts)默认关闭。用 `OWF_TRIAL_SELFTEST=1` 跑合成对照。冻结程序和参数后，才用 `OWF_LOCAL_WORLD_TRIAL` 指定保留的本地存档，运行 `pnpm test:desktop --grep "independent local world trial" --workers=1`。测试数据、配置和输出放在仓库外。禁止按存档名称、位置或建筑形状设置专用逻辑。

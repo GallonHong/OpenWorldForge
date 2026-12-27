@@ -255,3 +255,20 @@ A01 是坐标和事务样本，不代表完整建筑模型。后续用自制几�
 - `world_open / world_window / world_cancel / world_close` 使用独立只读会话。`world_browser.rs` 与 `world-browser/desktop.ts` 维护小端长度、JSON 头和有预算的二进制成员。世界跳转输入为格坐标，Rust 窗口中心为区块坐标，负坐标向下取整。过期请求不能替换当前窗口。地图与拾取共享同一窗口。
 - `suitability_report` 和 `placement_report` 不改变工程。`placement_preview` 重新校验 revision、scope、settings、candidateId 与当前素材版本。应用前仍检查待确认状态、保护和格数预算。
 - `district_report` 按令牌、修订、代次和参数绑定报告。`district_cancel` 可在工作区锁外发出取消。`graph_preview` 必须精确匹配宿主保留的候选、参数、代次和摘要。摘要仅供结果对比。接受后 `Step::Generation` 保存版本化参数、实际补丁和每格的稳定对象、原始值与上次生成值。缓存不入档。重开后 `graphSettings` 恢复最近已应用的参数，撤销时同步回退。
+
+## 主世界编辑与恢复
+
+以下约定扩展已有世界浏览和编辑会话。实现与回放见[主编辑器交接](tasks/EDITOR-PRODUCTIZATION.md)。命令参数在客户端使用 camelCase，源世界只作输入。
+
+- [`world_surface`](../packages/client/src/world-browser/desktop.ts) 的请求可带 `profile: true`。只有已读区块才允许返回 `bands`，按列号、最低 Y、最高 Y、调色板下标四个整数记录一个实心段。每块至多 8,192 段，列号 0–255，同列升序且不相交，首尾高度都包含。缺失分层不代表内部全空或全实。远景和高清底图没有编辑权限。
+- [`edit_world_window`](../apps/desktop/src-tauri/src/streaming.rs) 的 `windowKey` 包含浏览会话编号和代次，`center` 为区块坐标。在线时 Rust 从已验证窗口取得方块，离线时仅使用可恢复备份。`resume` 要求匹配旧编辑令牌。地图、近景与副屏共享一个编辑会话，切换视角不写历史。
+- [`voxel_edit`](../packages/client/src/voxels.ts) 在首次修改前可携带 `draft: {key, name}`。首次落盘返回 `{preview, firstDraft}`，前端按修订 1 校验。写盘失败不发布修改。普通操作仍返回原预览结构。流式工程的 OWE1 源段以 OWM1 开头，保存来源身份、必要原始窗口和可重放的历史，远景缓存不入档。
+- [草稿](../apps/desktop/src-tauri/src/drafts.rs)用 `list_drafts` 枚举，`save_draft` 核对 token、revision 和预期时间戳。`read_draft` 与 `discard_draft` 需要 key 和 stamp。手动保存的工程与本机草稿分开。来源重新关联用 `verify_world_backup` 逐窗核对。主动同步调用 [`compare_world_version`](../apps/desktop/src-tauri/src/world_sync.rs) 分批比较旧备份、旧修改和新来源。收齐前返回空值。复核后 `apply_world_version` 依据 decisions 生成独立工程，或用 `cancel_world_version` 取消。
+- [选区预检](../apps/desktop/src-tauri/src/recognition.rs)的 `inspect_observation` 可接收 `selection` 和 `confirmSelection`，按编辑后的真实观测计算手动蒙版，不接受历史写入。[`group`](../packages/client/src/groups.ts) 的 `transform` 只能给一个组号或一组格位。复制产生独立组。分组、笔刷和街道提交沿用 Rust 撤销顺序。若返回 `terrainConflict: true`，必须有非空警告、`pending: 0` 且没有放置或建造结果，禁止显示应用按钮。
+- [导出新世界](../apps/desktop/src-tauri/src/world_export.rs)用 `begin_world_export` 取得单一任务号。`world_export_part` 依次发送小端 u32 头长、最多 16 KiB 的 JSON 成员头、最多 4 MiB 的原始分段。发布前 `finish_world_export` 复核来源与当前工程，失败或 `cancel_world_export` 不发布。可写版本和限制按[平台验证表](qa/EDITOR-WORLD-EXPORT.md)执行。
+
+## 联合规划与本机取景
+
+[规划文档](../contracts/world-plan.schema.json)的 `city.joint` 可选。格式 `version: 1`，当前求解规则 `owf-joint-2`。旧文档没有该字段时沿用原路网。选址、通行、白模替代和室内修改批准绑定到相应对象、版本和候选，求解缓存不代替批准。
+
+[`plan_context`、`plan_observe`、`plan_locate`、`plan_adjust`](../tools/mcp/PLAN.md)共用草稿批次、修订和帧号。图签像素与实际命中分开返回。专题图使用分析色，规划返图用 `frame.textures` 报告贴图覆盖，提取的 `capture_slice` 和 `observe` 使用 `material`。资源或目标改变后须重新取景。应用授权仅限本次草稿，不能修改源存档或批准室内拆改。
