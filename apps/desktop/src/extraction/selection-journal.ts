@@ -20,10 +20,13 @@ export type Bookmark = Pick<Frame, 'draft' | 'bounds'> & {
 };
 // A reader may reuse the same Snapshot object after refreshing its cells.
 // Hash the active content every time it is replayed or explicitly confirmed.
-function content(src: Snapshot) {
+function content(src: Snapshot, columns?: ReadonlySet<number>) {
   const palette = src.palette.map(brushState);
   const states = Array<string | null>(src.cells.length + src.holes.length).fill(null);
-  for (const [i, id] of src.cells) states[i] = palette[id]!;
+  const area = src.size[0] * src.size[2];
+  for (const [i, id] of src.cells)
+    states[i] = !columns || columns.has(i % area) ? palette[id]! : '';
+
   return snapshotHash([
     src.source.platform,
     src.source.dimension,
@@ -52,6 +55,39 @@ export async function bookmark(frame: Frame, batch: string): Promise<Bookmark> {
     digest: await snapshotHash([await content(frame.src), batch, draft, item.kind, item.cells]),
   };
 }
+// A brush may change distant terrain within the observation margin. This is
+// only for one accepted in-session brush, never for opening a journal or
+// replaying undo. Keep the full height of each selected/pinned column and
+// its neighbours, including foundations. Holes and entity data stay strict.
+export async function verifyBrushSelection(before: Frame, after: Frame) {
+  const d = before.draft,
+    { src } = before;
+  const [w, , depth] = src.size;
+  const guard = new Set<number>();
+  const add = (x: number, z: number) => {
+    for (let i = Math.max(0, x - 1); i <= Math.min(w - 1, x + 1); i++)
+      for (let k = Math.max(0, z - 1); k <= Math.min(depth - 1, z + 1); k++) guard.add(i + k * w);
+  };
+  for (const i of before.item.cells) add(i % w, Math.floor(i / w) % depth);
+  for (const p of [
+    ...d.positive,
+    ...d.negative,
+    ...d.shared,
+    ...d.include,
+    ...d.exclude,
+    ...(d.target ? [d.target.at] : []),
+  ])
+    add(p[0] - src.min[0], p[2] - src.min[2]);
+  const changed =
+    before.item.kind !== after.item.kind ||
+    !!before.item.incomplete !== !!after.item.incomplete ||
+    JSON.stringify(before.item.cells) !== JSON.stringify(after.item.cells) ||
+    JSON.stringify(before.sharedReview ?? []) !== JSON.stringify(after.sharedReview ?? []) ||
+    JSON.stringify(before.draft) !== JSON.stringify(after.draft) ||
+    (await content(before.src, guard)) !== (await content(after.src, guard));
+  if (changed) throw Error('地形已改变选区、手动标记或支撑，请重新核对选区');
+}
+
 export async function replay(mark: Bookmark, reader: Reader, signal: AbortSignal) {
   if (
     mark.version !== 2 ||

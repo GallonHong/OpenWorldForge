@@ -306,7 +306,7 @@ export async function verifyWorldSelection(page: Page, root: string, known = tru
   expect(errors).toEqual([]);
 }
 
-async function twinStore() {
+export function twinStoreBlocks() {
   const blocks = [];
   for (let y = 1; y <= 6; y++)
     for (let z = 1; z <= 9; z++)
@@ -327,9 +327,13 @@ async function twinStore() {
             state: y === 6 ? 'minecraft:oak_planks' : 'minecraft:stone_bricks',
           });
       }
+  return blocks;
+}
+
+async function twinStore() {
   return encodeSchematic(
     { ...createSchematic({ width: 13, height: 9, length: 11 }, 3465), offset: [-19, 63, -5] },
-    blocks,
+    twinStoreBlocks(),
   );
 }
 

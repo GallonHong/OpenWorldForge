@@ -23,6 +23,7 @@ import {
 import {
   bookmark,
   replay,
+  verifyBrushSelection,
   pristineOrigin,
   recover,
   persist,
@@ -89,6 +90,36 @@ function playerDraft() {
   const corrected = editDraft(manual, 'single', [removed], true);
   return editDraft(corrected, 'positive', [pin]);
 }
+it('keeps only distant terrain edits outside selected columns, support, markers and adjacent cells', async () => {
+  const src = read([
+    [-20, 60, 1],
+    [-4, 70, 12],
+  ]);
+  const a = mock(src, playerDraft(), true);
+  const changed = (at: XYZ) => {
+    const b = structuredClone(a);
+    const index = slot(at, b.src.size, b.src.min);
+    const cell = b.src.cells.find(([s]) => s === index)!;
+    cell[1] = 1 - cell[1];
+    return b;
+  };
+  const distant = changed([-5, 63, 7]);
+  await expect(verifyBrushSelection(a, distant)).resolves.toBeUndefined();
+  for (const at of [pane, pin, removed, [-17, 60, 5] as XYZ, [-18, 62, 4] as XYZ]) {
+    await expect(verifyBrushSelection(a, changed(at))).rejects.toThrow('支撑');
+  }
+  const member = structuredClone(a);
+  member.item.cells.pop();
+  await expect(verifyBrushSelection(a, member)).rejects.toThrow('选区');
+  const shared = { ...a, sharedReview: [1] };
+  await expect(verifyBrushSelection(a, shared)).rejects.toThrow('选区');
+  const hole = structuredClone(a);
+  hole.src.holes.push(hole.src.cells.pop()![0]);
+  await expect(verifyBrushSelection(a, hole)).rejects.toThrow('选区');
+  const entity = structuredClone(a);
+  entity.src.entities = [[1, 'payload']];
+  await expect(verifyBrushSelection(a, entity)).rejects.toThrow('选区');
+});
 it('keeps manual edits on a wider negative-coordinate window and rejects alias slots', async () => {
   const draft = playerDraft();
   const frame = mock(read(bounds), draft);

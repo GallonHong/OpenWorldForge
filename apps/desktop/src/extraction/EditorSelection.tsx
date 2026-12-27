@@ -278,8 +278,8 @@ function DetailScene({ selection: s }: Props) {
     }
   }, [world]);
   useLayoutEffect(() => {
-    viewer.current?.setSmartSelection(s.config);
-  }, [s.config]);
+    viewer.current?.setSmartSelection(s.detailConfig);
+  }, [s.detailConfig]);
   useLayoutEffect(() => {
     viewer.current?.tintUnitFaces((x, y, z) => s.colors.get([x, y, z].join(',')));
   }, [s.colors, world]);

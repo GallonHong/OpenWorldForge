@@ -39,6 +39,7 @@ import {
   pristineOrigin,
   recover,
   replay,
+  verifyBrushSelection,
   type Bookmark,
   type SelectionReceipt,
 } from './selection-journal';
@@ -50,6 +51,7 @@ export type EditorSelectionInput = {
   revision: number;
   edit?: Pick<EditStatus, 'groups' | 'cursor' | 'pending' | 'activeGroup'>;
   enabled: boolean;
+  detailEnabled?: boolean;
   observe: Reader;
   prepareGroup?: (
     bounds: [XYZ, XYZ],
@@ -94,6 +96,15 @@ export function useEditorSelection(options: EditorSelectionInput) {
   // A world edit still consumes just the native cursor step. These are
   // selection bookmarks for that step, not extra undo commands or voxels.
   const linked = useRef(new Map<number, Step>());
+  const brushes = useRef(new Map<number, { before: Bookmark; after?: Bookmark }>());
+  function recordedWorldStep(step: number, isBrush: boolean) {
+    // A freshly committed edit can occupy the cursor of a discarded redo.
+    for (const cursor of brushes.current.keys()) if (cursor >= step) brushes.current.delete(cursor);
+    const base = present.current;
+    if (!isBrush || !base || base.revision !== opts.current.revision) return;
+    brushes.current.set(step, { before: base.mark });
+    if (brushes.current.size > 128) brushes.current.delete(brushes.current.keys().next().value!);
+  }
   const queued = useRef<{ cursor: number; batch: string; membership?: number } | undefined>(
     undefined,
   );
@@ -145,6 +156,7 @@ export function useEditorSelection(options: EditorSelectionInput) {
   useEffect(() => {
     present.current = undefined;
     linked.current.clear();
+    brushes.current.clear();
     previous.current = options.edit;
     queued.current = undefined;
     showWall(false);
@@ -225,7 +237,35 @@ export function useEditorSelection(options: EditorSelectionInput) {
       requested = queued.current;
     queued.current = undefined;
     const back = step < prior;
-    const record = linked.current.get(back ? prior : step);
+    const cursor = back ? prior : step;
+    const brush = brushes.current.get(cursor);
+    if (
+      brush &&
+      base &&
+      base.mark.digest === (back ? (brush.after ?? brush.before) : brush.before).digest
+    ) {
+      if (!back) for (const n of linked.current.keys()) if (n >= step) linked.current.delete(n);
+      void run('正在核对地形与选区', async (signal) => {
+        const p = opts.current;
+        let mark = back ? brush.before : brush.after;
+        let frame: Frame;
+        if (mark) {
+          frame = await replay(mark, p.observe, signal);
+        } else {
+          const src = await readFrame(p.observe, base.frame.bounds, signal);
+          frame = await previewSelection(src, base.frame.draft, signal);
+          await verifyBrushSelection(base.frame, frame);
+          signal.throwIfAborted();
+          mark = await bookmark(frame, crypto.randomUUID());
+          signal.throwIfAborted();
+          brush.after = mark;
+        }
+        signal.throwIfAborted();
+        update({ frame, mark, revision: p.revision }, '已核对地形与选区，保留原手动修正');
+      });
+      return;
+    }
+    const record = linked.current.get(cursor);
     const membership =
       requested?.cursor === prior && requested.batch === base?.mark.batch
         ? requested.membership
@@ -463,15 +503,16 @@ export function useEditorSelection(options: EditorSelectionInput) {
     choose('visible', cells, alt || action === 'subtract', undefined, !alt && action === 'replace');
   const box = (bounds: ExtractionBox, alt = false) =>
     choose('volume', bounds, alt || action === 'subtract', bounds, !alt && action === 'replace');
-  const config: SmartSelection | null = options.enabled
-    ? {
-        mode: mode === 'visible' || mode === 'volume' ? mode : 'click',
-        onPick: pick,
-        onSelect: select,
-        onBox: box,
-        onError: say,
-      }
-    : null;
+  const config: SmartSelection | null =
+    options.enabled || options.detailEnabled
+      ? {
+          mode: mode === 'visible' || mode === 'volume' ? mode : 'click',
+          onPick: pick,
+          onSelect: select,
+          onBox: box,
+          onError: say,
+        }
+      : null;
   function expand() {
     return run('正在复读原范围', async (signal) => {
       const base = present.current;
@@ -697,7 +738,9 @@ export function useEditorSelection(options: EditorSelectionInput) {
     requestRedo: options.onRedo ?? (() => navigate(true)),
     fileEdge,
     retry,
-    config,
+    config: options.enabled ? config : null,
+    detailConfig: (options.detailEnabled ?? options.enabled) && !busy && !stale ? config : null,
+    recordedWorldStep,
     pick,
     add: (at: XYZ) => choose('single', [at], false, undefined, false),
     select,

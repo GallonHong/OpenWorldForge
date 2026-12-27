@@ -454,6 +454,15 @@ function App() {
     sourceKey: edit ? sourceKey : '',
     selectionOrigin,
     revision: edit?.revision ?? 0,
+    detailEnabled: !!(
+      detailOpen &&
+      edit &&
+      !pending &&
+      !busy &&
+      !overlay &&
+      !dialog &&
+      !build.active
+    ),
     enabled: !!(
       annotation &&
       edit &&
@@ -1088,8 +1097,15 @@ function App() {
       material,
       edit.worldProject && edit.revision === 0 ? drafts.firstWrite : undefined,
     );
-    if (data.edit && action.action !== 'undo' && action.action !== 'redo')
+    if (data.edit && action.action !== 'undo' && action.action !== 'redo') {
       history.current.recorded(edit, data.edit, action);
+      if (data.edit.cursor !== undefined && data.edit.cursor > (edit.cursor ?? 0))
+        picked.recordedWorldStep(
+          data.edit.cursor,
+          action.action === 'terrain' &&
+            (action.op.op === 'brush' || action.op.op === 'forestBrush'),
+        );
+    }
     if (action.action === 'hotbar') {
       setWorld({ ...world, data: { ...world.data, edit: data.edit! } });
       setNotice('槽 ' + (action.index + 1) + (action.record ? ' 已更新' : ' 已清空'));
