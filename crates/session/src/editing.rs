@@ -84,6 +84,9 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
+/// Platform-owned atomic writer. It only receives a fully validated OWE1
+/// snapshot of the first world revision, never a tentative preview.
+pub type FirstWrite<'a> = dyn FnMut(u32, &[u8]) -> Result<()> + 'a;
 const MAGIC: &[u8; 4] = b"OWE1";
 const MAX_STEPS: usize = 256;
 const MAX_CELLS: usize = 65536;
@@ -592,7 +595,7 @@ impl Editor {
         self.instance_conflict
     }
     pub fn run(&mut self, token: u64, action: Action) -> Result<Preview> {
-        self.run_checked(token, action, None, false)
+        self.run_checked(token, action, None, false, None)
     }
     pub fn run_interactive(
         &mut self,
@@ -600,7 +603,7 @@ impl Editor {
         action: Action,
         material: Option<Material>,
     ) -> Result<Preview> {
-        self.run_checked(token, action, material, true)
+        self.run_checked(token, action, material, true, None)
     }
     fn run_checked(
         &mut self,
@@ -608,6 +611,7 @@ impl Editor {
         action: Action,
         material: Option<Material>,
         interactive: bool,
+        first_write: Option<&mut FirstWrite<'_>>,
     ) -> Result<Preview> {
         self.instance_conflict = None;
         if token != self.token {
@@ -646,9 +650,9 @@ impl Editor {
         }
         let cancel = matches!(action, Action::Cancel);
         let brush = match &action {
-            Action::Preview { stroke } | Action::Repair { stroke } | Action::Masked { stroke, .. } => {
-                Some(&stroke.brush)
-            }
+            Action::Preview { stroke }
+            | Action::Repair { stroke }
+            | Action::Masked { stroke, .. } => Some(&stroke.brush),
             Action::Tool {
                 tool: Tool::Flood { brush, .. },
             } => Some(brush),
@@ -1085,9 +1089,19 @@ impl Editor {
             None
         };
         if next.revision != self.history.revision
-            && let Some(doc) = self.stream.as_mut()
+            && let Some(doc) = &self.stream
         {
-            doc.backup(&self.base, &effect.cells)?;
+            if self.history.revision == 0
+                && let Some(write) = first_write
+            {
+                let mut staged = doc.clone();
+                staged.backup(&self.base, &effect.cells)?;
+                let bytes = self.serialize_history(&next, Some(&staged))?;
+                write(next.revision, &bytes)?;
+                self.stream = Some(staged);
+            } else if let Some(doc) = self.stream.as_mut() {
+                doc.backup(&self.base, &effect.cells)?;
+            }
         }
         self.cache = result.pages.clone();
         if pending.is_some() {
@@ -1195,13 +1209,20 @@ impl Editor {
         self.serialize_project()
     }
     fn serialize_project(&self) -> Result<Vec<u8>> {
-        let metadata = serde_json::to_vec(&self.history).map_err(|_| "工程序列化失败")?;
+        self.serialize_history(&self.history, self.stream.as_ref())
+    }
+    fn serialize_history(
+        &self,
+        history: &History,
+        stream: Option<&streaming::Document>,
+    ) -> Result<Vec<u8>> {
+        let metadata = serde_json::to_vec(history).map_err(|_| "工程序列化失败")?;
         if metadata.len() > 2_097_152 {
             return Err("工程记录过大");
         }
         let mut output = MAGIC.to_vec();
         let saved_source;
-        let source = if let Some(doc) = &self.stream {
+        let source = if let Some(doc) = stream {
             saved_source = doc.encode(&self.base)?;
             saved_source.as_slice()
         } else {

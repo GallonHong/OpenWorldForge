@@ -386,9 +386,15 @@ fn region(plan: &Plan, path: &Path, chunks: &[Chunk], stop: &impl Fn() -> bool) 
     for &chunk in chunks {
         check(stop)?;
         let original = record(&mut file, &header, chunk)?;
+        if !plan.by_chunk.contains_key(&chunk) {
+            let before = volume(chunk, original, stop)?;
+            plan.originals.verify_baseline(&before, chunk, false)?;
+            continue;
+        }
         let mut root = decode(&original)?;
         let tag = original[4];
         let before = volume(chunk, original, stop)?;
+        plan.originals.verify_baseline(&before, chunk, false)?;
         plan.verify_original(&before, chunk)?;
         update(&mut root, &plan.by_chunk[&chunk], plan.source.data_version)?;
         let next = encode(&root, tag)?;
@@ -437,7 +443,9 @@ pub(super) fn patch(plan: &Plan, folder: &Path, stop: &impl Fn() -> bool) -> Res
         return Err("Java 主世界区域目录不唯一".into());
     }
     let mut regions = BTreeMap::<Chunk, Vec<Chunk>>::new();
-    for &chunk in plan.by_chunk.keys() {
+    let mut columns = plan.originals.backup_columns();
+    columns.extend(plan.by_chunk.keys().copied());
+    for chunk in columns {
         regions
             .entry(chunk_to_region(chunk))
             .or_default()
@@ -447,7 +455,9 @@ pub(super) fn patch(plan: &Plan, folder: &Path, stop: &impl Fn() -> bool) -> Res
     for ([x, z], chunks) in regions {
         let name = format!("{base}/r.{x}.{z}.mca");
         region(plan, &folder.join(&name), &chunks, stop)?;
-        edited.push(name);
+        if chunks.iter().any(|p| plan.by_chunk.contains_key(p)) {
+            edited.push(name);
+        }
     }
     Ok(edited)
 }

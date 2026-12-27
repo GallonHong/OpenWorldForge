@@ -165,13 +165,25 @@ impl Editor {
         browser: &Browser,
         scope: Option<[u64; 3]>,
     ) -> Result<Preview> {
+        self.run_window_action_with_draft(token, action, material, browser, scope, None)
+    }
+
+    pub fn run_window_action_with_draft(
+        &mut self,
+        token: u64,
+        action: Action,
+        material: Option<Material>,
+        browser: &Browser,
+        scope: Option<[u64; 3]>,
+        first_write: Option<&mut FirstWrite<'_>>,
+    ) -> Result<Preview> {
         if self.token() != token {
             return Err("工作区已变化，请重新选择");
         }
         let commit = matches!(action, Action::Commit);
         let pending = self.stream.as_ref().and_then(|d| d.pending_scope);
         let Some(key) = scope.or(if commit { pending } else { None }) else {
-            let result = self.run_interactive(token, action, material)?;
+            let result = self.run_checked(token, action, material, true, first_write)?;
             if self.pending.is_none()
                 && let Some(doc) = &mut self.stream
             {
@@ -206,7 +218,7 @@ impl Editor {
                 std::mem::replace(&mut self.current, current),
                 self.stream.replace(doc),
             );
-            let mut result = self.run_interactive(token, action, material);
+            let mut result = self.run_checked(token, action, material, true, first_write);
             if preview || result.is_err() {
                 (self.base, self.current, self.stream) = original;
                 if let Ok(reply) = &mut result

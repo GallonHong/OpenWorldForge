@@ -269,6 +269,27 @@ impl Page {
             {
                 return Err("备份子区块附加层无效");
             }
+            // Never infer layer occupancy merely from a protected slot. A
+            // second layer can fill an otherwise empty primary location.
+            let original = owf_formats::world_index::BedrockIndex::recovery_section(
+                self.at,
+                &self.extra_layers,
+            )?;
+            for slot in 0..4096 {
+                let p = join(self.at, slot).ok_or("基岩备份页位置无效")?;
+                let state = &volume.states[volume.grid.get(p).copied().unwrap_or(0) as usize];
+                let decoded = &original.states[original.grid.get(p).copied().unwrap_or(0) as usize];
+                let loss = original.extraction_losses.get(p);
+                if state != decoded || loss.is_some() != volume.extraction_losses.get(p).is_some() {
+                    return Err("基岩备份主层或保护记录与原始子区块不一致");
+                }
+                if let Some(&reason) = loss {
+                    volume.extraction_losses.insert(p, reason);
+                }
+            }
+            if visible {
+                volume.secondary += original.secondary;
+            }
             volume
                 .multi_layer
                 .insert(self.at, self.extra_layers.clone().into());
@@ -474,20 +495,45 @@ impl Document {
         self.finish_window(&mut base)?;
         Ok(base)
     }
-    fn combine(&self, mut fresh: Volume) -> Result<Volume> {
+    pub(super) fn backup_columns(&self) -> BTreeSet<Chunk> {
+        self.pages.keys().map(|p| [p[0], p[2]]).collect()
+    }
+    /// Check the complete original sections we actually retained, including
+    /// unmodified supports and entity data in adjacent chunks. Unknown distant
+    /// terrain is deliberately outside this certificate.
+    pub(super) fn verify_baseline(
+        &self,
+        fresh: &Volume,
+        center: Chunk,
+        whole_window: bool,
+    ) -> Result<()> {
         if fresh.source != self.source.kind() {
             return Err("世界平台不符");
         }
+        for (&at, old) in &self.pages {
+            if !(if whole_window {
+                near(at, center)
+            } else {
+                [at[0], at[2]] == center
+            }) {
+                continue;
+            }
+            if !fresh.known_pages.contains(&at)
+                || serde_json::to_vec(&Page::capture(fresh, at)?).map_err(|_| "无法读取来源页")?
+                    != serde_json::to_vec(old.as_ref()).map_err(|_| "无法读取备份页")?
+            {
+                return Err(
+                    "原存档已变化，当前工程已保留。修改区块或相邻依赖与备份不一致，请另行同步新版存档",
+                );
+            }
+        }
+        Ok(())
+    }
+    fn combine(&self, mut fresh: Volume) -> Result<Volume> {
+        self.verify_baseline(&fresh, self.center, true)?;
         fresh.render_center = Some(self.center);
         for (&at, old) in &self.pages {
-            if near(at, self.center) {
-                if !fresh.known_pages.contains(&at)
-                    || serde_json::to_vec(&Page::capture(&fresh, at)?).ok()
-                        != serde_json::to_vec(old.as_ref()).ok()
-                {
-                    return Err("存档区块已变化，已保留工程版本。请重新关联原存档");
-                }
-            } else {
+            if !near(at, self.center) {
                 old.install(&mut fresh)?;
             }
         }
@@ -532,6 +578,24 @@ impl Document {
 }
 
 impl Editor {
+    pub fn verify_world_backup(
+        &self,
+        token: u64,
+        center: Chunk,
+        source: &Source,
+        volume: &Volume,
+    ) -> Result<()> {
+        let doc = self.stream.as_ref().ok_or("尚未打开世界工程")?;
+        if self.token != token
+            || self.pending.is_some()
+            || source != &doc.source
+            || !doc.origins.contains(&center)
+        {
+            return Err("工程、来源或备份位置已变更，请重新关联");
+        }
+        doc.verify_baseline(volume, center, true)
+    }
+
     /// Window replacement is atomic. A failed read, stale source, oversized
     /// mesh or invalid history cannot take away the previous usable scene.
     pub fn world_window(

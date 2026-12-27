@@ -24,6 +24,7 @@ struct Plan {
     token: u64,
     revision: u32,
     source: Source,
+    originals: super::streaming::Document,
     by_chunk: BTreeMap<Chunk, Vec<Change>>,
     pages: BTreeMap<Point, [u8; 32]>,
 }
@@ -118,6 +119,7 @@ impl Plan {
             token: request.token,
             revision: request.revision,
             source: doc.source.clone(),
+            originals: doc.clone(),
             by_chunk,
             pages,
         })

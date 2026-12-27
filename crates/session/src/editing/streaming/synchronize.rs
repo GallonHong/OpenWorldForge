@@ -84,6 +84,56 @@ fn affected_support(
             }
         }
     }
+    // A load-bearing pier can be several columns along an elevated
+    // deck. Follow only straight, continuous, originally supported runs.
+    // Requiring an intervening void avoids treating a solid field as a
+    // bridge and unrelated work on nearby foundations as a conflict.
+    let solid = |p| {
+        state(old, p).filter(|b| {
+            !b.is_air()
+                && !matches!(
+                    b.name(),
+                    "water" | "flowing_water" | "lava" | "flowing_lava"
+                )
+        })
+    };
+    for deck in [y - 1, y] {
+        if solid([x, deck, z]).is_none() {
+            continue;
+        }
+        for (dx, dz) in [(1, 0), (-1, 0), (0, -1), (0, 1)] {
+            let mut gap = false;
+            for offset in 0..=6 {
+                let [cx, cz] = [x + offset * dx, z + offset * dz];
+                let top = [cx, deck, cz];
+                let Some(before) = solid(top) else { break };
+                if gap && !touched.contains(&top) && state(new, top) != Some(before) {
+                    return Some(top);
+                }
+                let below = [cx, deck - 1, cz];
+                if state(old, below).is_none() {
+                    break;
+                }
+                if solid(below).is_none() {
+                    gap = true;
+                    continue;
+                }
+                if offset == 0 {
+                    continue;
+                }
+                if gap {
+                    for depth in 1..=12 {
+                        let q = [cx, deck - depth, cz];
+                        let Some(prior) = solid(q) else { break };
+                        if !touched.contains(&q) && state(new, q) != Some(prior) {
+                            return Some(q);
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
     None
 }
 
@@ -195,6 +245,32 @@ impl Migration {
                     incoming: label(incoming),
                     can_keep: incoming.is_some(),
                 });
+            }
+        }
+        // Membership-only history has no voxel effect. Replaying it on
+        // air, a replacement or an unknown entity would silently claim
+        // someone else's block. Keeping the new cell drops that membership.
+        for group in groups::summaries(&old.history)? {
+            for at in group.cells {
+                if touched.contains(&at) {
+                    continue;
+                }
+                let before = state(&old.base, at);
+                let incoming = state(base, at);
+                if before != incoming || incoming.is_none() {
+                    if report.conflicts.len() >= MAX_CELLS {
+                        return Err("同步冲突超过单次复核预算，请保留原工程");
+                    }
+                    report.can_replay = false;
+                    report.conflicts.push(Conflict {
+                        at,
+                        dependency: None,
+                        before: label(before),
+                        edited: format!("保留独立组 {} 的归属", group.id),
+                        incoming: label(incoming),
+                        can_keep: false,
+                    });
+                }
             }
         }
         if report.can_replay {

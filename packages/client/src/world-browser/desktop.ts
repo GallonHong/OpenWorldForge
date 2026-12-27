@@ -17,7 +17,7 @@ import {
 } from './extraction';
 import { digest, openWorldSource, sourceLimits, type WorldSource } from './source';
 import type { ChunkTileStatus } from './types';
-import type { SurfaceRegion } from './source-java';
+import type { SurfaceRegion, WorldChunkRead } from './source-java';
 export type { SurfaceRegion } from './source-java';
 
 type Coord = [number, number];
@@ -78,6 +78,15 @@ export function frame(meta: unknown, payload: Uint8Array[]) {
   }
   return bytes;
 }
+/** Bind the exact surveyed Java records, including absent and corrupt slots. */
+export const comparisonDigest = (chunks: readonly WorldChunkRead[]) =>
+  digest(
+    frame(
+      chunks.map((r) => [r.chunk, r.status, r.record?.length ?? 0]),
+      chunks.map((r) => r.record ?? new Uint8Array()),
+    ),
+  );
+
 async function request<T>(
   name: string,
   generation: number,
@@ -413,7 +422,7 @@ export class DesktopWorld {
         diagnostic: chunks[i]?.diagnostic ?? tile.diagnostic ?? undefined,
       };
     });
-    return { tiles: next, reply, generation, localGeneration };
+    return { tiles: next, reply, generation, localGeneration, chunks };
   }
 
   async jump(
@@ -423,6 +432,7 @@ export class DesktopWorld {
     signal: AbortSignal,
     meshY?: number,
     keepOnEmpty = false,
+    onCompared?: (digest: string) => void,
   ): Promise<BrowserView> {
     const start = performance.now();
     const {
@@ -430,7 +440,9 @@ export class DesktopWorld {
       reply,
       generation,
       localGeneration,
+      chunks,
     } = await this.readTiles(x, z, mesh, signal, false, meshY, keepOnEmpty);
+    if (onCompared) onCompared(await comparisonDigest(chunks));
     if (
       this.closed ||
       localGeneration === undefined ||

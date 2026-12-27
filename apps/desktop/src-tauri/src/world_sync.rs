@@ -27,6 +27,33 @@ pub struct Probe {
     source: Option<Source>,
 }
 #[tauri::command]
+pub async fn verify_world_backup(
+    workspace: tauri::State<'_, Workspace>,
+    browser: tauri::State<'_, Browser>,
+    probe: Probe,
+) -> Result<(), String> {
+    let workspace = workspace.inner().clone();
+    let browser = browser.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let [id, generation] = probe.window_key;
+        let volume = browser.editable_window(id, generation, probe.center)?;
+        let guard = workspace.lock().map_err(|_| "编辑工程不可用")?;
+        if !browser.window_current(id, generation) {
+            return Err("重新关联的窗口已经变化");
+        }
+        guard.as_ref().ok_or("原工程已关闭")?.verify_world_backup(
+            probe.token,
+            probe.center,
+            &probe.source.ok_or("未提供来源身份")?,
+            &volume,
+        )
+    })
+    .await
+    .map_err(|_| "核验备份区块失败")?
+    .map_err(str::to_owned)
+}
+
+#[tauri::command]
 pub async fn compare_world_version(
     workspace: tauri::State<'_, Workspace>,
     browser: tauri::State<'_, Browser>,
@@ -95,7 +122,8 @@ pub async fn apply_world_version(
         }
         let mut guard = workspace.lock().map_err(|_| "编辑工程不可用")?;
         let old = guard.as_ref().ok_or("原工程已关闭")?;
-        let (next, view) = plan.migration.finish(old, &decisions)?;
+        let (mut next, view) = plan.migration.finish(old, &decisions)?;
+        next.bind_world_window(Some(window_key));
         if !browser.window_current(plan.browser, plan.generation) {
             return Err("新版来源已切换");
         }

@@ -443,3 +443,117 @@ fn generated_bedrock_bridge() {
     let copy = stage.publish(&editor).unwrap();
     assert_eq!(copy.changed, 2);
 }
+
+#[test]
+fn java_export_checks_unedited_neighbour_sections_including_their_entity_payload() {
+    let temp = Temp::new();
+    let (mut editor, mut files) = java_source();
+    paint(&mut editor, [1, 66, 513], [1, 66, 513]);
+    let before = editor.export(editor.token()).unwrap();
+    // A different, unedited region still belongs to the backed-up neighbourhood.
+    // Change only sign text, preserving every region length and chunk location.
+    let signed = files.get_mut(&name([0, 31])).unwrap();
+    let off = signed.windows(6).position(|w| w == b"Harbor").unwrap();
+    signed[off..off + 6].copy_from_slice(b"Market");
+    let mut job = staged(&editor, 1, &temp.0, &files);
+    let reason = job.prepare(&|| false).unwrap_err();
+    assert!(reason.contains("相邻依赖"), "{reason}");
+    drop(job);
+    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+    assert_eq!(before, editor.export(editor.token()).unwrap());
+}
+
+#[test]
+fn bedrock_offline_reopen_keeps_overlay_count_and_rechecks_untouched_layer_and_chest() {
+    let files = sample_bedrock();
+    let mut editor = bedrock_editor(&files);
+    for at in [[-1, -12, 3], [0, 64, 0]] {
+        paint(&mut editor, at, at);
+    }
+    let bytes = editor.export(editor.token()).unwrap();
+    let (mut restored, view) = Editor::open(bytes.clone(), i32::MIN, i32::MAX).unwrap();
+    let source = view
+        .edit
+        .as_ref()
+        .unwrap()
+        .world_project
+        .as_ref()
+        .unwrap()
+        .source
+        .clone();
+    let original = db(&files).window([0, 0], || false).unwrap().volume;
+    let token = restored.token();
+    restored
+        .verify_world_backup(token, [0, 0], &source, &original)
+        .unwrap();
+    let mut changed = original.clone();
+    changed.multi_layer.clear();
+    assert!(
+        restored
+            .verify_world_backup(token, [0, 0], &source, &changed)
+            .is_err()
+    );
+    let mut different = original.clone();
+    different.bedrock_entities.clear();
+    assert!(
+        restored
+            .verify_world_backup(token, [0, 0], &source, &different)
+            .is_err()
+    );
+    assert_eq!(restored.export(token).unwrap(), bytes);
+    let undo = restored
+        .run(
+            token,
+            serde_json::from_value(json!({"action":"undo"})).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        undo.edit
+            .as_ref()
+            .unwrap()
+            .world_project
+            .as_ref()
+            .unwrap()
+            .changed
+            .len(),
+        1
+    );
+    for preview in [view, undo] {
+        assert_eq!(serde_json::to_value(preview).unwrap()["secondary"], 1);
+    }
+}
+
+#[test]
+fn bedrock_export_rejects_a_changed_neighbour_before_wal_publication() {
+    let temp = Temp::new();
+    let mut files = sample_bedrock();
+    let mut editor = bedrock_editor(&files);
+    let p = [-1, -12, 3];
+    paint(&mut editor, p, p);
+    let mut key = vec![0; 8];
+    key.extend([47, 4]);
+    let mut different = vec![9, 1, 4, 0];
+    different.extend(
+        owf_formats::structure::write_le_root(&NbtRoot {
+            name: String::new(),
+            entries: vec![
+                ("name".into(), N::String("minecraft:glass".into())),
+                ("states".into(), N::Compound(vec![])),
+                ("version".into(), N::Int(18087969)),
+            ],
+        })
+        .unwrap(),
+    );
+    files
+        .get_mut("db/000004.log")
+        .unwrap()
+        .extend(leveldb::physical(
+            1,
+            &leveldb::batch(101, &[(key, Some(different))]),
+        ));
+    let mut stage = staged(&editor, 1, &temp.0, &files);
+    let err = stage.prepare(&|| false).unwrap_err();
+    assert!(err.contains("相邻依赖"), "{err}");
+    drop(stage);
+    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+}

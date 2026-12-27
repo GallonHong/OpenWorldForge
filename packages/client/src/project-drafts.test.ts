@@ -113,3 +113,27 @@ it('uses exact group cells, including negative coordinates and gaps', () => {
   expect(groupAt({ groups: [g] }, [0, 66, 4])).toBeUndefined();
   expect(groupAt({ groups: [g] }, [-1, 66, 4])).toEqual(g);
 });
+
+it('records a foreground first-write receipt once and uses it for the next undo snapshot', async () => {
+  const saved = vi.fn();
+  const writer = new DraftWriter(state(0, 1), saved, vi.fn());
+  const first = await writer.firstWrite();
+  expect(first.key).toBe(key);
+  expect(first.name).toBe('石桥');
+  expect(() => first.accept(row(2))).toThrow('回执');
+  first.accept(row(1));
+  writer.update(state(1, 2));
+  await writer.flush();
+  expect(saved).toHaveBeenCalledTimes(1);
+  expect(invoke).not.toHaveBeenCalled();
+  writer.update(state(2, 3));
+  invoke.mockResolvedValueOnce(row(2));
+  expect(await writer.flush()).toBe(true);
+  expect(invoke).toHaveBeenCalledWith(
+    'save_draft',
+    expect.objectContaining({ expected: row(1).stamp, revision: 2, token: 3, key }),
+  );
+  writer.invalidate();
+  first.accept(row(1));
+  expect(saved).toHaveBeenCalledTimes(2);
+});

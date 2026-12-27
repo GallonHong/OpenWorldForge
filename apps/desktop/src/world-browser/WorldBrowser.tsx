@@ -23,6 +23,7 @@ import { type LiveWorldHost, editWindow, windowIdentity } from './live';
 import { WorldSyncPanel } from './WorldSyncPanel';
 import {
   compareVersions,
+  verifyBackups,
   applyComparison,
   cancelComparison,
   type ComparedWorld,
@@ -273,6 +274,13 @@ export function WorldBrowser({
           staged.current = job;
           showComparison(job);
           return;
+        }
+        if (
+          host?.edit?.worldProject &&
+          opened.source.descriptor.sourceId === host.edit.worldProject.source.sourceId &&
+          host.intent !== 'library'
+        ) {
+          await verifyBackups(opened, windowIdentity(opened), host.edit, signal, setProgress);
         }
         if (host?.intent === 'attach' && host.edit?.worldProject) {
           const p = host.edit.worldProject;

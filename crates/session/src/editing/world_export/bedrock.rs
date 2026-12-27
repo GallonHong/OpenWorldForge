@@ -132,18 +132,40 @@ pub(super) fn patch(
     if !dir.join("CURRENT").is_file() || folder.join("region").exists() {
         return Err("基岩目录与工程不符".into());
     }
-    if plan.by_chunk.is_empty() {
+    let mut remaining_columns = plan.originals.backup_columns();
+    if plan.by_chunk.is_empty() && remaining_columns.is_empty() {
         return Ok(vec![]);
     }
     let scratch = folder.with_file_name("before.db");
     let target = folder.with_file_name("after.db");
     let (file, parts) = database(&dir, &scratch, stop)?;
+    // Verify the neighbourhood from the private database before any WAL
+    // changes, even if the edit was entirely undone or only changed ownership.
+    let verify =
+        |index: &BedrockIndex, columns: &mut std::collections::BTreeSet<Chunk>| -> Result<()> {
+            while let Some(chunk) = columns.pop_first() {
+                check(stop)?;
+                let volume = read(index, chunk, stop)?;
+                plan.originals.verify_baseline(&volume, chunk, true)?;
+                columns.retain(|q| q[0].abs_diff(chunk[0]) > 1 || q[1].abs_diff(chunk[1]) > 1);
+            }
+            Ok(())
+        };
+    if plan.by_chunk.is_empty() {
+        let before = BedrockIndex::open_staged(file, parts, stop)?;
+        verify(&before, &mut remaining_columns)?;
+        drop(before);
+        fs::remove_file(scratch).map_err(|_| "无法回收基岩核验快照")?;
+        return Ok(vec![]);
+    }
     let pages = plan.pages.keys().copied().collect();
     let (mut source, before) = BedrockPatchSource::open_staged(file, parts, &pages, stop)?;
     for (&chunk, changes) in &plan.by_chunk {
         check(stop)?;
         let volume = read(&before, chunk, stop)?;
         plan.verify_original(&volume, chunk)?;
+        plan.originals.verify_baseline(&volume, chunk, true)?;
+        remaining_columns.retain(|q| q[0].abs_diff(chunk[0]) > 1 || q[1].abs_diff(chunk[1]) > 1);
         for c in changes {
             if source.has_height_data(chunk) && !(opaque(&c.before) && opaque(&c.after)) {
                 return Err(format!(
@@ -160,6 +182,7 @@ pub(super) fn patch(
             )?;
         }
     }
+    verify(&before, &mut remaining_columns)?;
     let name = source.log_name()?.to_owned();
     let old = fs::read(dir.join(&name)).map_err(|_| "无法读取活动日志")?;
     let original_len = old.len();

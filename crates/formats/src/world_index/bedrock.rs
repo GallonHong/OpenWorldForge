@@ -12,6 +12,27 @@ pub struct BedrockIndex {
 }
 
 impl BedrockIndex {
+    /// Recheck a single original section retained in a world project.
+    /// Decode all layers with the same palette and overlap rules as window().
+    pub fn recovery_section([x, y, z]: [i32; 3], raw: &[u8]) -> Result<Volume> {
+        if x.checked_mul(16).is_none()
+            || z.checked_mul(16).is_none()
+            || !(-128..=127).contains(&y)
+            || raw.len() > 32 * 1024 * 1024
+            || !matches!(raw, [8 | 9, 2..=4, ..])
+        {
+            return Err("基岩备份子区块范围或存储层无效");
+        }
+        let mut world = Volume::new("bedrock");
+        let key = Key {
+            dimension: 0,
+            at: [x, z],
+            y: y as i16,
+        };
+        section(&mut world, &key, raw, None, &|| false, None)?;
+        Ok(world)
+    }
+
     pub const DUPLICATE_ENTITY: &'static str = "基岩方块实体坐标重复，仅可浏览，禁止提取此区块";
     /// Input keys are basenames under db/. Only active files named by the
     /// manifest and current/previous WAL generations can contribute records.

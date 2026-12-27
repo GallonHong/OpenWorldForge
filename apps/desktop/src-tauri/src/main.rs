@@ -215,26 +215,58 @@ async fn terrain_feedback(
     .await
     .map_err(|_| "地形反馈中断".to_owned())?
 }
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Edited {
+    Preview(owf_session::voxels::Preview),
+    Saved {
+        preview: owf_session::voxels::Preview,
+        #[serde(rename = "firstDraft")]
+        receipt: drafts::Entry,
+    },
+}
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn voxel_edit(
+    app: tauri::AppHandle,
+    mut draft: Option<drafts::FirstDraft>,
     browser: tauri::State<'_, owf_session::world_browser::Browser>,
     scope: Option<[u64; 3]>,
     workspace: tauri::State<'_, Workspace>,
     token: u64,
     action: Action,
     material: Option<owf_session::block_eligibility::Material>,
-) -> Result<owf_session::voxels::Preview, String> {
+) -> Result<Edited, String> {
     let handle = workspace.inner().clone();
     let browser = browser.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut guard = handle.lock().map_err(|_| "工作区不可用")?;
         let editor = guard.as_mut().ok_or("请先打开方块场景")?;
-        editor
-            .run_window_action(token, action, material, &browser, scope)
+        let mut receipt = None;
+        let mut publish = |revision, bytes: &[u8]| {
+            let first = draft
+                .take()
+                .ok_or("首次修改缺少工作副本标识，请重新打开工程")?;
+            receipt = Some(first.publish(&app, revision, bytes)?);
+            Ok(())
+        };
+        let preview = editor
+            .run_window_action_with_draft(
+                token,
+                action,
+                material,
+                &browser,
+                scope,
+                Some(&mut publish),
+            )
             .map_err(|error| match editor.instance_conflict() {
                 Some([x, y, z]) => format!("{error}（{x}, {y}, {z}）"),
                 None => error.to_owned(),
-            })
+            })?;
+        Ok(match receipt {
+            Some(receipt) => Edited::Saved { preview, receipt },
+            None => Edited::Preview(preview),
+        })
     })
     .await
     .map_err(|_| "编辑任务中断")?
@@ -572,6 +604,7 @@ fn main() {
             world_browser::world_cancel,
             world_browser::world_close,
             streaming::edit_world_window,
+            world_sync::verify_world_backup,
             world_sync::compare_world_version,
             world_sync::apply_world_version,
             world_sync::cancel_world_version,

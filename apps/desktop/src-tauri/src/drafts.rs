@@ -300,17 +300,44 @@ pub async fn save_draft(
     name: String,
     expected: Option<u64>,
 ) -> Result<Entry> {
+    // Never take the workspace lock while holding the file lock. The very
+    // first commit holds the workspace while publishing its recovery record.
+    let dir = directory(&app)?;
     let handle = workspace.inner().clone();
-    access(app, move |dir| {
+    tauri::async_runtime::spawn_blocking(move || {
         let bytes = handle
             .lock()
             .map_err(|_| "工程暂不可用")?
             .as_ref()
             .ok_or("请先打开工程")?
             .committed_draft(token, revision)?;
-        write(dir, key, name, revision, expected, &bytes)
+        let _guard = lock(&dir)?;
+        write(&dir, key, name, revision, expected, &bytes)
     })
     .await
+    .map_err(|_| "本机草稿任务中断")?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FirstDraft {
+    key: String,
+    name: String,
+}
+impl FirstDraft {
+    pub fn publish(
+        self,
+        app: &tauri::AppHandle,
+        revision: u32,
+        bytes: &[u8],
+    ) -> std::result::Result<Entry, &'static str> {
+        const FIRST_DISK: &str =
+            "首次修改未生效，工程保持原状。请检查磁盘空间和目录权限后重试，已有预览可再次应用";
+        let dir = directory(app).map_err(|_| FIRST_DISK)?;
+        let _guard = lock(&dir).map_err(|_| FIRST_DISK)?;
+        write(&dir, self.key, self.name, revision, None, bytes)
+            .map_err(|e| if e == STALE { STALE } else { FIRST_DISK })
+    }
 }
 #[cfg(test)]
 mod tests {
