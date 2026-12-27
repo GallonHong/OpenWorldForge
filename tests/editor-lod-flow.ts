@@ -259,39 +259,97 @@ export async function verifyEditorLodFlow(page: Page, root: string, only?: strin
     } else await scene(0);
     const beforeFlight = await settle('0,0');
     await expect(field('切换视角')).toHaveValue('perspective');
-    // Keep a real key-driven crossing even at low software-rendering FPS.
-    // Flight integration caps the time per frame. Select a known travel
-    // speed and explicitly transfer keyboard ownership from the map fields.
+    // In the default MC preset Shift means descend, not boost. Holding it
+    // while waiting for a slow horizon batch enters the underground slice,
+    // which intentionally unmounts the surface LOD controls. Fly level.
+    const floor = field('楼层显示');
+    await expect(floor).toHaveValue('auto');
     const speed = field('飞行速度');
     const originalSpeed = await speed.inputValue();
     await speed.selectOption('5');
+    await canvas.hover();
     await canvas.focus();
     await expect(canvas).toBeFocused();
-    const current = (await canvas.boundingBox())!;
-    await page.mouse.move(current.x + current.width * 0.5, current.y + current.height * 0.5);
-    await page.mouse.down({ button: 'right' });
+    await expect(speed).toHaveValue('5');
+    let flight;
     try {
-      await page.keyboard.down('d');
-      await page.keyboard.down('Shift');
-      await expect(viewport).toHaveAttribute('data-flight', 'true');
-      await expect
-        .poll(
-          async () => {
-            const center = await stats.getAttribute('data-center');
-            return Number(center?.split(',')[0]);
-          },
-          { timeout: 20000, intervals: [120, 160] },
-        )
-        .toBeGreaterThanOrEqual(22);
-    } finally {
-      await page.keyboard.up('Shift');
-      await page.keyboard.up('d');
-      await page.mouse.up({ button: 'right' });
+      await page.mouse.down({ button: 'right' });
+      try {
+        // Confirm the long press actually reached the perspective canvas
+        // before moving. Never hold a movement key through a locator timeout.
+        await expect(viewport).toHaveAttribute('data-flight', 'true');
+        await page.keyboard.down('d');
+        // The installed 3x3 window is reported before the async horizon batch.
+        // Bound this single continuous key press in the same frame-time units
+        // as stepFlight (100 ms cap), even on a very slow software renderer.
+        await page.evaluate(async () => {
+          let previous = performance.now(),
+            elapsed = 0;
+          while (elapsed < 650) {
+            const now = await new Promise<number>((done) => requestAnimationFrame(done));
+            elapsed += Math.max(0, Math.min(100, now - previous));
+            previous = now;
+            const label = document.querySelector('.wb-editing .wb-name')?.textContent;
+            if (Number(label?.match(/^X (-?\d+)/)?.[1]) >= 22) break;
+          }
+        });
+      } finally {
+        await page.keyboard.up('d');
+        await page.mouse.up({ button: 'right' });
+      }
+      await expect(viewport).toHaveAttribute('data-flight', 'false');
+      // Wait at rest for the same *installed* window and its rendered LOD.
+      // Query both atomically: a transiently missing control must not nest a
+      // 12 s locator wait inside the flight observation deadline.
+      const settled = await page.waitForFunction(
+        () => {
+          const host = document.querySelector('.wb-editing');
+          const center = host
+            ?.querySelector('.wb-name')
+            ?.textContent?.match(/^X (-?\d+) · Z (-?\d+)$/);
+          const data = host?.querySelector<HTMLElement>('[data-stacked-columns]')?.dataset;
+          if (
+            !center ||
+            Number(center[1]) < 22 ||
+            !data ||
+            data.center !== center.slice(1).join(',') ||
+            !Number(data.near) ||
+            data.loaded !== '81' ||
+            data.pending !== '0' ||
+            host?.querySelector('.wb-progress')
+          )
+            return undefined;
+          return { ...data };
+        },
+        undefined,
+        { timeout: 20000 },
+      );
+      flight = await settled.jsonValue();
+      await settled.dispose();
+    } catch (error) {
+      console.log(
+        'LOD flight failed',
+        kind,
+        await page
+          .evaluate(() => ({
+            host: document.querySelector('.wb-host')?.className,
+            window: document.querySelector('.wb-name')?.textContent,
+            progress: document.querySelector('.wb-progress')?.textContent,
+            floor: document.querySelector('[aria-label="楼层显示"] option:checked')?.textContent,
+            view: document.querySelector('[aria-label="切换视角"] option:checked')?.textContent,
+            flight: document.querySelector('[data-flight]')?.getAttribute('data-flight'),
+            stats: document.querySelector<HTMLElement>('[data-stacked-columns]')?.dataset,
+          }))
+          .catch(() => null),
+        errors,
+      );
+      throw error;
     }
-    await expect(viewport).toHaveAttribute('data-flight', 'false');
-    await expect(page.locator('.wb-progress')).toHaveCount(0);
+    if (!flight) throw Error('Missing settled flight window');
+    expect(Number(flight.center?.split(',')[0])).toBeGreaterThanOrEqual(22);
+    expect(Number(flight.cacheBytes)).toBeLessThanOrEqual(16 * mib);
     await speed.selectOption(originalSpeed);
-    const flight = await stats.evaluate((el) => ({ ...(el as HTMLElement).dataset }));
+    await expect(floor.locator('option:checked')).toHaveText('自动 · 地表');
     expect(flight.center).not.toBe(beforeFlight.center);
     await mapButton.click();
     await expect(map).toBeVisible();
