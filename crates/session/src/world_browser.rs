@@ -2,8 +2,10 @@
 //! Binary request: u32 LE JSON length, UTF-8 metadata, then ordered raw members.
 mod background;
 mod district;
+mod edit_window;
 mod exposure;
 mod extraction;
+mod skyline;
 use crate::voxels::{Preview, render_cached};
 use owf_formats::{
     Volume,
@@ -37,6 +39,8 @@ struct Query {
     token: u64,
     center: Coord,
     mesh: bool,
+    #[serde(default)]
+    profile: bool,
     #[serde(rename = "meshY")]
     mesh_y: Option<i32>,
     #[serde(rename = "keepOnEmpty", default)]
@@ -66,6 +70,9 @@ pub struct Surface {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_y: Option<Vec<i32>>,
     pub ids: Vec<u16>,
+    /// Background-only, inclusive X-fast column runs. Missing means no 3D proxy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bands: Option<Vec<i32>>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -246,6 +253,9 @@ impl Browser {
 
     pub fn window(&self, data: &[u8]) -> Result<Snapshot> {
         let (query, mut body) = frame::<Query>(data, MAX_WINDOW)?;
+        if query.profile {
+            return Err("分层简模仅用于后台浏览");
+        }
         if (query.mesh_y.is_some() || query.keep_on_empty) && !query.mesh {
             return Err("高度层仅用于只读三维预览");
         }
@@ -333,6 +343,7 @@ impl Browser {
                 diagnostic: tile.diagnostic,
                 top: vec![],
                 open_y: None,
+                bands: None,
                 ids: vec![],
             };
             if tile.status == "loaded" {

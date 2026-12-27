@@ -200,6 +200,7 @@ mod tests {
                 top: vec![],
                 ids: vec![],
                 open_y: None,
+                bands: None,
             };
             tile.scan(world, &|| false).unwrap();
             tiles.push(tile);

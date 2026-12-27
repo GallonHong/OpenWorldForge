@@ -113,9 +113,13 @@ impl Browser {
                 top: vec![],
                 ids: vec![],
                 open_y: None,
+                bands: None,
             };
             if s.status == "loaded" {
                 s.scan(&window.volume, &cancelled)?;
+                if query.profile {
+                    s.bands = skyline::profile(&window.volume, tile.at, &cancelled)?;
+                }
             }
             tiles.push(s);
         }
@@ -184,6 +188,21 @@ mod tests {
         assert_eq!(result.tiles[4].top, first.tiles[4].top);
         assert_eq!(result.palette, first.palette);
         assert!(result.preview.is_none() && result.extraction.is_none());
+        assert!(result.tiles.iter().all(|tile| tile.bands.is_none()));
+        let profile = frame(
+            json!({"token":1,"generation":103,"center":[0,32],"mesh":false,"records":records,"profile":true}),
+            &bytes,
+        );
+        assert!(browser.window(&profile).is_err());
+        let layered = browser.surface(&profile, |_| false).unwrap();
+        assert_eq!(layered.tiles[4].top, first.tiles[4].top);
+        assert!(
+            layered.tiles[4]
+                .bands
+                .as_ref()
+                .is_some_and(|v| !v.is_empty())
+        );
+        assert!(layered.preview.is_none());
         assert!(browser.surface(&window(101), |_| true).is_err());
         let req = frame(
             json!({"token":1,"generation":4,"center":[0,32],"mesh":false,"records":records,

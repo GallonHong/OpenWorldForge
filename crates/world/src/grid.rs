@@ -124,6 +124,20 @@ impl<T> Default for SparseGrid<T> {
 }
 
 impl<T> SparseGrid<T> {
+    /// Borrow one complete page for streaming, without a hash lookup per voxel.
+    pub fn slots(&self, page: [i32; 3]) -> Option<&[Option<T>]> {
+        self.pages.get(&page).map(|p| p.slots.as_ref())
+    }
+
+    /// Import one validated page. Missing entries remain unknown.
+    pub fn replace_page(&mut self, page: [i32; 3], slots: Box<[Option<T>; PAGE_VOLUME]>) {
+        let occupied = slots.iter().flatten().count();
+        if occupied == 0 {
+            self.pages.remove(&page);
+        } else {
+            self.pages.insert(page, Page { slots, occupied });
+        }
+    }
     /// Creates an empty sparse grid with no allocated pages.
     ///
     /// # Examples

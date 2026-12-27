@@ -28,6 +28,9 @@ pub struct BedrockEntity {
 #[derive(Clone)]
 pub struct Volume {
     pub source: &'static str,
+    /// Streaming editor only. Keep history outside the current render window
+    /// without growing the mesh bounds to include far-away edits.
+    pub render_center: Option<[i32; 2]>,
     pub grid: SparseGrid<u16>,
     pub states: Vec<BlockState>,
     pub pages: BTreeSet<[i32; 3]>,
@@ -56,6 +59,7 @@ impl Volume {
     pub fn new(source: &'static str) -> Self {
         Self {
             source,
+            render_center: None,
             grid: SparseGrid::new(),
             states: vec![BlockState::air()],
             counts: vec![0],
@@ -94,12 +98,20 @@ impl Volume {
         self.counts.push(0);
         Ok(id)
     }
+    pub fn in_view(&self, page: [i32; 3]) -> bool {
+        self.render_center
+            .is_none_or(|[x, z]| page[0].abs_diff(x) <= 1 && page[2].abs_diff(z) <= 1)
+    }
     pub fn put(&mut self, at: [i32; 3], id: u16) -> Result<()> {
         if id == 0 {
             return Ok(());
         }
         if id as usize >= self.states.len() {
             return Err("未知方块状态编号");
+        }
+        if !self.in_view(split(at).0) {
+            self.grid.insert(at, id);
+            return Ok(());
         }
         for (axis, value) in at.into_iter().enumerate() {
             self.min[axis] = self.min[axis].min(value);
