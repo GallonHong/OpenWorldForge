@@ -405,7 +405,7 @@ function App() {
     world?.data,
     viewer,
     desktop,
-    libraryOpen || dialog === '世界规划',
+    libraryOpen || dialog === '世界规划' || dialog === '单栋提取' || detailOpen,
     rendererRevision,
   );
   const materials = useMaterials(edit, sessionKey, setNotice);
@@ -2932,7 +2932,9 @@ function App() {
                 <header>
                   选区详情<button onClick={() => setDetailOpen(false)}>收起详情</button>
                 </header>
-                <SelectionDetail selection={picked} />
+                <ArtworkPacks.Provider value={activePacks}>
+                  <SelectionDetail selection={picked} />
+                </ArtworkPacks.Provider>
               </aside>
             </Detachable>
           )}
@@ -3384,17 +3386,19 @@ function App() {
         />
       )}
       {dialog === '单栋提取' && extracted ? (
-        <ExtractionStudio
-          src={extracted}
-          library={libraryStore.current ?? undefined}
-          smart={smart}
-          onClose={closeExtraction}
-          onOpen={openExtractedCopy}
-          onStore={async (name, bytes) => {
-            if (!libraryStore.current) throw new Error('素材库不可用');
-            await libraryStore.current.addAsset({ name, bytes, tags: ['建筑提取'] });
-          }}
-        />
+        <ArtworkPacks.Provider value={activePacks}>
+          <ExtractionStudio
+            src={extracted}
+            library={libraryStore.current ?? undefined}
+            smart={smart}
+            onClose={closeExtraction}
+            onOpen={openExtractedCopy}
+            onStore={async (name, bytes) => {
+              if (!libraryStore.current) throw new Error('素材库不可用');
+              await libraryStore.current.addAsset({ name, bytes, tags: ['建筑提取'] });
+            }}
+          />
+        </ArtworkPacks.Provider>
       ) : dialog === '世界规划' ? (
         <ArtworkPacks.Provider value={activePacks}>
           <WorldPlanStudio
