@@ -1,3 +1,4 @@
+import { Detachable } from '../workspace/Detachable';
 import { useState } from 'react';
 import type { EditStatus, XYZ } from '@owf/client';
 import type { GroupAction } from '../../../../packages/client/src/groups';
@@ -28,7 +29,7 @@ export function GroupPanel({ edit, selection: s, run, disabled }: Props) {
   }
   const ready = !!n && (!!group || !s.stale) && !busy && delta.every(Number.isSafeInteger);
   if (!s.count && !edit.groups?.length) return null;
-  return (
+  const detachableContent = (
     <section className="editor-selection group-actions" aria-label="独立分组">
       <label>
         操作对象
@@ -131,5 +132,10 @@ export function GroupPanel({ edit, selection: s, run, disabled }: Props) {
         </button>
       </div>
     </section>
+  );
+  return (
+    <Detachable id="groups" title="独立分组">
+      {detachableContent}
+    </Detachable>
   );
 }

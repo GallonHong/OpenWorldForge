@@ -1,3 +1,4 @@
+import { Detachable } from './workspace/Detachable';
 import { useState } from 'react';
 import { Layers, Network } from 'lucide-react';
 import { Foldout, ToolButton } from '@owf/ui';
@@ -51,7 +52,7 @@ export function DistrictPanel({
       },
     });
   };
-  return (
+  const detachableContent = (
     <Foldout label="街区联动" initial={false}>
       <div className="infra">
         <fieldset disabled={busy || !!edit.pending}>
@@ -112,5 +113,10 @@ export function DistrictPanel({
         )}
       </div>
     </Foldout>
+  );
+  return (
+    <Detachable id="district" title="街区联动">
+      {detachableContent}
+    </Detachable>
   );
 }

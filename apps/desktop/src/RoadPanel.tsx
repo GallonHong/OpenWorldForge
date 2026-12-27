@@ -1,3 +1,4 @@
+import { Detachable } from './workspace/Detachable';
 import { useState } from 'react';
 import { Crosshair, Route, RotateCcw } from 'lucide-react';
 import type { EditAction, XYZ } from '@owf/client';
@@ -101,7 +102,7 @@ export function RoadPanel({
       ))}
     </div>
   );
-  return (
+  const detachableContent = (
     <Foldout label="道路与桥面" initial={false}>
       <div className="infra">
         <fieldset disabled={busy || pending}>
@@ -218,6 +219,11 @@ export function RoadPanel({
         </fieldset>
       </div>
     </Foldout>
+  );
+  return (
+    <Detachable id="roads" title="道路与桥面">
+      {detachableContent}
+    </Detachable>
   );
 }
 function sameProfile(a: RoadSpec, b: RoadSpec) {

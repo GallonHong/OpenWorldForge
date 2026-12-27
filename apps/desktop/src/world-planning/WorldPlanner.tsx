@@ -160,9 +160,11 @@ export function WorldPlanner({
   }, [doc, onPreview, retry]);
   useEffect(() => {
     const cancel = () => setDrag(undefined);
-    window.addEventListener('blur', cancel);
-    return () => window.removeEventListener('blur', cancel);
-  }, []);
+    if (!drag) return;
+    const view = panel.current?.ownerDocument.defaultView ?? window;
+    view.addEventListener('blur', cancel);
+    return () => view.removeEventListener('blur', cancel);
+  }, [!!drag]);
 
   function focusMap() {
     panel.current?.querySelector<SVGSVGElement>('.wp-overlay')?.focus({ preventScroll: true });
@@ -290,25 +292,26 @@ export function WorldPlanner({
     if (e.nativeEvent.isComposing || e.altKey || e.defaultPrevented || opening) return;
     const ctrl = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
-    if (sketch && !(e.target instanceof HTMLInputElement)) {
+    const field = (e.target as Element).closest?.('input,textarea,select,[contenteditable=true]');
+    const isMap = (e.target as Element).localName === 'svg';
+    if (sketch && !field) {
       if (key === 'escape') city.cancel();
       else if (key === 'backspace' || (ctrl && key === 'z')) city.back();
-      else if (key === 'enter' && e.target instanceof SVGSVGElement) city.finish();
+      else if (key === 'enter' && isMap) city.finish();
       else return;
     } else if (ctrl && key === 's') {
-      if (e.target instanceof HTMLInputElement) {
+      if (field) {
         // Commit the pending field on blur before taking the save snapshot.
         panel.current?.focus({ preventScroll: true });
         setSaveAfterEdit(true);
       } else save();
-    } else if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement)
-      return;
+    } else if (field) return;
     else if (ctrl && (key === 'z' || key === 'y')) {
       if (drawing && key === 'z' && !e.shiftKey) back();
       else navigate(key === 'y' || e.shiftKey);
     } else if (!ctrl && key === 'escape' && (drawing || drag)) reset();
     else if (!ctrl && drawing && key === 'backspace') back();
-    else if (!ctrl && drawing && key === 'enter' && e.target instanceof SVGSVGElement) finish();
+    else if (!ctrl && drawing && key === 'enter' && isMap) finish();
     else if (!ctrl && key === 'delete' && !e.repeat && !graphOpen && tab === 'regions') remove();
     else return;
     e.preventDefault();

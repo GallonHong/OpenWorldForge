@@ -1,3 +1,4 @@
+import { Detachable } from '../workspace/Detachable';
 import { memo, useSyncExternalStore } from 'react';
 import {
   buildHint,
@@ -102,7 +103,7 @@ export function FreeBuildWorkbench({
   const hint =
     buildHint(settings).replace('当前工具', action === 'place' ? '放置或拖铺' : '擦除') +
     ' · B 框选 · Q 选择';
-  return (
+  const detachableContent = (
     <section className="fb-panel" aria-label="自由建造" title={hint}>
       <div className="fb-row">
         <div className="fb-material" title={current ? details(current) : '打开方块库选择建造材质'}>
@@ -152,5 +153,10 @@ export function FreeBuildWorkbench({
         </div>
       )}
     </section>
+  );
+  return (
+    <Detachable id="build" title="自由建造" width={540} height={260}>
+      {detachableContent}
+    </Detachable>
   );
 }

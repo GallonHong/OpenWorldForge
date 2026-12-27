@@ -17,6 +17,14 @@ pub struct Bounds {
     height: u32,
 }
 
+fn title_visible(bounds: Bounds, area: Bounds) -> bool {
+    let left = i64::from(bounds.x).max(i64::from(area.x));
+    let right = (i64::from(bounds.x) + i64::from(bounds.width))
+        .min(i64::from(area.x) + i64::from(area.width));
+    let y = i64::from(bounds.y) + 16;
+    right - left >= 96 && y >= i64::from(area.y) && y < i64::from(area.y) + i64::from(area.height)
+}
+
 fn recover(bounds: Bounds, monitors: &[Bounds]) -> Option<Bounds> {
     let overlap = |m: &&Bounds| {
         let w = (bounds
@@ -89,6 +97,11 @@ pub async fn workspace_panel_bounds(
             }
         })
         .collect::<Vec<_>>();
+    // Don't drag a window back to one screen while the user is moving or
+    // intentionally spanning monitors. Only intervene if its title is lost.
+    if restore.is_none() && areas.iter().any(|m| title_visible(current, *m)) {
+        return Ok(current);
+    }
     let result = recover(restore.unwrap_or(current), &areas).ok_or("没有可用的显示器")?;
     if (result.width, result.height) != (outer.width, outer.height) {
         let inner = panel.inner_size().map_err(|_| "无法读取工具面板尺寸")?;
@@ -148,6 +161,17 @@ mod tests {
             height: 700,
         };
         assert_eq!(recover(saved, &[primary, left]), Some(saved));
+        assert!(title_visible(saved, left));
+        assert!(!title_visible(saved, primary));
+        assert!(title_visible(Bounds { x: -370, ..saved }, primary));
+        assert!(!title_visible(
+            Bounds {
+                x: 0,
+                y: -500,
+                ..saved
+            },
+            primary
+        ));
         assert_eq!(recover(saved, &[primary]), Some(Bounds { x: 0, ..saved }));
         let bad = Bounds {
             x: i32::MIN,

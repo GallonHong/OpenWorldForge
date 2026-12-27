@@ -1,3 +1,4 @@
+import { Detachable } from '../workspace/Detachable';
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createViewport, getInputSettings, subscribeInputSettings, keyLabel } from '@owf/viewport';
 import { sourceBlocks } from '../../../../packages/client/src/extraction';
@@ -125,7 +126,7 @@ export function EditorSelectionPanel({
   onDetails?: () => void;
   hideActions?: boolean;
 }) {
-  return (
+  const detachableContent = (
     <section className="editor-selection" aria-label="智能选择">
       <SelectionTools selection={selection} />
       <SelectionSummary selection={selection} />
@@ -136,6 +137,11 @@ export function EditorSelectionPanel({
       )}
       {!hideActions && <SelectionActions selection={selection} />}
     </section>
+  );
+  return (
+    <Detachable id="smart-selection" title="智能选择">
+      {detachableContent}
+    </Detachable>
   );
 }
 

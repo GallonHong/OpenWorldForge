@@ -111,7 +111,7 @@ export function floatPanel(
     head.appendChild(fragment);
   };
   let styles: MutationObserver | undefined;
-  function finish(remember: boolean, restore: boolean, error?: string) {
+  function finish(remember: boolean, restore: boolean, closing = false) {
     if (!alive) return;
     alive = false;
     clearInterval(timer);
@@ -121,8 +121,8 @@ export function floatPanel(
     floating.delete(id);
     publish();
     persist(id, { floating: remember, bounds });
-    if (!child!.closed) child!.close();
-    if (restore) notify(error);
+    if (!closing && !child!.closed) child!.close();
+    if (restore) notify();
   }
   const dock = () => finish(false, true);
   try {
@@ -139,7 +139,7 @@ export function floatPanel(
     styles.observe(document.head, { childList: true });
     transfer(host, doc.body);
     const signal = abort.signal;
-    child.addEventListener('pagehide', dock, { signal, once: true });
+    child.addEventListener('pagehide', () => finish(false, true, true), { signal, once: true });
     window.addEventListener('pagehide', () => finish(true, false), { signal, once: true });
     child.addEventListener(
       'keydown',
@@ -151,6 +151,43 @@ export function floatPanel(
       },
       { signal, capture: true },
     );
+    // Only forward the project history keys if neither the focused control
+    // nor the workbench handled them. No general key or IPC forwarding.
+    if (!id.startsWith('studio-') && !id.startsWith('graph-') && id !== 'facade') {
+      child.addEventListener(
+        'keydown',
+        (e) => {
+          if (
+            e.defaultPrevented ||
+            e.isComposing ||
+            e.repeat ||
+            e.altKey ||
+            (!e.ctrlKey && !e.metaKey) ||
+            !['KeyZ', 'KeyY'].includes(e.code) ||
+            (e.shiftKey && e.code === 'KeyY')
+          )
+            return;
+          const target = e.target as Element | null;
+          if (
+            target?.closest?.(
+              'input,textarea,select,[contenteditable=true],dialog,[role=menu],[data-local-history]',
+            )
+          )
+            return;
+          const key = new KeyboardEvent('keydown', {
+            cancelable: true,
+            bubbles: true,
+            key: e.key,
+            code: e.code,
+            ctrlKey: e.ctrlKey,
+            metaKey: e.metaKey,
+            shiftKey: e.shiftKey,
+          });
+          if (!window.dispatchEvent(key)) e.preventDefault();
+        },
+        { signal },
+      );
+    }
     child.addEventListener('dragover', (e) => e.preventDefault(), { signal });
     child.addEventListener('drop', (e) => e.preventDefault(), { signal });
     const frame = { title, dock, focus: () => child.focus() };

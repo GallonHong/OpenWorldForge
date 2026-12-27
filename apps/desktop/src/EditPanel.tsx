@@ -1,3 +1,4 @@
+import { Detachable } from './workspace/Detachable';
 import { useState, useImperativeHandle, type Ref } from 'react';
 import {
   BoxSelect,
@@ -261,7 +262,7 @@ export function EditPanel({
     );
   }
   const needsHit = (op === 'match' || op === 'place') && !selected;
-  return (
+  const detachableContent = (
     <div className="edit-panel">
       <div className="selection-head">
         <BoxSelect />
@@ -533,6 +534,11 @@ export function EditPanel({
       {unsupported && <small>请选择填充、匹配替换或移动。</small>}
       {needsHit && <small>请重新点选源方块</small>}
     </div>
+  );
+  return (
+    <Detachable id="edit" title="方块编辑">
+      {detachableContent}
+    </Detachable>
   );
 }
 export function ConfirmEdit({

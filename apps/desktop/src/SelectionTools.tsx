@@ -1,3 +1,4 @@
+import { Detachable } from './workspace/Detachable';
 import { useRef, useState, useMemo, useEffect, type RefObject } from 'react';
 import {
   describeMask,
@@ -173,7 +174,7 @@ type SelectionTools = ReturnType<typeof useSelectionTools>;
 export function SelectionBar({ tools, disabled }: { tools: SelectionTools; disabled: boolean }) {
   const { mode, setMode, only, filter, selected, checking, hint, clear } = tools;
   const summary = selected?.summary;
-  return (
+  const detachableContent = (
     <div className="selection-bar floating" role="group" aria-label="选区布尔模式">
       <div className="ms-modes">
         {(Object.keys(modes) as Mode[]).map((m) => (
@@ -219,6 +220,11 @@ export function SelectionBar({ tools, disabled }: { tools: SelectionTools; disab
         </output>
       )}
     </div>
+  );
+  return (
+    <Detachable id="mask" title="选区布尔模式" width={560} height={260}>
+      {detachableContent}
+    </Detachable>
   );
 }
 export function MaskDetails({

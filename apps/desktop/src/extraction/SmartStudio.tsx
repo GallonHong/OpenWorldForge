@@ -194,8 +194,7 @@ export function SmartStudio({ src, library, onClose, blind }: Props) {
       e.defaultPrevented ||
       e.repeat ||
       e.altKey ||
-      e.target instanceof HTMLInputElement ||
-      e.target instanceof HTMLSelectElement
+      (e.target as Element).closest?.('input,textarea,select,[contenteditable=true]')
     )
       return;
     if (e.ctrlKey || e.metaKey) {

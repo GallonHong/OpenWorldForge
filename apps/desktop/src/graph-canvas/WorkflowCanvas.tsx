@@ -1,3 +1,4 @@
+import { Detachable } from '../workspace/Detachable';
 import {
   useEffect,
   useLayoutEffect,
@@ -146,8 +147,9 @@ export function WorkflowCanvas({
   }
   useEffect(() => {
     if (!drag) return;
-    window.addEventListener('blur', cancel);
-    return () => window.removeEventListener('blur', cancel);
+    const view = viewport.current?.ownerDocument.defaultView ?? window;
+    view.addEventListener('blur', cancel);
+    return () => view.removeEventListener('blur', cancel);
   }, [drag]);
   function begin(e: PointerEvent, node?: string) {
     if (!e.isPrimary || e.button !== 0 || drag) return;
@@ -209,7 +211,7 @@ export function WorkflowCanvas({
     });
     select(id);
   }
-  return (
+  const detachableContent = (
     <div
       className="mg-canvas"
       onKeyDown={(e) => {
@@ -414,5 +416,10 @@ export function WorkflowCanvas({
         )}
       </div>
     </div>
+  );
+  return (
+    <Detachable id={'graph-' + layoutKey} title={label} width={960} height={680}>
+      {detachableContent}
+    </Detachable>
   );
 }

@@ -103,3 +103,69 @@ body.owf-detached {
 .owf-detached .dock-panel .ui-panel-bar h2 {
   cursor: default;
 }
+.dock-root:is([data-panel-host='roads'], [data-panel-host='district']) > .ui-foldout,
+.dock-root[data-panel-host='groups'] > .group-actions {
+  position: relative;
+}
+.dock-root > .ui-foldout > .dock-toggle,
+.dock-root > .group-actions > .dock-toggle {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  z-index: 1;
+  min-width: 22px;
+  width: 22px;
+  padding: 1px;
+}
+.dock-root > .group-actions > label:first-child {
+  margin-right: 27px;
+}
+.dock-root > .ui-foldout > button:first-child {
+  padding-right: 33px;
+}
+.owf-detached > .dock-root > .mg-canvas {
+  height: 100%;
+  width: 100%;
+  font-size: var(--ui-body);
+}
+.owf-detached > .dock-root > .fb-panel,
+.owf-detached > .dock-root > .selection-bar {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  transform: none;
+}
+.owf-detached > .dock-root > .ui-foldout,
+.owf-detached > .dock-root > .edit-panel,
+.owf-detached > .dock-root > .editor-selection {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  max-height: 100%;
+  font-size: var(--ui-body);
+}
+.owf-detached > .dock-root > .ui-foldout > button:first-child {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.owf-detached > .dock-root > .facade-review[open] {
+  max-width: 100vw;
+  max-height: 100dvh;
+  width: 100vw;
+  height: 100dvh;
+}
+.owf-detached .fb-row .fb-tool-toggle span {
+  display: initial;
+}
+.owf-detached > .dock-root > .editor-context {
+  position: relative;
+  inset: auto !important;
+  transform: none !important;
+  flex-wrap: wrap;
+  max-width: 100%;
+  padding: 10px;
+}
+.owf-detached > .dock-root > .editor-context .editor-grip {
+  display: none;
+}

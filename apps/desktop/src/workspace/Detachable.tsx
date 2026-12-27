@@ -43,14 +43,14 @@ function MountedFrame({
   }
   useLayoutEffect(() => {
     const target = slot.current!;
-    target.appendChild(host);
+    if (host.parentElement !== target) target.appendChild(host);
     if (!active) {
       bind(null);
       return;
     }
     function check() {
       const next = host.querySelector<HTMLElement>(
-        '.ui-panel-bar, .editor-detail > header,.lib-toolbar,.ui-dialog-bar,[data-dock-bar]',
+        '.ui-panel-bar,.editor-detail > header,.lib-toolbar,.ui-dialog-bar,[data-dock-bar],:scope > .editor-context,:scope > .ui-foldout,:scope > .edit-panel > .selection-head,:scope > .editor-selection .editor-selection-tools > [aria-label="选取方式"],:scope > .group-actions,:scope > .fb-panel .fb-row,:scope > .selection-bar,:scope > .mg-canvas .mg-tools,:scope > .facade-review > header',
       );
       bind(next);
     }
@@ -160,7 +160,13 @@ function MountedFrame({
       (e) => {
         if (!start || e.pointerId !== start.id) return;
         start = undefined;
-        if (e.clientX < 0 || e.clientX >= innerWidth || e.clientY < 0 || e.clientY >= innerHeight)
+        const owner = bar.ownerDocument.defaultView ?? window;
+        if (
+          e.clientX < 0 ||
+          e.clientX >= owner.innerWidth ||
+          e.clientY < 0 ||
+          e.clientY >= owner.innerHeight
+        )
           detach();
         else if (node)
           try {

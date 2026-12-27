@@ -1,3 +1,4 @@
+import { Detachable } from './workspace/Detachable';
 import { useEffect, useRef, useState } from 'react';
 import {
   FilePlus2,
@@ -117,7 +118,7 @@ export function AssetPanel({
     setter(next);
   }
 
-  return (
+  const detachableContent = (
     <section className="edit-panel asset-panel" aria-label="素材导入与放置">
       <div className="selection-head">
         <Package size={14} />
@@ -456,5 +457,10 @@ export function AssetPanel({
         />
       )}
     </section>
+  );
+  return (
+    <Detachable id="assets" title="素材导入与放置">
+      {detachableContent}
+    </Detachable>
   );
 }

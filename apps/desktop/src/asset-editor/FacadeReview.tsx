@@ -1,3 +1,4 @@
+import { Detachable } from '../workspace/Detachable';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ScanLine, X, Undo2, Check, MapPin, CopyPlus, Layers, PaintBucket } from 'lucide-react';
 import { blockColor } from '@owf/viewport';
@@ -89,25 +90,29 @@ export function FacadeReview({ store, entry, version, onSaved }: Props) {
         onClick={() => void open()}
       />
       {error && <span role="alert">{error}</span>}
-      <dialog
-        ref={dialog}
-        className="facade-review"
-        aria-label="建筑立面复核"
-        onKeyDown={(e) => e.stopPropagation()}
-        onClose={() => setReview(undefined)}
-      >
-        {review && (
-          <ReviewPanel
-            store={store}
-            entry={entry}
-            version={version}
-            onSaved={onSaved}
-            initial={review}
-            initialFace={face}
-            close={() => dialog.current?.close()}
-          />
-        )}
-      </dialog>
+      <Detachable id="facade" title="建筑立面复核" width={1080} height={740} active={!!review}>
+        <dialog
+          ref={dialog}
+          className="facade-review"
+          aria-label="建筑立面复核"
+          onKeyDown={(e) => e.stopPropagation()}
+          onClose={(e) => {
+            if (!e.currentTarget.open) setReview(undefined);
+          }}
+        >
+          {review && (
+            <ReviewPanel
+              store={store}
+              entry={entry}
+              version={version}
+              onSaved={onSaved}
+              initial={review}
+              initialFace={face}
+              close={() => dialog.current?.close()}
+            />
+          )}
+        </dialog>
+      </Detachable>
     </>
   );
 }
