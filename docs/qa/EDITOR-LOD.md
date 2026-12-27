@@ -1,5 +1,7 @@
 # 完整世界俯视地图与三维远景专项记录
 
+[基岩大图首开复测](EDITOR-BEDROCK-OPEN.md)补充了可压缩 WAL、高熵对照与分段传输优化后的完整走查。
+
 本轮在 `integration/editor-productization` 的共享编辑树上使用合成输入。覆盖 [PRD 008](../prd/008-world-import-and-editing.md) 中 W04a、W04b 的数据、几何与部分预算检查。桌面联验另计。
 
 ## 调用与保护边界
