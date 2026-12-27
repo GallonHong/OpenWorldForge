@@ -130,6 +130,7 @@ pub(super) struct Field {
     pub avoided: usize,
     pub surfaces: BTreeMap<Xz, Surface>,
     pub trees: BTreeMap<Xz, BTreeMap<i32, BlockState>>,
+    pub crowns: Vec<(Xz, BTreeSet<[i32; 3]>)>,
 }
 
 pub(super) fn needed(
@@ -347,9 +348,12 @@ impl Field {
                 tree.insert(y, log.clone());
             }
             tree.insert(top + 1, leaf.clone());
-            planted.push((p, pinned, top));
+            planted.push((p, pinned, top, g));
         }
-        for ([x, z], pinned, top) in planted {
+        for ([x, z], pinned, top, g) in planted {
+            let mut members = (g + 1..=top + 1)
+                .map(|y| [x, y, z])
+                .collect::<BTreeSet<_>>();
             landscape_mesh::branches(top, |dx, dz, y| {
                 let q = [x + dx as i32, z + dz as i32];
                 let Some(s) = out.surfaces.get(&q) else {
@@ -364,14 +368,19 @@ impl Field {
                 {
                     return Ok(false);
                 }
-                Ok(out
+                let leaf_at = out
                     .trees
                     .entry(q)
                     .or_default()
                     .entry(y)
                     .or_insert_with(|| leaf.clone())
-                    == &leaf)
+                    == &leaf;
+                if leaf_at {
+                    members.insert([q[0], y, q[1]]);
+                }
+                Ok(leaf_at)
             })?;
+            out.crowns.push(([x, z], members));
         }
         Ok(out)
     }

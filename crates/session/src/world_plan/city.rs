@@ -17,6 +17,22 @@ mod lots;
 pub(super) use lots::FitCache;
 mod network;
 mod profile;
+/// Existing town templates, relative to the front threshold facing +Z.
+/// Keep this private to the editor. No block list is supplied by the caller.
+pub(crate) fn street_template(index: usize) -> Result<Vec<(Pos, BlockState)>, &'static str> {
+    let a = landmarks::templates()
+        .into_iter()
+        .nth(index)
+        .ok_or("商铺模板无效")?;
+    let [u, v, w] = a.entrance.local;
+    a.blocks
+        .iter()
+        .map(|&[x, y, z, i]| {
+            let state = BlockState::new(&a.palette[i]).map_err(|_| "商铺材质无效")?;
+            Ok(([x as i32 - u, y as i32 - v, z as i32 - w], state))
+        })
+        .collect()
+}
 #[cfg(test)]
 mod tests;
 

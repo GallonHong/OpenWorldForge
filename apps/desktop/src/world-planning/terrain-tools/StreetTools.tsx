@@ -1,0 +1,290 @@
+import { useLayoutEffect, useState } from 'react';
+import { Eye, Plus, Trash2 } from 'lucide-react';
+import { Foldout, ToolButton, Property } from '@owf/ui';
+import type { TerrainPanelProps } from '../../TerrainPanel';
+import type {
+  StreetRequest,
+  StreetStyle,
+  StoreKind,
+  StreetPoint,
+  DistrictRequest,
+} from '../../../../../packages/client/src/district';
+import { streetAnchors } from '../../../../../packages/client/src/street-path';
+type Props = Pick<TerrainPanelProps, 'capture' | 'data' | 'run' | 'box' | 'library'> & {
+  disabled: boolean;
+};
+const styles: Record<StreetStyle, string> = {
+  oldTown: '老街',
+  grid: '街坊网格',
+  hillside: '顺坡',
+  waterfront: '沿岸',
+};
+const shops: Record<StoreKind, string> = {
+  tavern: '炉火酒馆',
+  fishMarket: '潮汐鱼市',
+  lookout: '望山亭',
+};
+const start = (): StreetRequest => ({
+  style: 'oldTown',
+  path: [],
+  width: 3,
+  shops: [],
+  locked: [],
+});
+export function StreetTools(props: Props) {
+  const r = props.data?.edit;
+  if (!r || !props.run) return <p className="terrain-hint">请在桌面工程中规划街道。</p>;
+  const key = [
+    r.worldProject?.source.sourceId ?? props.data?.source,
+    r.pending ? 'preview' : 'committed',
+    r.district?.street?.id,
+  ].join('/');
+  return <Controls key={key} {...props} />;
+}
+function Controls({ data, run, capture, disabled, box }: Props) {
+  const edit = data!.edit!;
+  const actual = edit.district?.street;
+  const [draft, setDraft] = useState<StreetRequest>(() =>
+    actual
+      ? {
+          id: actual.id,
+          width: actual.width,
+          path: actual.anchors,
+          style: actual.style,
+          shops: actual.shops.map((s) => s.kind),
+          locked: actual.shops.filter((s) => s.locked).map((s) => s.group),
+        }
+      : start(),
+  );
+  const [preset, setPreset] = useState<DistrictRequest['preset']>(
+    edit.district?.preset ?? 'victorian_harbor',
+  );
+  const [move, setMove] = useState(false);
+  const [error, setError] = useState('');
+  const old = actual && draft.id === actual.id ? actual : undefined;
+  const java = !['bedrock', 'project_bedrock'].includes(data!.source);
+  useLayoutEffect(() => {
+    if (!capture) return;
+    capture.current = (s) => {
+      if (disabled) return true;
+      setError('');
+      if (move) {
+        const dx = Math.round(s.end[0] - s.start[0]),
+          dz = Math.round(s.end[1] - s.start[1]);
+        setDraft((prev) => ({
+          ...prev,
+          path: prev.path.map(([x, z]) => [x + dx, z + dz] as StreetPoint),
+        }));
+        setMove(false);
+      } else {
+        const path = streetAnchors(s.samples);
+        if (path.length < 2 || path.length > 16)
+          setError('需要 2 至 16 个锚点，请缩短路径或减少弯道。');
+        else setDraft((prev) => ({ ...prev, path }));
+      }
+      return true;
+    };
+    Object.assign(capture.current, { openPath: true });
+    return () => {
+      capture.current = null;
+    };
+  }, [capture, move, disabled]);
+  function preview() {
+    if (!run || disabled) return;
+    run({
+      action: 'district',
+      op: {
+        trigger: 'manual_ui',
+        order: 'forward',
+        budget: 8192,
+        project: edit.revision,
+        dependencies: edit.revision + 1,
+        preset,
+        street: draft,
+      },
+    });
+  }
+  function useBox() {
+    if (!box) return;
+    const [x, , z] = box.min,
+      [a, , b] = box.max;
+    const midX = Math.floor((x + a) / 2),
+      midZ = Math.floor((z + b) / 2);
+    setDraft({
+      ...draft,
+      path:
+        a - x >= b - z
+          ? [
+              [x, midZ],
+              [a, midZ],
+            ]
+          : [
+              [midX, z],
+              [midX, b],
+            ],
+    });
+    setError('');
+  }
+  return (
+    <>
+      <Foldout label={old ? '调整当前街道' : '新建街道'}>
+        <p className="terrain-hint">
+          {move
+            ? '拖动平移全线，待核对后再应用。'
+            : '拖动绘制街道走向。按实际地表顺坡选路，避开建筑、保护区和水面。'}
+        </p>
+        <div className="terrain-btn-row">
+          <button className="terrain-mini-btn" disabled={disabled || !box} onClick={useBox}>
+            沿选区长边
+          </button>
+          <button
+            className="terrain-tool-chip"
+            aria-pressed={move}
+            disabled={disabled || draft.path.length < 2}
+            onClick={() => setMove(!move)}
+          >
+            平移街道
+          </button>
+          {old && (
+            <button
+              className="terrain-mini-btn"
+              disabled={disabled}
+              onClick={() => {
+                setDraft(start());
+                setMove(false);
+                setError('');
+              }}
+            >
+              另画一条
+            </button>
+          )}
+        </div>
+        {error && (
+          <p className="terrain-error" role="alert">
+            {error}
+          </p>
+        )}
+        {draft.path.length >= 2 && (
+          <p role="status" className="terrain-hint">
+            起点 {draft.path[0]!.join(' / ')} → 终点 {draft.path.at(-1)!.join(' / ')} ·{' '}
+            {draft.path.length} 锚点
+          </p>
+        )}
+        <Property label="选路">
+          <select
+            aria-label="选路方式"
+            disabled={disabled}
+            className="terrain-input"
+            value={draft.style}
+            onChange={(e) => setDraft({ ...draft, style: e.target.value as StreetStyle })}
+          >
+            {Object.entries(styles).map(([key, label]) => (
+              <option value={key} key={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </Property>
+        <Property label="路宽">
+          <select
+            aria-label="街道路宽"
+            disabled={disabled}
+            className="terrain-input"
+            value={draft.width}
+            onChange={(e) => setDraft({ ...draft, width: +e.target.value as 1 | 3 | 5 })}
+          >
+            {[1, 3, 5].map((n) => (
+              <option key={n} value={n}>
+                {n} 格
+              </option>
+            ))}
+          </select>
+        </Property>
+        <Property label="铺装">
+          <select
+            aria-label="街道铺装"
+            disabled={disabled}
+            className="terrain-input"
+            value={preset}
+            onChange={(e) => setPreset(e.target.value as DistrictRequest['preset'])}
+          >
+            <option value="victorian_harbor">石砖</option>
+            <option value="modern">{java ? '灰色混凝土' : '平滑石'}</option>
+          </select>
+        </Property>
+        {java && !old && (
+          <div className="terrain-btn-row">
+            {(Object.keys(shops) as StoreKind[]).map((k) => (
+              <ToolButton
+                key={k}
+                icon={Plus}
+                label={shops[k]}
+                disabled={disabled || draft.shops.length >= 4}
+                onClick={() => setDraft({ ...draft, shops: [...draft.shops, k] })}
+              />
+            ))}
+          </div>
+        )}
+        <ul className="terrain-list">
+          {draft.shops.map((k, i) => {
+            const shop = old?.shops[i];
+            return (
+              <li key={i} className="terrain-item">
+                <div className="terrain-item-meta">
+                  {shops[k]} {shop && <span>组 {shop.group}</span>}
+                </div>
+                {shop ? (
+                  <>
+                    <p className="terrain-hint">
+                      {shop.previous && shop.previous.join() !== shop.door.join()
+                        ? shop.previous.join(' / ') + ' → '
+                        : ''}
+                      {shop.door.join(' / ')}
+                    </p>
+                    <label className="terrain-hint">
+                      <input
+                        type="checkbox"
+                        checked={draft.locked.includes(shop.group)}
+                        disabled={disabled}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            locked: e.target.checked
+                              ? [...draft.locked, shop.group]
+                              : draft.locked.filter((g) => g !== shop.group),
+                          })
+                        }
+                      />
+                      改线时锁定位置
+                    </label>
+                  </>
+                ) : (
+                  <ToolButton
+                    icon={Trash2}
+                    label="移除商铺"
+                    disabled={disabled}
+                    onClick={() =>
+                      setDraft({ ...draft, shops: draft.shops.filter((_, index) => i !== index) })
+                    }
+                  />
+                )}
+              </li>
+            );
+          })}
+        </ul>
+        <ToolButton
+          icon={Eye}
+          label={old ? '预览改线' : '预览街道'}
+          disabled={disabled || !!error || draft.path.length < 2}
+          onClick={preview}
+        />
+        {actual && (
+          <p className="terrain-hint">
+            {actual.path.length} 格中心线 · {actual.shops.length} 栋建筑 · {actual.connectors}{' '}
+            格接路 · {actual.clearedTrees} 棵自动树退让。随路商铺保留组内手改，锁定商铺留在原址。
+          </p>
+        )}
+      </Foldout>
+    </>
+  );
+}

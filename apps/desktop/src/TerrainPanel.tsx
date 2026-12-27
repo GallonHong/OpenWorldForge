@@ -30,6 +30,7 @@ import {
 } from '@owf/client';
 import './terrain.css';
 import { TerrainPanelAreas, type AreaPanelInput } from './TerrainPanelAreas';
+import { StreetTools } from './world-planning/terrain-tools/StreetTools';
 
 interface ParamDraft {
   startX: string;
@@ -56,6 +57,8 @@ function makeParamDraft(item: TerrainObjectState | TerrainLayerState): ParamDraf
 }
 
 export interface TerrainPanelProps extends AreaPanelInput {
+  run?:(action:import('@owf/client').EditAction)=>void;
+  library?:import('@owf/client').AssetLibraryStore;
   sourceLabel: string;
   doc: TerrainDocument;
   tool: TerrainBrushTool;
@@ -98,6 +101,8 @@ const FALLOFF_OPTIONS: Record<TerrainFalloff, string> = {
 };
 
 export function TerrainPanel({
+  run,
+  library,
   data,
   capture,
   initialPage='sculpt',
@@ -132,6 +137,7 @@ export function TerrainPanel({
   onRedo,
 }: TerrainPanelProps) {
   const [search, setSearch] = useState('');
+  const [program,setProgram]=useState<'street'|'area'>('street');
   const [newName, setNewName] = useState('');
   const [composing, setComposing] = useState(false);
   const [detachPolicy, setDetachPolicy] = useState<'detach' | 'remove'>('detach');
@@ -312,7 +318,7 @@ export function TerrainPanel({
         </div>
       )}
 
-      {!error&&conflict?.startsWith('圈地预览 · ') ? <p role="status" className="terrain-hint">{conflict}</p>:(error || conflict) && (
+      {!error&&conflict?.startsWith('圈地预览 · ') ? <p role="status" className="terrain-hint">{conflict}</p>:(error || (!pending&&conflict)) && (
         <div className="terrain-error" role="alert">
           {error || conflict}
         </div>
@@ -333,7 +339,11 @@ export function TerrainPanel({
         />
       </div>
 
-      {initialPage !== 'sculpt' ? <TerrainPanelAreas {...{data,capture,hit,box,initialPage,doc,onAction}} disabled={busy||pending>0} /> : <>
+      {initialPage==='procedural'&&<div className="terrain-btn-row">
+        <button className="terrain-tool-chip" aria-pressed={program==='street'} disabled={busy||!!pending} onClick={()=>setProgram('street')}>画路径</button>
+        <button className="terrain-tool-chip" aria-pressed={program==='area'} disabled={busy||!!pending} onClick={()=>setProgram('area')}>圈区域</button>
+      </div>}
+      {initialPage==='procedural'&&program==='street'?<StreetTools {...{data,capture,box,run,library}} disabled={busy||!!pending}/>:initialPage !== 'sculpt' ? <TerrainPanelAreas {...{data,capture,hit,box,initialPage,doc,onAction}} disabled={busy||pending>0} /> : <>
       <Foldout label="视口笔刷">
         <div className="terrain-tool-grid" role="group" aria-label="雕刻笔刷类型">
           {(Object.keys(TOOL_LABELS) as TerrainBrushTool[]).map((id) => (

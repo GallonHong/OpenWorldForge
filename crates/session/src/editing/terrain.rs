@@ -496,6 +496,47 @@ pub(super) fn surface_at(base: &Volume, p: [i32; 2]) -> Option<Surface> {
     }
     inspect_base_column(base, p).map(|c| c.surface)
 }
+pub(super) fn natural_surface(block: &str) -> bool {
+    guards::natural(block)
+}
+
+/// Only intact, procedurally owned trees can make way for a new street.
+/// Preserve every cell shared with a pinned, protected or edited tree.
+pub(super) fn removable_trees(
+    base: &Volume,
+    current: &Volume,
+    doc: &TerrainDocument,
+    manual: &BTreeSet<[i32; 3]>,
+    protected: Option<[[i32; 3]; 2]>,
+) -> Result<Vec<Vec<[i32; 3]>>> {
+    if doc.areas.is_empty() {
+        return Ok(Vec::new());
+    }
+    let model = areas::Field::build(doc, &doc.resolve_ops()?, base)
+        .map_err(|_| "请先加载林区并检查手种树")?;
+    let mut kept = BTreeSet::new();
+    let mut auto = Vec::new();
+    for (root, cells) in model.crowns {
+        if doc.pins.contains(&root)
+            || cells.iter().any(|&at| {
+                let [x, y, z] = at;
+                manual.contains(&at)
+                    || protected
+                        .is_some_and(|[a, b]| (0..3).all(|i| (a[i]..=b[i]).contains(&at[i])))
+                    || tools::read(current, at).as_ref()
+                        != model.trees.get(&[x, z]).and_then(|t| t.get(&y))
+            })
+        {
+            kept.extend(cells);
+        } else {
+            auto.push(cells);
+        }
+    }
+    Ok(auto
+        .into_iter()
+        .map(|set| set.difference(&kept).copied().collect())
+        .collect())
+}
 fn inspect_base_column(base: &Volume, [x, z]: [i32; 2]) -> Option<ColumnInfo> {
     let [y_min, y_max] = world_y_bounds(base);
     let mut water_top: Option<i32> = None;

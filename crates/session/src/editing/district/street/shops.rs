@@ -1,0 +1,284 @@
+use super::*;
+pub(super) struct Building {
+    kind: Kind,
+    group: usize,
+    previous: Option<Shop>,
+    locked: bool,
+    // Existing shops keep their exact orientation; moving them translates
+    // all current group members, including later player additions.
+    cells: Vec<(Point, BlockState)>,
+}
+pub(super) fn load(e: &Editor, r: &Request, src: &mut Source) -> Result<Vec<Building>> {
+    if let Some(id) = r.id {
+        let (_, event) = latest(&e.history, Some(id)).ok_or("街道丢失")?;
+        let old = &event.report.street.as_ref().ok_or("缺少原建筑")?.shops;
+        if old.iter().map(|s| s.kind).ne(r.shops.iter().copied())
+            || r.locked
+                .iter()
+                .any(|id| !old.iter().any(|s| s.group == *id))
+        {
+            return Err("改线须完整保留原街道商铺，不得替换或遗漏");
+        }
+        let groups = groups::summaries(&e.history)?;
+        let mut result = vec![];
+        for shop in old {
+            let cells = &groups
+                .iter()
+                .find(|g| g.id == shop.group)
+                .ok_or("原店铺已被移除，请另建街道")?
+                .cells;
+            if cells.len() > 2048 || !cells.contains(&shop.door) {
+                return Err("原店铺门槛已改变或成员超限，不能安全搬迁");
+            }
+            let locked = r.locked.contains(&shop.group);
+            let mut data = vec![];
+            for &p in cells {
+                if !src.ground.in_view(split(p).0) {
+                    return Err("请先加载整栋店铺");
+                }
+                let state =
+                    tools::read(&e.current, p).ok_or("原店铺有不可无损迁移的实体，请锁定位置")?;
+                let local = std::array::from_fn(|i| p[i].saturating_sub(shop.door[i]));
+                if local.into_iter().any(|n| n.unsigned_abs() > 32) {
+                    return Err("组内附属物超出店铺搬迁范围");
+                }
+                data.push((local, state));
+                if locked {
+                    src.manual.insert(p);
+                } else {
+                    src.manual.remove(&p);
+                    write_cell(&mut src.ground, p, 0)?;
+                    src.touched.insert(p);
+                }
+            }
+            result.push(Building {
+                kind: shop.kind,
+                group: shop.group,
+                previous: Some(shop.clone()),
+                locked,
+                cells: data,
+            });
+        }
+        Ok(result)
+    } else {
+        if !r.locked.is_empty() {
+            return Err("新街道没有可锁定的既有店铺");
+        }
+        if !r.shops.is_empty() && matches!(e.current.source, "bedrock" | "project_bedrock") {
+            return Err("当前商铺模板仅适用于 Java，请选择仅铺路");
+        }
+        r.shops
+            .iter()
+            .enumerate()
+            .map(|(i, &kind)| {
+                let index = match kind {
+                    Kind::Tavern => 1,
+                    Kind::FishMarket => 0,
+                    Kind::Lookout => 2,
+                };
+                Ok(Building {
+                    kind,
+                    group: group_id(src.id, i),
+                    previous: None,
+                    locked: false,
+                    cells: crate::world_plan::street_template(index)?,
+                })
+            })
+            .collect()
+    }
+}
+fn turn([x, y, z]: Point, [tx, tz]: Xz) -> Point {
+    [x * tz + z * tx, y, z * tz - x * tx]
+}
+fn add(a: Point, b: Point) -> Point {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+fn floor(f: &Facts, q: Xz) -> Option<i32> {
+    site::admission(f, q).ok().map(|s| s.ground())
+}
+
+type Layout = (Vec<Shop>, Vec<Vec<Point>>);
+
+pub(super) fn connect_locked(
+    stores: &[Shop],
+    generated: &mut Cells,
+    path: &[Point],
+    facts: &Facts,
+    district: corridors::District<'_>,
+    ground: &Volume,
+    preset: Preset,
+) -> Result<usize> {
+    let mut connectors = 0;
+    let mut walk = facts.clone();
+    for p in generated.keys() {
+        if let Some(f) = walk.get([p[0], p[2]])
+            && f.surface.is_some_and(|s| s.ground() < p[1])
+        {
+            let at = f.at;
+            let width = (walk.valid_range.max[0] - walk.valid_range.min[0] + 1) as usize;
+            let index = (at[0] - walk.valid_range.min[0]) as usize
+                + (at[1] - walk.valid_range.min[1]) as usize * width;
+            walk.cells[index].protected = true;
+        }
+    }
+    for shop in stores.iter().filter(|s| s.locked) {
+        let [x, y, z] = shop.door;
+        let [dx, dz] = shop.toward;
+        let start = [x + dx, z + dz];
+        if floor(&walk, start).is_none_or(|g| g.abs_diff(y) > 1) {
+            return Err("锁定店铺的门前地面受阻，无法保持入口，请调整街道");
+        }
+        let next = path
+            .iter()
+            .min_by_key(|p| p[0].abs_diff(start[0]) + p[2].abs_diff(start[1]))
+            .ok_or("缺少路口")?;
+        if [next[0], next[2]] == start {
+            continue;
+        }
+        let route = corridors::connect(
+            &walk,
+            &[district],
+            [start, [next[0], next[2]]],
+            Section {
+                left: 0,
+                carriageway: 1,
+                right: 0,
+            },
+            WORK,
+            || false,
+        )
+        .map_err(|_| "锁定店铺无法接入新街道，已保留原路")?;
+        for at in route.center {
+            if let std::collections::btree_map::Entry::Vacant(cell) = generated.entry(at) {
+                cell.insert(paving(ground, preset, true)?);
+                connectors += 1;
+            }
+        }
+    }
+    Ok(connectors)
+}
+pub(super) fn fit(
+    e: &mut Editor,
+    src: &Source,
+    facts: &Facts,
+    path: &[Point],
+    reserve: &BTreeSet<Xz>,
+    stores: Vec<Building>,
+    generated: &mut Cells,
+) -> Result<Layout> {
+    let mut records = vec![];
+    let mut members = vec![];
+    let mut taken = reserve.clone();
+    let mut checks = 0usize;
+    for (i, b) in stores.iter().enumerate() {
+        if b.locked {
+            let mut old = b.previous.clone().ok_or("未知锁定商铺")?;
+            old.previous = Some(old.door);
+            old.locked = true;
+            members.push(b.cells.iter().map(|(p, _)| add(*p, old.door)).collect());
+            records.push(old);
+            continue;
+        }
+        let mut order: Vec<_> = (0..path.len()).collect();
+        let slot = (i + 1) * path.len() / (stores.len() + 1);
+        order.sort_by_key(|n| n.abs_diff(slot));
+        let mut chosen = None;
+        'sites: for n in order {
+            let [x, _, z] = path[n];
+            for toward in [[0, 1], [1, 0], [0, -1], [-1, 0]] {
+                if b.previous.as_ref().is_some_and(|old| old.toward != toward) {
+                    continue;
+                }
+                let [tx, tz] = toward;
+                let mut q = [x, z];
+                for _ in 0..=3 {
+                    if !reserve.contains(&q) {
+                        break;
+                    }
+                    q = [q[0] - tx, q[1] - tz];
+                }
+                if taken.contains(&q) {
+                    continue;
+                }
+                let Some(g) = floor(facts, q) else {
+                    continue;
+                };
+                let street = [q[0] + tx, q[1] + tz];
+                let Some(approach) = floor(facts, street) else {
+                    continue;
+                };
+                if !reserve.contains(&street) || approach.abs_diff(g + 1) > 1 {
+                    continue;
+                }
+                let door = [q[0], g + 1, q[1]];
+                let mut footprint = BTreeSet::new();
+                let mut valid = true;
+                for a in -2..=2 {
+                    for c in -4..=0 {
+                        checks += 1;
+                        let [u, _, v] = add(door, turn([a, 0, c], toward));
+                        let at = [u, v];
+                        if taken.contains(&at) || floor(facts, at) != Some(g) {
+                            valid = false;
+                            break;
+                        }
+                        footprint.insert(at);
+                    }
+                    if !valid {
+                        break;
+                    }
+                }
+                if !valid {
+                    continue;
+                }
+                let mut cells = vec![];
+                for (local, block) in &b.cells {
+                    checks += 1;
+                    if checks > 1_048_576 {
+                        return Err("临街位置复核超出预算，请缩短街道");
+                    }
+                    let rel = if b.previous.is_none() {
+                        turn(*local, toward)
+                    } else {
+                        *local
+                    };
+                    let pos = add(door, rel);
+                    let col = [pos[0], pos[2]];
+                    if taken.contains(&col)
+                        || floor(facts, col).is_none()
+                        || tools::known(&src.ground, pos) != Some(0)
+                        || generated.contains_key(&pos)
+                        || pos[1] < e.low
+                        || pos[1] > e.high
+                        || ([1, 2].contains(&rel[1]) && rel[0] == 0 && rel[2] == 0)
+                    {
+                        valid = false;
+                        break;
+                    }
+                    footprint.insert(col);
+                    cells.push((pos, block.clone()));
+                }
+                if valid {
+                    chosen = Some((door, toward, footprint, cells));
+                    break 'sites;
+                }
+            }
+        }
+        let Some((door, toward, footprint, cells)) = chosen else {
+            e.instance_conflict = Some(path[slot]);
+            return Err("沿街找不到地基平整、门前可通行的完整铺位，请调整街道或锁定原店铺");
+        };
+        taken.extend(footprint);
+        members.push(cells.iter().map(|(at, _)| *at).collect());
+        generated.extend(cells);
+        records.push(Shop {
+            group: b.group,
+            kind: b.kind,
+            door,
+            toward,
+            locked: false,
+            previous: b.previous.as_ref().map(|s| s.door),
+        });
+    }
+    Ok((records, members))
+}

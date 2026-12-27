@@ -22,7 +22,9 @@ export function validGroups(groups: unknown, active?: number) {
       !g ||
       !Number.isInteger(g.id) ||
       g.id <= 0 ||
-      g.id > 256 ||
+      // Ordinary groups use the step number. Each generated street may
+      // additionally own up to four independently editable shop groups.
+      g.id > 256 + 4 * 256 ||
       ids.has(g.id) ||
       !Array.isArray(g.cells) ||
       !g.cells.length ||

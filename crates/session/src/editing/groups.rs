@@ -51,10 +51,44 @@ fn owners(h: &History, until: usize) -> Result<BTreeMap<Point, usize>> {
     let mut index = BTreeMap::new();
     let mut last = 0;
     let mut sizes = BTreeMap::<usize, usize>::new();
-    for d in h.memberships.iter().take_while(|d| d.step <= until) {
+    let mut deltas = h.memberships.iter().peekable();
+    for (i, step) in h.steps.iter().take(until).enumerate() {
+        if let Step::District(e) = step
+            && let (Some(state), Some(street)) = (&e.street, &e.report.street)
+        {
+            if street.id == 0
+                || street.id > i + 1
+                || street.shops.len() > 4
+                || state.members.len() != street.shops.len()
+            {
+                return Err("街道商铺归属记录无效");
+            }
+            // A street updates all its shop groups in one history entry.
+            // Independent placements and later player edits retain their own deltas.
+            for (j, shop) in street.shops.iter().enumerate() {
+                if shop.group != district::street::group_id(street.id, j)
+                    || (street.id != i + 1 && !sizes.contains_key(&shop.group))
+                {
+                    return Err("街道商铺引用了不存在的分组");
+                }
+                index.retain(|_, owner| *owner != shop.group);
+            }
+            for (shop, cells) in street.shops.iter().zip(&state.members) {
+                if cells.is_empty()
+                    || cells.len() > 2048
+                    || cells.iter().any(|&p| index.insert(p, shop.group).is_some())
+                {
+                    return Err("商铺会覆盖另一组，整条街保持原位");
+                }
+                sizes.insert(shop.group, cells.len());
+            }
+        }
+        let Some(d) = deltas.next_if(|d| d.step == i + 1) else {
+            continue;
+        };
         if d.step <= last
             || d.step > h.steps.len()
-            || d.owner > d.step
+            || d.owner > d.step && !sizes.contains_key(&d.owner)
             || d.add.len() > MAX_CELLS
             || d.remove.len() > MAX_CELLS
             || (d.owner == 0) != d.add.is_empty()
@@ -80,6 +114,11 @@ fn owners(h: &History, until: usize) -> Result<BTreeMap<Point, usize>> {
                 return Err("同一格不能属于多个独立组");
             }
         }
+    }
+    if deltas.peek().is_some_and(|d| d.step <= until)
+        || sizes.values().filter(|&&n| n > 0).count() > MAX_STEPS
+    {
+        return Err("工程分组顺序无效或超过 256 组");
     }
     Ok(index)
 }
@@ -117,6 +156,19 @@ pub(super) fn record(
     world: &Volume,
 ) -> Result<()> {
     h.memberships.retain(|d| d.step < h.cursor);
+    if let Some(Step::District(e)) = h.steps.get(h.cursor - 1)
+        && let Some(street) = &e.street
+    {
+        if street
+            .members
+            .iter()
+            .flatten()
+            .any(|&p| world.grid.get(p).is_none_or(|&id| id == 0))
+        {
+            return Err("商铺成员缺失，街道未移动");
+        }
+        return Ok(());
+    }
     let owners = owners(h, h.cursor - 1)?;
     let mut remove = BTreeSet::new();
     let mut add = BTreeSet::new();

@@ -12,6 +12,35 @@ import type {
   TriggerSource,
   DistrictPreview,
 } from './district-scenarios/types';
+export type StreetStyle = 'oldTown' | 'hillside' | 'waterfront' | 'grid';
+export type StoreKind = 'tavern' | 'fishMarket' | 'lookout';
+export type StreetPoint = [number, number];
+export interface StreetRequest {
+  id?: number;
+  style: StreetStyle;
+  path: StreetPoint[];
+  width: 1 | 3 | 5;
+  locked: number[];
+  shops: StoreKind[];
+}
+export interface StreetShop {
+  group: number;
+  kind: StoreKind;
+  door: XYZ;
+  previous?: XYZ;
+  toward: StreetPoint;
+  locked: boolean;
+}
+export interface StreetReport {
+  id: number;
+  clearedTrees: number;
+  connectors: number;
+  style: StreetStyle;
+  path: XYZ[];
+  anchors: StreetPoint[];
+  width: 1 | 3 | 5;
+  shops: StreetShop[];
+}
 export interface DistrictRequest {
   project: number;
   dependencies: number;
@@ -20,8 +49,10 @@ export interface DistrictRequest {
   trigger: TriggerSource;
   budget: number;
   road?: RoadSpec;
+  street?: StreetRequest;
 }
-export interface DistrictReport extends Omit<DistrictRequest, 'budget' | 'road'> {
+export interface DistrictReport extends Omit<DistrictRequest, 'budget' | 'road' | 'street'> {
+  street?: StreetReport;
   riverbend: boolean;
   bounds: [XYZ, XYZ];
   duplicates: number;
@@ -30,6 +61,39 @@ export interface DistrictReport extends Omit<DistrictRequest, 'budget' | 'road'>
 }
 export function validDistrict(r: DistrictReport) {
   const point = (p: XYZ) => Array.isArray(p) && p.length === 3 && p.every(Number.isSafeInteger);
+  const xz = (p: StreetPoint) =>
+    Array.isArray(p) && p.length === 2 && p.every(Number.isSafeInteger);
+  const s = r?.street;
+  if (
+    s !== undefined &&
+    (!s ||
+      !Number.isSafeInteger(s.id) ||
+      s.id < 1 ||
+      s.id > 256 ||
+      ![1, 3, 5].includes(s.width) ||
+      !['oldTown', 'hillside', 'waterfront', 'grid'].includes(s.style) ||
+      !Array.isArray(s.path) ||
+      s.path.length < 2 ||
+      s.path.length > 2048 ||
+      !s.path.every(point) ||
+      !Array.isArray(s.anchors) ||
+      s.anchors.length < 2 ||
+      s.anchors.length > 16 ||
+      !s.anchors.every(xz) ||
+      !Array.isArray(s.shops) ||
+      s.shops.length > 4 ||
+      !s.shops.every(
+        (a, i) =>
+          a &&
+          a.group === 257 + (s.id - 1) * 4 + i &&
+          ['tavern', 'fishMarket', 'lookout'].includes(a.kind) &&
+          point(a.door) &&
+          xz(a.toward) &&
+          typeof a.locked === 'boolean' &&
+          (a.previous === undefined || point(a.previous)),
+      ))
+  )
+    return false;
   return (
     !!r &&
     Array.isArray(r.writes) &&

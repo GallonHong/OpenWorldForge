@@ -3,6 +3,7 @@
 use super::*;
 use owf_world::district::{self as world, CurrentCell, Partition, Proposal, Revision};
 use owf_world::tools::ToolError;
+pub(super) mod street;
 type Point = [i32; 3];
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -42,6 +43,7 @@ pub struct Request {
     pub trigger: Trigger,
     pub budget: usize,
     pub road: Option<road::Request>,
+    pub street: Option<street::Request>,
 }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -61,6 +63,8 @@ pub struct Page {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) street: Option<street::Summary>,
     project: u32,
     dependencies: u64,
     trigger: Trigger,
@@ -75,6 +79,8 @@ pub struct Report {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Event {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) street: Option<street::State>,
     pub(super) report: Report,
     pub(super) road: Option<road::Report>,
     pub(super) district_patch: Patch,
@@ -84,13 +90,20 @@ impl Event {
         let n = self.district_patch.size()?;
         let r = &self.report;
         if n != r.writes.len()
-            || r.riverbend == self.road.is_some()
+            || usize::from(r.riverbend)
+                + usize::from(self.road.is_some())
+                + usize::from(self.street.is_some())
+                != 1
+            || self.street.is_some() != r.street.is_some()
             || r.pages.is_empty()
             || r.pages.len() > n
             || r.duplicates > n
             || n > 8192
         {
             return Err("街区归属数量无效");
+        }
+        if let (Some(state), Some(summary)) = (&self.street, &r.street) {
+            state.validate(summary)?;
         }
         if let Some(ref report) = self.road {
             road::Event {
@@ -120,13 +133,16 @@ pub(super) fn report(h: &History, pending: Option<&Step>) -> Option<Report> {
     match pending {
         Some(Step::District(e)) => Some(e.report.clone()),
         Some(_) => None,
-        None => h.steps[..h.cursor].last().and_then(|s| {
-            if let Step::District(e) = s {
-                Some(e.report.clone())
-            } else {
-                None
-            }
-        }),
+        None => h.steps[..h.cursor]
+            .last()
+            .and_then(|s| {
+                if let Step::District(e) = s {
+                    Some(e.report.clone())
+                } else {
+                    None
+                }
+            })
+            .or_else(|| street::latest(h, None).map(|(_, e)| e.report.clone())),
     }
 }
 /// Fixed review scene. Only the known blank road slots of this blueprint are
@@ -186,7 +202,16 @@ impl Editor {
         if !(1..=8192).contains(&op.budget) {
             return Err("街区预算必须在 1 至 8192 格之间");
         }
-        let (patch, road, center, half) = if let Some(spec) = op.road {
+        let mut street_info = None;
+        let (patch, road, center, half) = if let Some(request) = op.street {
+            if op.road.is_some() || op.trigger != Trigger::ManualUi {
+                return Err("当前工程街道仅接受手动规划");
+            }
+            let (patch, summary, state) = street::plan(self, request, op.preset)?;
+            let center = summary.path[0][2];
+            street_info = Some((summary, state));
+            (patch, None, center, 0)
+        } else if let Some(spec) = op.road {
             if op.trigger == Trigger::McpRequest {
                 return Err("固定 MCP 请求仅能操作河湾镇");
             }
@@ -238,7 +263,9 @@ impl Editor {
                 self.instance_conflict = Some(at);
                 return Err("街区修改越出切片或涉及库存");
             }
-            let section = if z.abs_diff(center) <= half as u32 {
+            let section = if street_info.is_some() {
+                "world:street"
+            } else if z.abs_diff(center) <= half as u32 {
                 "harbor-bridge"
             } else {
                 "world:road"
@@ -324,7 +351,9 @@ impl Editor {
             if intent.at != [x, y, z] || intent.state != palette[i as usize] {
                 return Err("街区批准顺序或状态不一致");
             }
-            let part = if z.abs_diff(center) <= half as u32 {
+            let part = if street_info.is_some() {
+                "street"
+            } else if z.abs_diff(center) <= half as u32 {
                 "deck"
             } else if z < center {
                 "approach_north"
@@ -338,19 +367,22 @@ impl Editor {
                 block: intent.state.id().to_string(),
             })
         }
+        let (street, records) = street_info.unzip();
         let report = Report {
             project: op.project,
             dependencies: op.dependencies,
             order: op.order,
             preset: op.preset,
             trigger: op.trigger,
-            riverbend: road.is_none(),
+            riverbend: road.is_none() && street.is_none(),
+            street,
             pages: counts.into_values().collect(),
             duplicates,
             bounds,
             writes,
         };
         Ok(Event {
+            street: records,
             report,
             road,
             district_patch: patch,

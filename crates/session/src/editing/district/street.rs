@@ -1,0 +1,463 @@
+//! Street edits reuse the editor's district transaction. Only fixed points,
+//! style and selections cross IPC. Ground, owners and old values come from
+//! the active editor, including edits made after a shop was placed.
+use super::*;
+use owf_world::{
+    regions::{Boundary, Region as BoundaryRegion},
+    roads::{
+        Section,
+        corridors::{self, Pattern},
+    },
+    site_analysis::{self as site, Bounds, Column, Dependencies, Snapshot as Facts},
+};
+type Xz = [i32; 2];
+type Cells = BTreeMap<Point, BlockState>;
+mod shops;
+const WORK: Budget = Budget::new(4_194_304, 8192);
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Style {
+    OldTown,
+    Hillside,
+    Waterfront,
+    Grid,
+}
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    Tavern,
+    FishMarket,
+    Lookout,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Request {
+    id: Option<usize>,
+    path: Vec<Xz>,
+    width: u16,
+    style: Style,
+    #[serde(default)]
+    shops: Vec<Kind>,
+    #[serde(default)]
+    locked: Vec<usize>,
+}
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Shop {
+    pub(crate) group: usize,
+    kind: Kind,
+    door: Point,
+    toward: Xz,
+    locked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous: Option<Point>,
+}
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Summary {
+    #[serde(default)]
+    cleared_trees: usize,
+    #[serde(default)]
+    connectors: usize,
+    pub(crate) id: usize,
+    width: u16,
+    style: Style,
+    anchors: Vec<Xz>,
+    pub(super) path: Vec<Point>,
+    pub(crate) shops: Vec<Shop>,
+}
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct State {
+    pub(crate) members: Vec<Vec<Point>>,
+    restore: Patch,
+}
+impl State {
+    pub(super) fn validate(&self, summary: &Summary) -> Result<()> {
+        if self.restore.size()? > 8192
+            || summary.shops.len() > 4
+            || self.members.len() != summary.shops.len()
+            || summary.path.is_empty()
+            || summary.path.len() > 2048
+            || !(2..=16).contains(&summary.anchors.len())
+            || !matches!(summary.width, 1 | 3 | 5)
+            || summary.id == 0
+            || summary.id > MAX_STEPS
+        {
+            return Err("街道历史超出预算或归属缺失");
+        }
+        let mut seen = BTreeSet::new();
+        for (i, (shop, cells)) in summary.shops.iter().zip(&self.members).enumerate() {
+            if shop.group != group_id(summary.id, i)
+                || cells.is_empty()
+                || cells.len() > 2048
+                || !cells.contains(&shop.door)
+                || !cells.iter().all(|p| seen.insert(*p))
+            {
+                return Err("街道商铺成员记录不完整或重叠");
+            }
+        }
+        Ok(())
+    }
+}
+pub(crate) fn group_id(id: usize, index: usize) -> usize {
+    MAX_STEPS + 4 * (id - 1) + index + 1
+}
+pub(in crate::editing) fn latest(h: &History, id: Option<usize>) -> Option<(usize, &Event)> {
+    h.steps[..h.cursor]
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, step)| {
+            if let Step::District(event) = step
+                && event
+                    .report
+                    .street
+                    .as_ref()
+                    .is_some_and(|s| id.is_none_or(|wanted| wanted == s.id))
+            {
+                Some((i, event.as_ref()))
+            } else {
+                None
+            }
+        })
+}
+pub(super) fn plan(
+    e: &mut Editor,
+    request: Request,
+    preset: Preset,
+) -> Result<(Patch, Summary, State)> {
+    if !(2..=16).contains(&request.path.len())
+        || request.shops.len() > 4
+        || request.locked.len() > 4
+        || !matches!(request.width, 1 | 3 | 5)
+        || request
+            .path
+            .iter()
+            .flatten()
+            .any(|n| n.unsigned_abs() > 30_000_000)
+    {
+        return Err("每条街需 2–16 个锚点、1/3/5 格宽，最多四家商铺");
+    }
+    let mut src = Source::load(e, &request)?;
+    let shops = shops::load(e, &request, &mut src)?;
+    let trees = terrain::removable_trees(
+        &e.base,
+        &src.ground,
+        &e.history.terrain,
+        &src.manual,
+        e.history.protected,
+    )?;
+    let mut foliage = Cells::new();
+    for &at in trees.iter().flatten() {
+        if let std::collections::btree_map::Entry::Vacant(item) = foliage.entry(at) {
+            item.insert(tools::read(&src.ground, at).ok_or("自动林区不完整")?);
+            write_cell(&mut src.ground, at, 0)?;
+        }
+    }
+    let (facts, mask) = sample(e, &src, &request)?;
+    let section = Section {
+        left: 0,
+        carriageway: request.width,
+        right: 0,
+    };
+    let district = corridors::District {
+        boundary: &mask,
+        pattern: match request.style {
+            Style::OldTown => Pattern::OldTown,
+            Style::Hillside => Pattern::Hillside,
+            Style::Waterfront => Pattern::Waterfront { setback: 3 },
+            Style::Grid => Pattern::Grid {
+                origin: request.path[0],
+                spacing: 8,
+            },
+        },
+    };
+    let mut path = vec![];
+    let mut reserve = BTreeSet::new();
+    for pair in request.path.windows(2) {
+        let part = corridors::connect(
+            &facts,
+            &[district],
+            [pair[0], pair[1]],
+            section,
+            WORK,
+            || false,
+        )
+        .map_err(|why| match why {
+            corridors::Failure::InvalidEndpoint(p) => {
+                e.instance_conflict = Some([
+                    p[0],
+                    facts
+                        .get(p)
+                        .and_then(|c| c.surface)
+                        .map_or(0, |s| s.ground()),
+                    p[1],
+                ]);
+                "锚点或路宽涉及未加载地表、水体、树木、地基或保护内容，请挪动锚点或缩减路宽"
+            }
+            corridors::Failure::BudgetExceeded => "街道求解超出预算，请缩短分段",
+            _ => "没有满足路宽和坡度的通路，请绕开障碍物重新画线",
+        })?;
+        if !path.is_empty() {
+            path.pop();
+        }
+        path.extend(part.center);
+        reserve.extend(part.reserve);
+        if path.len() > 2048 || reserve.len() > 8192 {
+            return Err("街道范围过大，请分段建设");
+        }
+    }
+    let center = path
+        .iter()
+        .map(|&[x, _, z]| [x, z])
+        .collect::<BTreeSet<_>>();
+    let mut generated = Cells::new();
+    for &[x, z] in &reserve {
+        let y = site::admission(&facts, [x, z])
+            .map_err(|_| "道路缺少完整地表")?
+            .ground();
+        let side = request.width > 1 && !center.contains(&[x, z]);
+        generated.insert([x, y, z], paving(&src.ground, preset, side)?);
+    }
+    let id = request.id.unwrap_or(e.history.cursor + 1);
+    let (stores, members) = shops::fit(e, &src, &facts, &path, &reserve, shops, &mut generated)?;
+    let connectors = shops::connect_locked(
+        &stores,
+        &mut generated,
+        &path,
+        &facts,
+        district,
+        &src.ground,
+        preset,
+    )?;
+    let built = generated
+        .keys()
+        .map(|p| [p[0], p[2]])
+        .collect::<BTreeSet<_>>();
+    let mut keep = BTreeSet::new();
+    let mut cleared_trees = 0;
+    for tree in trees {
+        if tree.iter().any(|p| built.contains(&[p[0], p[2]])) {
+            cleared_trees += 1;
+        } else {
+            keep.extend(tree);
+        }
+    }
+    for (p, state) in foliage {
+        let idx = src.ground.register(state)?;
+        write_cell(&mut src.ground, p, idx)?;
+        if !keep.contains(&p) {
+            generated.entry(p).or_insert_with(BlockState::air);
+        }
+    }
+    let summary = Summary {
+        cleared_trees,
+        connectors,
+        id,
+        width: request.width,
+        style: request.style,
+        anchors: request.path,
+        path,
+        shops: stores,
+    };
+    let mut original = Vec::new();
+    for (&at, state) in &generated {
+        let before = tools::read(&src.ground, at).ok_or("街道遇到未知格，未修改")?;
+        if before != *state {
+            original.push((at, before, None));
+        }
+        src.touched.insert(at);
+    }
+    let mut changes = vec![];
+    let linked = linked::owners(&e.history);
+    for at in src.touched {
+        let target = if let Some(v) = generated.remove(&at) {
+            v
+        } else {
+            tools::read(&src.ground, at).ok_or("原街道恢复范围不完整")?
+        };
+        let current = tools::read(&e.current, at).ok_or("道路冲突或方块实体不可迁移")?;
+        if target == current {
+            continue;
+        }
+        if linked.contains_key(&at) || !e.current.in_view(split(at).0) {
+            e.instance_conflict = Some(at);
+            return Err("街道涉及关联素材或离开已加载窗口，请缩小范围");
+        }
+        changes.push((at, target, None));
+    }
+    Ok((
+        Patch::from_bridge(changes, vec![])?,
+        summary,
+        State {
+            members,
+            restore: Patch::from_bridge(original, vec![])?,
+        },
+    ))
+}
+
+struct Source {
+    ground: Volume,
+    touched: BTreeSet<Point>,
+    manual: BTreeSet<Point>,
+    id: usize,
+}
+impl Source {
+    fn load(e: &Editor, r: &Request) -> Result<Self> {
+        let mut ground = e.current.clone();
+        let mut touched = BTreeSet::new();
+        let mut manual = BTreeSet::new();
+        let prev =
+            r.id.map(|id| latest(&e.history, Some(id)).ok_or("原街道不存在，不能继续改线"))
+                .transpose()?;
+        let mut later = BTreeSet::new();
+        for (i, (step, eff)) in e.history.steps[..e.history.cursor]
+            .iter()
+            .zip(&e.effects)
+            .enumerate()
+        {
+            if let Step::District(event) = step
+                && event
+                    .report
+                    .street
+                    .as_ref()
+                    .is_some_and(|s| Some(s.id) == r.id)
+            {
+                continue;
+            }
+            if prev.is_some_and(|(n, _)| i > n) {
+                later.extend(eff.cells.iter().copied());
+            }
+            if !eff.is_terrain {
+                manual.extend(eff.cells.iter().copied());
+            }
+        }
+        if let Some((_, event)) = prev {
+            let state = event.street.as_ref().ok_or("缺少原始街道路基")?;
+            let occupied = state
+                .members
+                .iter()
+                .flatten()
+                .copied()
+                .collect::<BTreeSet<_>>();
+            for &[x, y, z, index] in &state.restore.writes {
+                let at = [x, y, z];
+                if occupied.contains(&at) {
+                    continue;
+                }
+                if later.contains(&at) || !ground.in_view(split(at).0) {
+                    return Err("原路面或支撑已有手工修改，或不在当前窗口，请先复核");
+                }
+                let block = state
+                    .restore
+                    .palette
+                    .get(index as usize)
+                    .ok_or("原街道记录无效")?
+                    .state()?;
+                let id = ground.register(block)?;
+                write_cell(&mut ground, at, id)?;
+                touched.insert(at);
+            }
+        }
+        Ok(Self {
+            ground,
+            touched,
+            manual,
+            id: r.id.unwrap_or(e.history.cursor + 1),
+        })
+    }
+}
+
+fn paving(v: &Volume, preset: Preset, side: bool) -> Result<BlockState> {
+    let platform = if matches!(v.source, "bedrock" | "project_bedrock") {
+        "bedrock"
+    } else {
+        "java"
+    };
+    let id = match (platform, side, preset) {
+        ("bedrock", false, Preset::VictorianHarbor) => "minecraft:stonebrick",
+        ("bedrock", false, _) => "minecraft:smooth_stone",
+        (_, true, _) => "minecraft:cobblestone",
+        _ => preset.id(),
+    };
+    if !road::paving(id) {
+        return Err("道路铺装不可用");
+    }
+    crate::block_eligibility::default_material(platform, id)
+        .ok_or("版本不支持该铺装")?
+        .state()
+}
+
+fn sample(e: &Editor, src: &Source, r: &Request) -> Result<(Facts, BoundaryRegion)> {
+    let mut lo = [i32::MAX; 2];
+    let mut hi = [i32::MIN; 2];
+    for p in &r.path {
+        for i in 0..2 {
+            lo[i] = lo[i].min(p[i] - 12);
+            hi[i] = hi[i].max(p[i] + 12);
+        }
+    }
+    if (0..2).any(|i| hi[i].abs_diff(lo[i]) >= 128) {
+        return Err("一条街道的规划范围含两侧退距不能超过 128×128");
+    }
+    let area = Bounds { min: lo, max: hi };
+    let read = Bounds {
+        min: lo.map(|n| n - 1),
+        max: hi.map(|n| n + 1),
+    };
+    let v = &src.ground;
+    let guard = e.guarded_materials();
+    let manual = src
+        .manual
+        .iter()
+        .map(|p| [p[0], p[2]])
+        .collect::<BTreeSet<_>>();
+    let rev = u64::from(e.history.revision);
+    let mask = BoundaryRegion::new(
+        vec![
+            lo,
+            [hi[0] + 1, lo[1]],
+            [hi[0] + 1, hi[1] + 1],
+            [lo[0], hi[1] + 1],
+        ],
+        vec![],
+        Boundary::Exact,
+        0,
+        0,
+        0,
+    )
+    .map_err(|_| "街道边界无效")?;
+    let facts = site::sample(
+        area,
+        read,
+        Dependencies {
+            terrain: rev,
+            protection: rev,
+            roads: rev,
+        },
+        |[x, z]| {
+            let surface = terrain::surface_at(v, [x, z]);
+            let blocked = manual.contains(&[x, z])
+                || surface.is_none_or(|s| {
+                    let y = s.ground();
+                    let at = [x, y, z];
+                    !v.in_view(split(at).0)
+                        || guard.contains(at)
+                        || e.history.protected.is_some_and(|[a, b]| {
+                            (a[0]..=b[0]).contains(&x) && (a[2]..=b[2]).contains(&z)
+                        })
+                        || tools::read(v, at).is_none_or(|b| !terrain::natural_surface(b.id()))
+                        || (1..=2)
+                            .any(|dy| tools::known(v, [x, y.saturating_add(dy), z]) != Some(0))
+                });
+            Column {
+                surface,
+                protected: blocked,
+            }
+        },
+        || false,
+    )?;
+    Ok((facts, mask))
+}
