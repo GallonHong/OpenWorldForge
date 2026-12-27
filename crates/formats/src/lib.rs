@@ -319,6 +319,15 @@ fn chunk(world: &mut Volume, bytes: &[u8], seen: &mut BTreeSet<[i32; 2]>) -> Res
         {
             return Err("Java 区块同时含有新旧格式字段");
         }
+        if let Some(Tag::Int(version)) = fields.get("DataVersion")
+            && *version > 1343
+            && let Some(Tag::List(sections)) = level.map()?.get("Sections")
+            && sections
+                .iter()
+                .any(|s| s.map().is_ok_and(|m| m.contains_key("Palette")))
+        {
+            return flattened_chunk(world, level, sections, seen);
+        }
         return legacy_java::read(world, &root, level, seen);
     }
     let x = root.field("xPos")?.number()?;
@@ -350,55 +359,143 @@ fn chunk(world: &mut Volume, bytes: &[u8], seen: &mut BTreeSet<[i32; 2]>) -> Res
             return Err("区块包含重复子区块");
         }
         world.known_pages.insert([x, y, z]);
-        let entries = blocks.field("palette")?;
-        let palette = world.palette(entries, true)?;
-        let reserved = entries
-            .list()?
-            .iter()
-            .map(|item| Ok(item.field("Name")?.text()? == "minecraft:structure_void"))
-            .collect::<Result<Vec<_>>>()?;
-        if palette.is_empty() || palette.len() > 4096 {
-            return Err("无效的子区块调色板");
-        }
-        if palette == [0] && !reserved[0] {
-            continue;
-        }
-        let bits = (palette.len() - 1)
-            .checked_ilog2()
-            .map_or(4, |v| (v + 1).max(4)) as usize;
-        let per_word = 64 / bits;
-        let packed = if palette.len() == 1 {
-            None
-        } else {
-            let Tag::Longs(words) = blocks.field("data")? else {
-                return Err("缺少方块索引数组");
-            };
-            if words.len() != 4096_usize.div_ceil(per_word) * 8 {
-                return Err("Java 方块索引长度错误");
-            }
-            Some(*words)
-        };
-        for i in 0..4096 {
-            let index = if let Some(words) = packed {
-                let start = i / per_word * 8;
-                let word = u64::from_be_bytes(words[start..start + 8].try_into().unwrap());
-                ((word >> ((i % per_word) * bits)) & ((1 << bits) - 1)) as usize
-            } else {
-                0
-            };
-            let id = *palette.get(index).ok_or("子区块调色板编号越界")?;
-            if reserved[index] {
-                let at = join([x, y, z], i as u16).ok_or("区块坐标越界")?;
-                world
-                    .extraction_losses
-                    .insert(at, "结构空位不能转换成显式空气");
-            }
-            if id != 0 {
-                world.put(join([x, y, z], i as u16).ok_or("区块坐标越界")?, id)?;
-            }
-        }
+        palette_section(
+            world,
+            [x, y, z],
+            blocks.field("palette")?,
+            blocks.map()?.get("data"),
+            false,
+        )?;
     }
     Ok(Vec::new())
+}
+
+// Flattened Anvil (Level.Sections). A section containing only light data
+// does not prove that every block is air. Preserve that distinction for tools.
+fn flattened_chunk(
+    world: &mut Volume,
+    level: &Tag,
+    sections: &[Tag],
+    seen: &mut BTreeSet<[i32; 2]>,
+) -> Result<Vec<[i32; 3]>> {
+    let (Tag::Int(x), Tag::Int(z)) = (level.field("xPos")?, level.field("zPos")?) else {
+        return Err("Java 区块坐标无效");
+    };
+    let (x, z) = (*x, *z);
+    if !seen.insert([x, z]) || sections.len() > 32 {
+        return Err("区块坐标重复或高度超限");
+    }
+    let mut ys = BTreeSet::new();
+    for section in sections {
+        let fields = section.map()?;
+        if fields.contains_key("Blocks")
+            || fields.contains_key("block_states")
+            || fields.contains_key("Data")
+        {
+            return Err("Java 子区块混用了多种方块格式");
+        }
+        let Some(palette) = fields.get("Palette") else {
+            if fields.contains_key("BlockStates") {
+                return Err("Java 子区块缺少调色板");
+            }
+            continue;
+        };
+        let y = section.field("Y")?.number()?;
+        if !(0..16).contains(&y) || !ys.insert(y) || join([x, y, z], 4095).is_none() {
+            return Err("Java 子区块高度重复或超出范围");
+        }
+        world.known_pages.insert([x, y, z]);
+        palette_section(world, [x, y, z], palette, fields.get("BlockStates"), true)?;
+    }
+    if let Some(entities) = level.map()?.get("TileEntities") {
+        for entity in entities.list()? {
+            let [a, b, c] = ["x", "y", "z"].map(|k| entity.field(k).and_then(Tag::number));
+            let at = [a?, b?, c?];
+            if world_index::block_to_chunk([at[0], at[2]]) != [x, z]
+                || !(0..256).contains(&at[1])
+                || world.entity_cells.len() >= 8192
+                || !world.entity_cells.insert(at)
+            {
+                return Err("Java 方块实体坐标重复、越界或数量超限");
+            }
+            // Old payloads need an explicit version conversion before exchange.
+            world
+                .extraction_losses
+                .insert(at, "旧版方块实体仅供几何复核");
+        }
+    }
+    world.chunks += 1;
+    Ok(Vec::new())
+}
+
+fn palette_section(
+    world: &mut Volume,
+    page: [i32; 3],
+    entries: &Tag,
+    data: Option<&Tag>,
+    allow_dense: bool,
+) -> Result<()> {
+    let palette = world.palette(entries, true)?;
+    let reserved = entries
+        .list()?
+        .iter()
+        .map(|item| Ok(item.field("Name")?.text()? == "minecraft:structure_void"))
+        .collect::<Result<Vec<_>>>()?;
+    if palette.is_empty() || palette.len() > 4096 {
+        return Err("无效的子区块调色板");
+    }
+    let bits = (palette.len() - 1)
+        .checked_ilog2()
+        .map_or(4, |v| (v + 1).max(4)) as usize;
+    let per_word = 64 / bits;
+    let mut dense = false;
+    let packed = if palette.len() == 1 && data.is_none() {
+        None
+    } else {
+        let Some(Tag::Longs(words)) = data else {
+            return Err("缺少方块索引数组");
+        };
+        if words.len() != 4096_usize.div_ceil(per_word) * 8 {
+            // 1.13–1.15 pack across consecutive 64-bit words. Later
+            // encoders pad each word. Inspect each chunk independently.
+            if !allow_dense || words.len() != 4096 * bits / 8 {
+                return Err("Java 方块索引长度错误");
+            }
+            dense = true;
+        }
+        Some(*words)
+    };
+    if palette == [0] && !reserved[0] && packed.is_none() {
+        return Ok(());
+    }
+    for i in 0..4096 {
+        let index = if let Some(words) = packed {
+            let (index, offset) = if dense {
+                (i * bits / 64, i * bits % 64)
+            } else {
+                (i / per_word, (i % per_word) * bits)
+            };
+            let word = |n: usize| u64::from_be_bytes(words[8 * n..8 * n + 8].try_into().unwrap());
+            let mut value = word(index) >> offset;
+            if offset + bits > 64 {
+                value |= word(index + 1) << (64 - offset);
+            }
+            (value & ((1 << bits) - 1)) as usize
+        } else {
+            0
+        };
+        let id = *palette.get(index).ok_or("子区块调色板编号越界")?;
+        if reserved[index] {
+            let at = join(page, i as u16).ok_or("区块坐标越界")?;
+            world
+                .extraction_losses
+                .insert(at, "结构空位不能转换成显式空气");
+        }
+        if id != 0 {
+            world.put(join(page, i as u16).ok_or("区块坐标越界")?, id)?;
+        }
+    }
+    Ok(())
 }
 
 /// A raw mcstructure, or up to nine length-prefixed Anvil records, without sector padding.

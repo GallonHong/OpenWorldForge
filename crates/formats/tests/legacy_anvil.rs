@@ -70,6 +70,70 @@ fn state(v: &Volume, at: [i32; 3]) -> &owf_world::block::BlockState {
     &v.states[*v.grid.get(at).unwrap() as usize]
 }
 
+fn palette_section(dense: bool) -> N {
+    let palette = (0..17)
+        .map(|i| {
+            N::Compound(vec![(
+                "Name".into(),
+                N::String(if i == 0 {
+                    "minecraft:air".into()
+                } else {
+                    format!("test:block_{i}")
+                }),
+            )])
+        })
+        .collect();
+    let mut words = vec![0i64; if dense { 320 } else { 342 }];
+    // In older layouts slot 12 occupies the four high bits of one word
+    // and the low bit of the next. In 1.17 it starts a new word.
+    words[1] = if dense { 1 } else { 16 };
+    N::Compound(vec![
+        ("Y".into(), N::Byte(4)),
+        (
+            "Palette".into(),
+            N::List {
+                elem_type: 10,
+                items: palette,
+            },
+        ),
+        ("BlockStates".into(), N::LongArray(words)),
+    ])
+}
+
+#[test]
+fn flat_palettes_before_and_after_word_padding_can_share_a_window() {
+    let mut input = Vec::new();
+    for (x, ver, dense) in [(-1, 2230, true), (0, 2730, false)] {
+        let payload = record(x, ver, 2, vec![palette_section(dense)]);
+        let one = decode(&payload).unwrap();
+        assert_eq!(state(&one, [16 * x + 12, 64, -32]).id(), "test:block_16");
+        assert_eq!(one.counts.iter().sum::<u32>(), 1);
+        input.push(([x, -2], payload));
+    }
+    let both = java_window([0, -2], input, || false).unwrap();
+    assert_eq!(both.volume.known_pages.len(), 2);
+    assert_eq!(both.volume.counts.iter().sum::<u32>(), 2);
+}
+
+#[test]
+fn flat_chunks_reject_partial_indices_and_ambiguous_encodings() {
+    let mut bad = palette_section(false);
+    let N::Compound(fields) = &mut bad else {
+        unreachable!()
+    };
+    fields[2].1 = N::LongArray(vec![0; 341]);
+    assert!(decode(&record(1, 2730, 3, vec![bad])).is_err());
+    assert!(
+        decode(&record(
+            0,
+            2730,
+            3,
+            vec![palette_section(false), section(5, &[])]
+        ))
+        .is_err()
+    );
+}
+
 #[test]
 fn yzx_and_both_nibbles_survive_all_three_record_encodings() {
     for (ver, codec) in [(1139, 1), (1241, 2), (1343, 3)] {
