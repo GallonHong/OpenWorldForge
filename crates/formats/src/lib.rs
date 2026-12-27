@@ -13,6 +13,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     io::Read,
 };
+use world_index::surface::Columns;
 type Result<T> = std::result::Result<T, &'static str>;
 pub const LIMIT: usize = 16 * 1024 * 1024;
 
@@ -285,7 +286,7 @@ fn read_structure(
 
 // The preview NBT reader intentionally skips scalar and array types. Decode
 // only chunks containing block entities through the bounded, typed codec too.
-fn java_entities(world: &mut Volume, bytes: &[u8], chunk: [i32; 2]) -> Result<()> {
+fn java_entities(world: &mut Volume, bytes: &[u8], chunk: [i32; 2], retain: bool) -> Result<()> {
     use structure::{NbtRoot, NbtValue as N, read_be_root, write_be_root};
     let root = read_be_root(bytes, Default::default()).map_err(|_| "无法保留 Java 区块实体数据")?;
     let Some(N::List { items, .. }) = root.field("block_entities") else {
@@ -319,12 +320,19 @@ fn java_entities(world: &mut Volume, bytes: &[u8], chunk: [i32; 2]) -> Result<()
             ],
         };
         let raw = write_be_root(&wrapped).map_err(|_| "无法保留 Java 方块实体")?;
-        world.java_entities.insert(at, raw.into());
+        if retain {
+            world.java_entities.insert(at, raw.into());
+        }
     }
     Ok(())
 }
 
-fn chunk(world: &mut Volume, bytes: &[u8], seen: &mut BTreeSet<[i32; 2]>) -> Result<Vec<[i32; 3]>> {
+fn chunk(
+    world: &mut Volume,
+    bytes: &[u8],
+    seen: &mut BTreeSet<[i32; 2]>,
+    mut columns: Option<&mut Columns>,
+) -> Result<Vec<[i32; 3]>> {
     let root = nbt::root(bytes, false)?;
     let fields = root.map()?;
     if let Some(level) = fields.get("Level") {
@@ -341,7 +349,10 @@ fn chunk(world: &mut Volume, bytes: &[u8], seen: &mut BTreeSet<[i32; 2]>) -> Res
                 .iter()
                 .any(|s| s.map().is_ok_and(|m| m.contains_key("Palette")))
         {
-            return flattened_chunk(world, level, sections, seen);
+            return flattened_chunk(world, level, sections, seen, columns);
+        }
+        if columns.is_some() {
+            return Err(world_index::NEEDS_GRID);
         }
         return legacy_java::read(world, &root, level, seen);
     }
@@ -354,7 +365,7 @@ fn chunk(world: &mut Volume, bytes: &[u8], seen: &mut BTreeSet<[i32; 2]>) -> Res
     if let Some(list) = root.map()?.get("block_entities")
         && !list.list()?.is_empty()
     {
-        java_entities(world, bytes, [x, z])?;
+        java_entities(world, bytes, [x, z], columns.is_none())?;
     }
     let sections = root
         .map()?
@@ -380,6 +391,7 @@ fn chunk(world: &mut Volume, bytes: &[u8], seen: &mut BTreeSet<[i32; 2]>) -> Res
             blocks.field("palette")?,
             blocks.map()?.get("data"),
             false,
+            columns.as_deref_mut(),
         )?;
     }
     Ok(Vec::new())
@@ -392,6 +404,7 @@ fn flattened_chunk(
     level: &Tag,
     sections: &[Tag],
     seen: &mut BTreeSet<[i32; 2]>,
+    mut columns: Option<&mut Columns>,
 ) -> Result<Vec<[i32; 3]>> {
     let (Tag::Int(x), Tag::Int(z)) = (level.field("xPos")?, level.field("zPos")?) else {
         return Err("Java 区块坐标无效");
@@ -420,7 +433,14 @@ fn flattened_chunk(
             return Err("Java 子区块高度重复或超出范围");
         }
         world.known_pages.insert([x, y, z]);
-        palette_section(world, [x, y, z], palette, fields.get("BlockStates"), true)?;
+        palette_section(
+            world,
+            [x, y, z],
+            palette,
+            fields.get("BlockStates"),
+            true,
+            columns.as_deref_mut(),
+        )?;
     }
     if let Some(entities) = level.map()?.get("TileEntities") {
         for entity in entities.list()? {
@@ -449,6 +469,7 @@ fn palette_section(
     entries: &Tag,
     data: Option<&Tag>,
     allow_dense: bool,
+    mut columns: Option<&mut Columns>,
 ) -> Result<()> {
     let palette = world.palette(entries, true)?;
     let reserved = entries
@@ -483,6 +504,21 @@ fn palette_section(
     if palette == [0] && !reserved[0] && packed.is_none() {
         return Ok(());
     }
+    let visible = columns.as_deref_mut().map(|c| c.visible(world, &palette));
+    let base = join(page, 0).map(|p| p[1]);
+    if let (Some(col), Some(shown), None) = (columns.as_deref_mut(), visible.as_ref(), packed) {
+        let y = base.ok_or("区块坐标越界")?;
+        if palette[0] != 0 {
+            Columns::include(world, y)?;
+            Columns::include(world, y + 15)?;
+            if shown[0] {
+                for i in 0..256 {
+                    col.offer(i, y + 15, palette[0]);
+                }
+            }
+        }
+        return Ok(());
+    }
     for i in 0..4096 {
         let index = if let Some(words) = packed {
             let (index, offset) = if dense {
@@ -500,6 +536,18 @@ fn palette_section(
             0
         };
         let id = *palette.get(index).ok_or("子区块调色板编号越界")?;
+        if let (Some(col), Some(shown)) = (columns.as_deref_mut(), visible.as_ref()) {
+            if id != 0 || reserved[index] {
+                let y = base.ok_or("区块坐标越界")? + (i >> 8) as i32;
+                if id != 0 {
+                    Columns::include(world, y)?;
+                    if shown[index] {
+                        col.offer(i & 255, y, id);
+                    }
+                }
+            }
+            continue;
+        }
         if reserved[index] {
             let at = join(page, i as u16).ok_or("区块坐标越界")?;
             world
@@ -549,7 +597,7 @@ pub fn decode(mut input: &[u8]) -> Result<Volume> {
         if total > 32 * 1024 * 1024 {
             return Err("区域解压后超过 32 MiB");
         }
-        neighbours.extend(chunk(&mut world, data, &mut seen)?);
+        neighbours.extend(chunk(&mut world, data, &mut seen, None)?);
         input = next;
     }
     legacy_java::resolve(&mut world, neighbours)?;

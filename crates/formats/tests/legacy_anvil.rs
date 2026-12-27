@@ -6,7 +6,7 @@ use flate2::{
 use owf_formats::{
     Volume, decode,
     structure::{NbtRoot, NbtValue as N, write_be_root},
-    world_index::java_window,
+    world_index::{java_surface, java_window},
 };
 use std::io::Write;
 
@@ -110,6 +110,14 @@ fn flat_palettes_before_and_after_word_padding_can_share_a_window() {
         assert_eq!(one.counts.iter().sum::<u32>(), 1);
         input.push(([x, -2], payload));
     }
+    let projected = java_surface([0, -2], &input, || false, |_| false)
+        .unwrap()
+        .unwrap();
+    for row in &projected.tiles[3..5] {
+        assert_eq!(row.top[12], 64);
+        assert_eq!(row.ids.iter().filter(|&&id| id != 0).count(), 1);
+        assert_eq!(projected.palette[row.ids[12] as usize], "test:block_16");
+    }
     let both = java_window([0, -2], input, || false).unwrap();
     assert_eq!(both.volume.known_pages.len(), 2);
     assert_eq!(both.volume.counts.iter().sum::<u32>(), 2);
@@ -200,6 +208,16 @@ fn two_block_plants_and_doors_are_resolved_after_both_vertical_sections() {
 fn stairs_use_real_neighbours_across_the_negative_chunk_boundary() {
     let a = record(-1, 1139, 2, vec![section(4, &[(31, 53, 0)])]);
     let b = record(0, 1343, 1, vec![section(4, &[(16, 53, 3)])]);
+    let mixed = [
+        ([-1, -2], a.clone()),
+        ([0, -2], b.clone()),
+        ([1, -2], record(1, 2730, 2, vec![palette_section(false)])),
+    ];
+    assert!(
+        java_surface([0, -2], &mixed, || false, |_| false)
+            .unwrap()
+            .is_none()
+    );
     let p = [-1, 64, -31];
     assert!(decode(&a).unwrap().extraction_losses.get(p).is_some());
     for bytes in [

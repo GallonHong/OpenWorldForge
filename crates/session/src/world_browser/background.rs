@@ -1,6 +1,7 @@
 //! Background reads share the immutable database only. They never advance the
 //! interaction clock, replace the published window or invalidate extraction.
 use super::*;
+use owf_formats::world_index::{SurfaceWindow, java_surface};
 
 impl Browser {
     /// The host supplies an anonymous temporary file and validated index of
@@ -55,6 +56,14 @@ impl Browser {
     }
 
     pub fn surface(&self, data: &[u8], stopped: impl Fn(u64) -> bool) -> Result<Snapshot> {
+        self.read_surface(data, stopped, true)
+    }
+    fn read_surface(
+        &self,
+        data: &[u8],
+        stopped: impl Fn(u64) -> bool,
+        columns: bool,
+    ) -> Result<Snapshot> {
         let (query, mut body) = frame::<Query>(data, MAX_WINDOW)?;
         let Query {
             generation,
@@ -82,9 +91,42 @@ impl Browser {
                     .lock()
                     .is_ok_and(|s| s.active.as_ref().is_some_and(|(t, _)| *t == token))
         };
+        let projected = |read: SurfaceWindow| {
+            let tiles = read
+                .tiles
+                .into_iter()
+                .map(|row| Surface {
+                    chunk_x: row.tile.at[0],
+                    chunk_z: row.tile.at[1],
+                    status: row.tile.status,
+                    diagnostic: row.tile.diagnostic,
+                    top: row.top,
+                    ids: row.ids,
+                    open_y: None,
+                    bands: None,
+                })
+                .collect();
+            if cancelled() {
+                return Err(CANCELLED);
+            }
+            Ok(Snapshot {
+                token,
+                generation,
+                tiles,
+                palette: read.palette,
+                preview: None,
+                extraction: None,
+                observation: None,
+                mesh_error: None,
+            })
+        };
+        let direct = columns && !query.profile;
         let window = if let Some(index) = db {
             if !records.is_empty() || !body.is_empty() {
                 return Err("基岩窗口不接受 Java 记录");
+            }
+            if direct {
+                return projected(index.surface(center, cancelled, marker)?);
             }
             index.browse_window(center, cancelled)?
         } else {
@@ -97,6 +139,9 @@ impl Browser {
             }
             if !body.is_empty() {
                 return Err("区块记录有尾随数据");
+            }
+            if direct && let Some(surface) = java_surface(center, &inputs, cancelled, marker)? {
+                return projected(surface);
             }
             java_window(center, inputs, cancelled)?
         };
@@ -148,6 +193,11 @@ impl Browser {
 #[cfg(test)]
 #[path = "../../tests/fixtures/warehouse.rs"]
 mod fixture;
+#[cfg(test)]
+#[path = "../../../formats/tests/fixtures/leveldb.rs"]
+mod log_fixture;
+#[cfg(test)]
+mod surface_tests;
 
 #[cfg(test)]
 mod tests {

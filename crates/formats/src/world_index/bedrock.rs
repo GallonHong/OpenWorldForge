@@ -1,6 +1,7 @@
 //! Persistent v8/v9 palettes only. Non-Overworld records are indexed by
 //! dimension but never projected onto Overworld coordinates.
 use super::leveldb::{self, Cache, Key, Location, byte, take, uint};
+use super::surface::{Columns, Projection, SurfaceWindow};
 use super::{Coord, RUNTIME, Result, UNSUPPORTED_SECTION, Volume, Window, check, window};
 use crate::nbt::{Tag, root_prefix};
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,12 +71,24 @@ impl BedrockIndex {
             .collect()
     }
     pub fn window(&self, center: Coord, cancelled: impl Fn() -> bool) -> Result<Window> {
-        self.read_window(center, cancelled, false)
+        self.read_window(center, cancelled, false, None)
     }
 
     /// Only for presentation. Never use this result as an extraction source.
     pub fn browse_window(&self, center: Coord, cancelled: impl Fn() -> bool) -> Result<Window> {
-        self.read_window(center, cancelled, true)
+        self.read_window(center, cancelled, true, None)
+    }
+
+    /// Browser maps only. The compact result cannot be used for extraction.
+    pub fn surface(
+        &self,
+        center: Coord,
+        cancelled: impl Fn() -> bool,
+        marker: fn(&str) -> bool,
+    ) -> Result<SurfaceWindow> {
+        let mut projection = Projection::new(marker);
+        let window = self.read_window(center, cancelled, true, Some(&mut projection))?;
+        Ok(projection.finish(window))
     }
 
     fn read_window(
@@ -83,6 +96,7 @@ impl BedrockIndex {
         center: Coord,
         cancelled: impl Fn() -> bool,
         browse: bool,
+        mut projection: Option<&mut Projection>,
     ) -> Result<Window> {
         let mut cache = Cache::default();
         let mut budget = 32 * 1024 * 1024;
@@ -90,6 +104,7 @@ impl BedrockIndex {
         let mut retained_entities = 0;
         let mut retained_bytes = 0;
         let mut result = window(center, "bedrock", &cancelled, |at, world| {
+            let mut columns = projection.as_deref_mut().map(Projection::start);
             let mut versions = (!browse).then(BTreeMap::new);
             let key = |y| Key {
                 at,
@@ -119,7 +134,14 @@ impl BedrockIndex {
                     return Err("基岩窗口子区块总量超过 32 MiB");
                 }
                 budget -= data.len();
-                section(world, key, data, versions.as_mut(), &cancelled)?;
+                section(
+                    world,
+                    key,
+                    data,
+                    versions.as_mut(),
+                    &cancelled,
+                    columns.as_deref_mut(),
+                )?;
                 found = true;
             }
             if let Some((_, loc)) = column.last().filter(|(k, _)| k.y == 130) {
@@ -214,6 +236,7 @@ fn section(
     mut data: &[u8],
     mut versions: Option<&mut BTreeMap<(i16, u16), i32>>,
     cancelled: &impl Fn() -> bool,
+    mut columns: Option<&mut Columns>,
 ) -> Result<()> {
     let original = data;
     let version = byte(&mut data)?;
@@ -229,6 +252,10 @@ fn section(
     }
     let [x, z] = key.at;
     let y = i32::from(key.y);
+    // One occupancy mask per column in this single subchunk. Hidden markers
+    // occupy their cell, structure_void does not. Later layers can fill gaps
+    // but cannot displace a primary block at the same XYZ.
+    let mut occupied = [0u16; 256];
     for layer in 0..layers {
         check(cancelled)?;
         let header = byte(&mut data)?;
@@ -305,6 +332,23 @@ fn section(
         if bits == 0 && ids == [0] && !reserved[0] {
             continue;
         }
+        let visible = columns.as_deref_mut().map(|col| col.visible(world, &ids));
+        if bits == 0
+            && layer == 0
+            && let (Some(col), Some(shown)) = (columns.as_deref_mut(), visible.as_ref())
+        {
+            if ids[0] != 0 {
+                occupied.fill(u16::MAX);
+                Columns::include(world, y * 16)?;
+                Columns::include(world, y * 16 + 15)?;
+                if shown[0] {
+                    for i in 0..256 {
+                        col.offer(i, y * 16 + 15, ids[0]);
+                    }
+                }
+            }
+            continue;
+        }
         for i in 0..4096 {
             let index = if bits == 0 {
                 0
@@ -315,6 +359,19 @@ fn section(
             };
             let id = *ids.get(index).ok_or("基岩调色板编号越界")?;
             if id == 0 && !reserved[index] {
+                continue;
+            }
+            if let (Some(col), Some(shown)) = (columns.as_deref_mut(), visible.as_ref()) {
+                let slot = (i >> 8) + (i & 0xf0);
+                let mask = 1u16 << (i & 15);
+                if id != 0 && occupied[slot] & mask == 0 {
+                    occupied[slot] |= mask;
+                    let height = y * 16 + (i & 15) as i32;
+                    Columns::include(world, height)?;
+                    if shown[index] {
+                        col.offer(slot, height, id);
+                    }
+                }
                 continue;
             }
             // Bedrock XZY: Y is fastest. This differs from OWF's page order.

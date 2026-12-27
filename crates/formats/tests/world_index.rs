@@ -5,7 +5,7 @@ use flate2::{
 };
 use owf_formats::structure::{NbtRoot, NbtValue as N, write_be_root, write_le_root};
 use owf_formats::world_index::{
-    BedrockIndex, Window, block_to_chunk, chunk_to_region, java_window,
+    BedrockIndex, Window, block_to_chunk, chunk_to_region, java_surface, java_window,
 };
 use owf_world::block::PropertyValue;
 use std::{cell::Cell, io::Write};
@@ -90,6 +90,19 @@ fn negative_and_positive_anvil_seams_are_not_truncated() {
     for center in [0, 32] {
         let records = [(center - 1, 1), (center, 2), (center + 1, 3)]
             .map(|(x, codec)| ([x, x], java([x, x], codec)));
+        let projected = java_surface([center, center], &records, || false, |_| false)
+            .unwrap()
+            .unwrap();
+        for index in [0, 4, 8] {
+            let row = &projected.tiles[index];
+            assert_eq!(row.tile.status, "loaded");
+            assert_eq!(row.top, [-1; 256]);
+            assert!(
+                row.ids
+                    .iter()
+                    .all(|&id| projected.palette[id as usize] == "minecraft:gold_block")
+            );
+        }
         let w = java_window([center, center], records.into(), || false).unwrap();
         assert_eq!(w.volume.chunks, 3);
         assert_eq!(w.volume.known_pages.len(), 3);
@@ -107,19 +120,22 @@ fn java_rejects_misplaced_and_bad_records_without_leaking_partially_decoded_data
     trailing.push(0);
     let len = (trailing.len() - 4) as u32;
     trailing[..4].copy_from_slice(&len.to_be_bytes());
-    let w = java_window(
-        [0, 0],
-        vec![
-            ([-1, -1], wrong_length),
-            ([0, 0], java([1, 0], 3)),
-            ([0, 1], java([0, 1], 130)),
-            ([1, 0], vec![]),
-            ([1, 1], trailing),
-            ([-1, 0], java([-1, 0], 2)),
-        ],
-        || false,
-    )
-    .unwrap();
+    let records = vec![
+        ([-1, -1], wrong_length),
+        ([0, 0], java([1, 0], 3)),
+        ([0, 1], java([0, 1], 130)),
+        ([1, 0], vec![]),
+        ([1, 1], trailing),
+        ([-1, 0], java([-1, 0], 2)),
+    ];
+    let projected = java_surface([0, 0], &records, || false, |_| false)
+        .unwrap()
+        .unwrap();
+    let w = java_window([0, 0], records, || false).unwrap();
+    for (tile, row) in w.tiles.iter().zip(&projected.tiles) {
+        assert_eq!(*tile, row.tile);
+        assert_eq!(row.ids.is_empty(), tile.status != "loaded");
+    }
     assert_eq!(w.volume.chunks, 1);
     assert_eq!(w.volume.counts, [0, 4096]);
     assert_eq!(status(&w, [-1, 0]), "loaded");
@@ -216,6 +232,20 @@ fn wal_v8_v9_negative_height_typed_palette_latest_wins_and_no_dimension_bleed() 
         Some(&PropertyValue::Bool(true))
     );
     assert_eq!(w.volume.counts.iter().sum::<u32>(), 4097);
+    let projected = index.surface([0, 0], || false, |_| false).unwrap();
+    let stair = &projected.tiles[3];
+    assert_eq!(stair.top[63], -12);
+    assert_eq!(
+        projected.palette[stair.ids[63] as usize],
+        "minecraft:oak_stairs"
+    );
+    assert!(
+        projected.tiles[4]
+            .ids
+            .iter()
+            .all(|&id| projected.palette[id as usize] == "minecraft:stone")
+    );
+    assert!(projected.tiles[7].top.iter().all(|&y| y == i32::MIN));
     assert_eq!(index.approximate_bytes(), bytes);
 }
 
@@ -239,6 +269,12 @@ fn invalid_subchunks_are_local_and_deferred_until_requested() {
     assert_eq!(w.volume.chunks, 1);
     assert_eq!(w.volume.states.len(), 2);
     let w = index.window([5, 0], || false).unwrap();
+    let projected = index.surface([5, 0], || false, |_| false).unwrap();
+    for (old, new) in w.tiles.iter().zip(&projected.tiles) {
+        assert_eq!(old, &new.tile);
+        assert!(new.top.is_empty() && new.ids.is_empty());
+    }
+    assert_eq!(projected.palette, ["minecraft:air"]);
     assert_eq!(status(&w, [5, 0]), "corrupted");
     assert_eq!(status(&w, [4, 0]), "corrupted");
     assert_eq!(status(&w, [6, 0]), "unsupported");
@@ -246,6 +282,74 @@ fn invalid_subchunks_are_local_and_deferred_until_requested() {
     assert_eq!(status(&w, [4, 1]), "ungenerated");
     assert!(w.volume.known_pages.is_empty() && w.volume.pages.is_empty());
     assert_eq!(w.volume.states.len(), 1);
+}
+
+#[test]
+fn surface_keeps_layer_priority_flags_duplicates_and_checks_hidden_vertical_limits() {
+    let mut layered = vec![9, 2, 255, 4];
+    // X=0,Z=0. The highest cell holds a hidden marker, then structure_void
+    // and then a real primary block. Secondary water may fill only the void.
+    let mut packed = vec![0u32; 256];
+    packed[0] = 1 << 30 | 2 << 28 | 3 << 26;
+    for word in packed {
+        layered.extend(word.to_le_bytes());
+    }
+    layered.extend(4u32.to_le_bytes());
+    for id in ["air", "barrier", "structure_void", "stone"] {
+        layered.extend(palette(id));
+    }
+    layered.push(0);
+    layered.extend(palette("water"));
+    let mut ek = vec![0; 8];
+    ek.push(49);
+    let entity = write_le_root(&NbtRoot {
+        name: String::new(),
+        entries: vec![
+            ("x".into(), N::Int(0)),
+            ("y".into(), N::Int(-3)),
+            ("z".into(), N::Int(0)),
+        ],
+    })
+    .unwrap();
+    let mut invalid = marker(0);
+    invalid[3] = 7;
+    let db = BedrockIndex::open(
+        files(&[
+            (key(0, 0, -1, 0), Some(layered)),
+            (ek, Some(entity.repeat(2))),
+            (key(1, 0, 31, 0), Some(solid(31, "barrier"))),
+            (key(0, 1, 0, 0), Some(invalid)),
+            (key(0, 1, 1, 0), Some(solid(1, "stone"))),
+        ]),
+        || false,
+    )
+    .unwrap();
+    let full = db.browse_window([0, 0], || false).unwrap();
+    let projected = db
+        .surface([0, 0], || false, |s| s == "minecraft:barrier")
+        .unwrap();
+    for (tile, row) in full.tiles.iter().zip(&projected.tiles) {
+        assert_eq!(tile, &row.tile);
+    }
+    let wet = &projected.tiles[4];
+    assert_eq!(wet.tile.diagnostic, Some(BedrockIndex::DUPLICATE_ENTITY));
+    assert_eq!(wet.top[0], -2);
+    assert_eq!(projected.palette[wet.ids[0] as usize], "minecraft:water");
+    assert_eq!(wet.top[1], -1);
+    assert_eq!(id(&full, [0, -3, 0]), "minecraft:stone");
+    assert_eq!(
+        projected.tiles[5].tile.diagnostic,
+        Some("预览跨度超过 512 格")
+    );
+    assert_eq!(
+        projected.tiles[7].tile.diagnostic,
+        Some("基岩调色板编号越界")
+    );
+    assert!(projected.tiles[5].ids.is_empty() && projected.tiles[7].top.is_empty());
+    assert_eq!(
+        status(&db.window([0, 0], || false).unwrap(), [0, 0]),
+        "corrupted"
+    );
 }
 
 #[test]
@@ -527,6 +631,9 @@ fn duplicate_entities_do_not_hide_invalid_records_or_bypass_the_entity_budget() 
         let index = BedrockIndex::open(rows, || false).unwrap();
         let view = index.browse_window([0, 0], || false).unwrap();
         assert_eq!(view.tiles[4].status, "corrupted");
+        let projected = index.surface([0, 0], || false, |_| false).unwrap();
+        assert_eq!(projected.tiles[4].tile, view.tiles[4]);
+        assert!(projected.tiles[4].top.is_empty());
         assert_ne!(
             view.tiles[4].diagnostic,
             Some(BedrockIndex::DUPLICATE_ENTITY)

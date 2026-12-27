@@ -2,8 +2,10 @@
 //! paths. No chunk (including an all-air chunk) is published after a partial read.
 mod bedrock;
 mod leveldb;
+pub(crate) mod surface;
 pub use bedrock::BedrockIndex;
 pub use leveldb::world_export::{BedrockPatchSource, PrimaryLayer};
+pub use surface::{SurfaceTile, SurfaceWindow};
 
 use crate::{LIMIT, Result, Volume, chunk};
 use flate2::bufread::{GzDecoder, ZlibDecoder};
@@ -14,6 +16,7 @@ use std::{
 
 type Coord = [i32; 2];
 const CANCELLED: &str = "已取消世界读取";
+pub(crate) const NEEDS_GRID: &str = "数字 ID 区块须结合完整窗口解析邻接";
 const UNSUPPORTED_CODEC: &str = "不支持该 Java 压缩格式或外部区块";
 const UNSUPPORTED_SECTION: &str = "仅支持基岩持久化 SubChunk v8/v9";
 const NO_SECTIONS: &str = "已发现版本记录，但未找到可读取的子区块";
@@ -80,6 +83,7 @@ fn window(
             }
             Ok(false) => ("ungenerated", None),
             Err(CANCELLED) => return Err(CANCELLED),
+            Err(NEEDS_GRID) => return Err(NEEDS_GRID),
             Err(
                 reason @ (UNSUPPORTED_CODEC
                 | UNSUPPORTED_SECTION
@@ -131,6 +135,31 @@ pub fn java_window(
     records: Vec<(Coord, Vec<u8>)>,
     cancelled: impl Fn() -> bool,
 ) -> Result<Window> {
+    java_window_impl(center, &records, cancelled, None)
+}
+
+/// None requests the original, neighbor-aware decoder for the entire window.
+/// The caller retains the same immutable bytes for that fallback.
+pub fn java_surface(
+    center: Coord,
+    records: &[(Coord, Vec<u8>)],
+    cancelled: impl Fn() -> bool,
+    marker: fn(&str) -> bool,
+) -> Result<Option<SurfaceWindow>> {
+    let mut projection = surface::Projection::new(marker);
+    match java_window_impl(center, records, cancelled, Some(&mut projection)) {
+        Ok(window) => Ok(Some(projection.finish(window))),
+        Err(NEEDS_GRID) => Ok(None),
+        Err(reason) => Err(reason),
+    }
+}
+
+fn java_window_impl(
+    center: Coord,
+    records: &[(Coord, Vec<u8>)],
+    cancelled: impl Fn() -> bool,
+    mut projection: Option<&mut surface::Projection>,
+) -> Result<Window> {
     check(&cancelled)?;
     if records.len() > 9 || records.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() > LIMIT {
         return Err("Java 窗口超过 9 区块或 16 MiB");
@@ -138,13 +167,14 @@ pub fn java_window(
     let mut slots = BTreeMap::new();
     let allowed = positions(center)?;
     for (at, bytes) in records {
-        if !allowed.contains(&at) || slots.insert(at, bytes).is_some() {
+        if !allowed.contains(at) || slots.insert(*at, bytes).is_some() {
             return Err("Java 窗口区块重复或越界");
         }
     }
     let mut remaining = 32usize * 1024 * 1024;
     let mut neighbours = Vec::new();
     let mut result = window(center, "java", &cancelled, |at, world| {
+        let columns = projection.as_deref_mut().map(surface::Projection::start);
         let Some(record) = slots.get(&at) else {
             return Ok(false);
         };
@@ -170,7 +200,7 @@ pub fn java_window(
             return Err("Java 压缩区块存在尾随数据");
         }
         let mut seen = BTreeSet::new();
-        let pending = chunk(world, &data, &mut seen)?;
+        let pending = chunk(world, &data, &mut seen, columns)?;
         if !seen.contains(&at) {
             return Err("Java 区块 xPos/zPos 与区域索引不符");
         }
