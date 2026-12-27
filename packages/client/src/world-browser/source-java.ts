@@ -125,64 +125,83 @@ export function javaReader(regions: Map<string, Input>) {
     const { regionInput } = await import('../voxels');
     const center = locateWorldCoord(x, z);
     const out: WorldChunkRead[] = [];
-    const inspected = new Set<string>();
+    const groups = new Map<
+      string,
+      { base: [number, number]; rows: { index: number; slot: number }[] }
+    >();
     for (let cz = center.chunkZ - 1; cz <= center.chunkZ + 1; cz++)
       for (let cx = center.chunkX - 1; cx <= center.chunkX + 1; cx++) {
-        signal.throwIfAborted();
-        const chunk: [number, number] = [cx, cz];
         const { regionFile, regionX, regionZ } = locateWorldCoord(cx * 16, cz * 16);
-        const entry = regions.get(regionFile);
-        if (!entry) {
-          out.push({ chunk, status: 'ungenerated' });
-          continue;
-        }
-        try {
-          const file = entry.file ?? (await entry.openRegion?.(signal));
-          if (!file || entry.size !== file.size || entry.stamp !== file.lastModified)
-            throw new SourceChanged(regionFile);
-          if (file.size < 8192) throw new Error('区域表头不足 8 KiB');
-          let header = touch(headers, regionFile);
-          if (!header) {
-            header = parseHeader(await sliceFile(file, 0, 8192, signal));
-            signal.throwIfAborted();
-            headers.set(regionFile, header);
-            if (headers.size > sourceLimits.headers) {
-              headers.delete(headers.keys().next().value!);
-              evictions++;
-            }
-          } else if (!inspected.has(regionFile)) {
-            // Browser File handles throw NotReadableError if the backing file has changed.
-            await sliceFile(file, 0, 1, signal);
-          }
-          inspected.add(regionFile);
-          const base: [number, number] = [regionX * 32, regionZ * 32];
-          const slot = cx - base[0] + 32 * (cz - base[1]);
-          if (!header.loc.getUint32(slot * 4)) {
-            out.push({ chunk, status: 'ungenerated' });
-            continue;
-          }
-          if (header.overlap.has(slot)) throw new Error('区块扇区重叠');
-          const key = chunkKey(cx, cz);
-          let record = touch(records, key);
-          if (!record) {
-            // Restrict the existing bounded reader to one slot: neighbors may belong to other files.
-            record = (await regionInput({ file, loc: header.loc, slots: [slot], base }, slot))
-              .bytes;
-            signal.throwIfAborted();
-            store(key, record);
-          }
-          out.push({ chunk, status: 'loaded', record: record.slice() });
-        } catch (error) {
-          signal.throwIfAborted();
-          if (error instanceof SourceChanged || error instanceof DOMException)
-            throw new SourceChanged(regionFile);
-          out.push({
-            chunk,
-            status: 'corrupted',
-            diagnostic: `${regionFile} [${cx}, ${cz}]：${error instanceof Error ? error.message : '读取失败'}`,
-          });
-        }
+        const i = out.length;
+        out.push({ chunk: [cx, cz], status: 'ungenerated' });
+        const group = groups.get(regionFile) ?? {
+          base: [regionX * 32, regionZ * 32] as [number, number],
+          rows: [] as { index: number; slot: number }[],
+        };
+        group.rows.push({ index: i, slot: cx - group.base[0] + 32 * (cz - group.base[1]) });
+        groups.set(regionFile, group);
       }
+    // Check each regional handle once. Read at most nine checked sectors
+    // concurrently within that same file, preserving the native slot order.
+    // Moving across region boundaries does not inflate four archives at once.
+    for (const [name, { base, rows }] of groups) {
+      const entry = regions.get(name);
+      if (!entry) continue;
+      signal.throwIfAborted();
+      const fail = (index: number, error: unknown) => {
+        signal.throwIfAborted();
+        if (error instanceof SourceChanged || error instanceof DOMException)
+          throw new SourceChanged(name);
+        const chunk = out[index]!.chunk;
+        out[index] = {
+          chunk,
+          status: 'corrupted',
+          diagnostic:
+            name +
+            ' [' +
+            chunk.join(', ') +
+            ']：' +
+            (error instanceof Error ? error.message : '读取失败'),
+        };
+      };
+      try {
+        const file = entry.file ?? (await entry.openRegion?.(signal));
+        if (!file || entry.size !== file.size || entry.stamp !== file.lastModified)
+          throw new SourceChanged(name);
+        if (file.size < 8192) throw Error('区域表头不足 8 KiB');
+        let header = touch(headers, name);
+        if (!header) {
+          header = parseHeader(await sliceFile(file, 0, 8192, signal));
+          signal.throwIfAborted();
+          headers.set(name, header);
+          if (headers.size > sourceLimits.headers) {
+            headers.delete(headers.keys().next().value!);
+            evictions++;
+          }
+        } else await sliceFile(file, 0, 1, signal);
+        const { loc, overlap } = header;
+        await Promise.all(
+          rows.map(async ({ index, slot }) => {
+            try {
+              if (!loc.getUint32(slot * 4)) return;
+              if (overlap.has(slot)) throw Error('区块扇区重叠');
+              const chunk = out[index]!.chunk,
+                key = chunkKey(...chunk);
+              const existing = touch(records, key);
+              const record =
+                existing ?? (await regionInput({ file, loc, slots: [slot], base }, slot)).bytes;
+              signal.throwIfAborted();
+              if (!existing) store(key, record);
+              out[index] = { chunk, status: 'loaded', record: record.slice() };
+            } catch (e) {
+              fail(index, e);
+            }
+          }),
+        );
+      } catch (e) {
+        for (const row of rows) fail(row.index, e);
+      }
+    }
     signal.throwIfAborted();
     return out;
   }

@@ -14,6 +14,8 @@ export interface SurveyState {
   restored: number;
   failed: number;
   diagnostic?: string;
+  readingAt?: Point2;
+  waiting?: 'foreground' | 'reading' | 'index';
   indexing: boolean;
   paused: boolean;
   cancelled: boolean;
@@ -69,7 +71,7 @@ export class SurfaceSurvey {
   readonly atlas = new SurfaceAtlas();
   private readonly lifetime = new AbortController();
   private readonly queue = new Map<string, RegionJobs>();
-  private pending?: AbortController;
+  private readonly pending = new Map<AbortController, Point2>();
   private passController?: AbortController;
   private running?: Promise<void>;
   private retrying = false;
@@ -91,7 +93,8 @@ export class SurfaceSurvey {
   private ahead: Point2 = [0, 0];
   private pass = 0;
   private urgent = false;
-  private currentWindow?: Point2;
+  private lastSuccess = 0;
+  private watchdog?: ReturnType<typeof setTimeout>;
   private last = -Infinity;
   private cache?: SurfaceStore;
   private requested?: string;
@@ -109,9 +112,32 @@ export class SurfaceSurvey {
     const now = performance.now();
     if (!force && now - this.last < 150) return;
     this.last = now;
-    this.update({ ...this.state, done: this.atlas.count });
+    const readingAt = this.pending.values().next().value;
+    const waiting =
+      this.state.finished ||
+      this.state.cancelled ||
+      this.state.paused ||
+      now - this.lastSuccess < 1600
+        ? undefined
+        : this.busy
+          ? 'foreground'
+          : readingAt
+            ? 'reading'
+            : 'index';
+    this.update({ ...this.state, done: this.atlas.count, readingAt, waiting });
   }
   redraw = () => this.emit(true);
+  private watch() {
+    if (this.lifetime.signal.aborted || this.state.cancelled || this.state.finished) return;
+    this.watchdog = setTimeout(() => {
+      if (performance.now() - this.lastSuccess >= 1600 && !this.state.paused) this.emit();
+      this.watch();
+    }, 1600);
+  }
+  private interrupt(at?: Point2) {
+    for (const [request, [x, z]] of this.pending)
+      if (!at || Math.hypot(at[0] - x, at[1] - z) > 144) request.abort();
+  }
   readFine = async (coords: Point2[]) => {
     if (!this.cache?.readFine) return [];
     const keys = coords.flatMap(([x, z]) => {
@@ -136,11 +162,7 @@ export class SurfaceSurvey {
       const d = Math.hypot(dx, dz);
       if (d > 48) {
         this.urgent = true;
-        if (
-          this.currentWindow &&
-          Math.hypot(at[0] - this.currentWindow[0], at[1] - this.currentWindow[1]) > 144
-        )
-          this.pending?.abort();
+        this.interrupt(at);
       }
       this.ahead = d > 0 && d <= 64 ? [at[0] + (dx * 48) / d, at[1] + (dz * 48) / d] : at;
       this.focus = at;
@@ -150,7 +172,7 @@ export class SurfaceSurvey {
         if (!this.reading) void this.restoreFocus();
       }
     }
-    if (busy) this.pending?.abort();
+    if (busy) this.interrupt();
     this.wake?.();
   }
   // One in-flight read and one replaceable destination, even during rapid travel.
@@ -176,7 +198,7 @@ export class SurfaceSurvey {
     if (this.state.cancelled) return;
     this.state.paused = paused;
     this.state.pace = pace;
-    if (paused) this.pending?.abort();
+    if (paused) this.interrupt();
     this.atlas.layers?.suspend(paused);
     this.wake?.();
     this.emit(true);
@@ -187,7 +209,7 @@ export class SurfaceSurvey {
     this.state.indexing = false;
     this.state.paused = false;
     this.passController?.abort();
-    this.pending?.abort();
+    this.interrupt();
     this.queue.clear();
     this.atlas.layers?.suspend(true);
     this.wake?.();
@@ -218,7 +240,7 @@ export class SurfaceSurvey {
     this.lifetime.abort();
     this.atlas.layers?.close();
     this.requested = undefined;
-    this.pending?.abort();
+    this.interrupt();
     this.wake?.();
     this.cache?.close();
     this.cache = undefined;
@@ -254,6 +276,7 @@ export class SurfaceSurvey {
     const jobs = planRegion(r, previous, this.atlas, key);
     this.state.total += r.chunks.length;
     this.state.restored += this.atlas.count - before;
+    if (this.atlas.count > before) this.lastSuccess = performance.now();
     if (jobs.size) this.queue.set(chunkKey(x, z), { x, z, key, jobs });
     this.wake?.();
     this.emit();
@@ -297,8 +320,15 @@ export class SurfaceSurvey {
     const x = r.x * 32 + (id % 11) * 3 + 1,
       z = r.z * 32 + Math.floor(id / 11) * 3 + 1;
     const request = new AbortController();
-    this.pending = request;
-    this.currentWindow = [x * 16 + 8, z * 16 + 8];
+    // Reserve before the first await. A sibling in this batch must never
+    // schedule the same cells or remove a retried window from the queue.
+    r.jobs.delete(id);
+    const key = chunkKey(r.x, r.z);
+    this.queue.delete(key);
+    if (r.jobs.size) this.queue.set(key, r);
+    this.pass++;
+    this.pending.set(request, [x * 16 + 8, z * 16 + 8]);
+    if (this.pass === 1) this.emit(true);
     const stamps: Stamp[] = [];
     const fine: FineTile[] = [];
     try {
@@ -333,14 +363,18 @@ export class SurfaceSurvey {
       for (const i of indices) this.atlas.failure(r.x, r.z, i);
       this.fail(e, indices.length);
     } finally {
-      this.pending = undefined;
-      this.currentWindow = undefined;
+      this.pending.delete(request);
+      if (
+        request.signal.aborted &&
+        !this.lifetime.signal.aborted &&
+        !this.state.cancelled &&
+        !this.passController?.signal.aborted
+      ) {
+        r.jobs.set(id, indices);
+        this.queue.set(key, r);
+      }
     }
-    r.jobs.delete(id);
-    const key = chunkKey(r.x, r.z);
-    this.queue.delete(key);
-    if (r.jobs.size) this.queue.set(key, r);
-    this.pass++;
+    if (stamps.length) this.lastSuccess = performance.now();
     if (this.cache && r.key && stamps.length) {
       try {
         await this.cache.save(r.key, stamps, fine);
@@ -354,7 +388,10 @@ export class SurfaceSurvey {
     if (this.running) return this.running;
     this.passController = new AbortController();
     const signal = AbortSignal.any([this.passController.signal, this.lifetime.signal]);
+    this.lastSuccess = performance.now();
+    this.watch();
     this.running = this.scan(signal).finally(() => {
+      clearTimeout(this.watchdog);
       this.running = undefined;
     });
     return this.running;
@@ -392,8 +429,26 @@ export class SurfaceSurvey {
         this.wake = undefined;
         continue;
       }
-      await this.step();
-      if (this.queue.size) await sleep({ slow: 250, normal: 48, fast: 4 }[this.state.pace]);
+      // Overlap file I/O, native decoding and cache writes under a small
+      // bound. Interactive input preempts every background slot. Native
+      // decoding has its own single gate, so this never fans out a CPU scan.
+      const jobs: Promise<void>[] = [];
+      const limit = { slow: 1, normal: 2, fast: 3 }[this.state.pace];
+      while (
+        jobs.length < limit &&
+        this.queue.size &&
+        !this.busy &&
+        !this.state.paused &&
+        !signal.aborted
+      )
+        jobs.push(this.step());
+      const started = performance.now();
+      await Promise.all(jobs);
+      if (this.queue.size && !signal.aborted) {
+        const ms =
+          { slow: 250, normal: 6, fast: 0 }[this.state.pace] - (performance.now() - started);
+        if (ms > 0) await sleep(ms);
+      }
     }
     await indexing;
     if (signal.aborted) return;

@@ -334,6 +334,79 @@ test('cancel ignores the in-flight late response and allows retry in the same so
   t.close();
 });
 
+test('overlaps bounded independent reads, checkpoints exactly once and ignores late paused slots', async () => {
+  const sample: SurfaceRegion = {
+    region: [0, 0],
+    fingerprint: 'slots',
+    chunks: Array.from({ length: 10 }, (_, i) => [i * 3, 1]),
+  };
+  let running = 0,
+    peak = 0,
+    paused = false;
+  const saved = new Set<number>();
+  const disk = store(),
+    write = disk.save;
+  disk.save = async (key, stamps) => {
+    for (const item of stamps) {
+      expect(saved.has(item.index)).toBe(false);
+      saved.add(item.index);
+    }
+    await write(key, stamps);
+  };
+  let state: SurveyState | undefined;
+  const task = runner(
+    sample,
+    async (x, z) => {
+      peak = Math.max(++running, peak);
+      if (!paused && running === 3) {
+        paused = true;
+        task.configure(true, 'fast');
+        setTimeout(() => task.configure(false, 'normal'), 6);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      running--;
+      return windowAt(x, z);
+    },
+    disk,
+    (s) => (state = s),
+  );
+  await task.run();
+  expect(peak).toBe(3);
+  expect(state).toMatchObject({ done: 10, total: 10, failed: 0, finished: true, volatile: false });
+  expect(saved.size).toBe(10);
+  task.close();
+});
+
+test('reports coordinates on a stalled read and clears them after completion', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  try {
+    let state: SurveyState | undefined;
+    const task = runner(
+      { ...region, chunks: [[-1, -1]] },
+      async (x, z) => {
+        await new Promise((resolve) => setTimeout(resolve, 4200));
+        return windowAt(x, z);
+      },
+      store(),
+      (s) => (state = s),
+    );
+    const finish = task.run();
+    await vi.advanceTimersByTimeAsync(3400);
+    expect(state).toMatchObject({ done: 0, waiting: 'reading', readingAt: [-8, -8] });
+    await vi.advanceTimersByTimeAsync(900);
+    await finish;
+    expect(state).toMatchObject({
+      done: 1,
+      finished: true,
+      waiting: undefined,
+      readingAt: undefined,
+    });
+    task.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('a long pan releases the old read and prioritizes the destination before background work', async () => {
   const starts: number[][] = [];
   let state: SurveyState | undefined;

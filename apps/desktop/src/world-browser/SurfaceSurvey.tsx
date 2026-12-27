@@ -130,6 +130,8 @@ export function SurveyBar({
     pace,
     finished,
     diagnostic,
+    readingAt,
+    waiting,
     volatile,
     indexing,
     configure,
@@ -140,6 +142,15 @@ export function SurveyBar({
   const peaks = atlas.hotspots();
   const hd = atlas.layers?.stats;
   const perf = atlas.metrics?.snapshot();
+  const location = readingAt ? 'X ' + readingAt[0] + ' Z ' + readingAt[1] : '';
+  const waitHint =
+    waiting === 'foreground'
+      ? '先加载当前位置，停下后继续补图'
+      : waiting === 'reading'
+        ? '正在读取 ' + location
+        : waiting === 'index'
+          ? '正在核对区域和本地缓存'
+          : '';
   const phase = cancelled
     ? '已取消'
     : paused
@@ -223,6 +234,7 @@ export function SurveyBar({
       <details className="wb-coverage">
         <summary aria-label="地图诊断">
           {phase} · 诊断{failed > 0 ? ' · 未读 ' + failed : ''}
+          {waitHint && <span className="wb-warning"> · {waitHint}</span>}
         </summary>
         <div className="wb-diagnostics" aria-label="地图加载记录">
           <div className="wb-row">
@@ -237,6 +249,12 @@ export function SurveyBar({
               </span>
             )}
           </div>
+          {!finished && !cancelled && !paused && (waitHint || location) && (
+            <span role="status">
+              {waitHint || '正在读取 ' + location}
+              {done === 0 && failed > 0 ? '，已跳过无法读取的区块' : ''}
+            </span>
+          )}
           <div className="wb-row">
             {!cancelled && (!finished || !!hd?.pending || paused) && (
               <>

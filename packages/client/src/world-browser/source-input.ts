@@ -146,20 +146,73 @@ export async function indexSource(files: readonly File[], signal: AbortSignal, p
     // survey must never cancel a new foreground request.
     const regions = new Map<FileEntry, File>();
     let regionBytes = 0;
+    const inflight = new Map<
+      FileEntry,
+      { controller: AbortController; readers: number; ready: Promise<File> }
+    >();
+    // Bound scratch space to a single unpacked member even when several
+    // survey requests cross a region seam. Cache hits never join the queue.
+    let unpackTail = Promise.resolve();
     async function region(entry: FileEntry, s: AbortSignal) {
+      s.throwIfAborted();
+      const cached = regions.get(entry);
+      if (cached) {
+        regions.delete(entry);
+        regions.set(entry, cached);
+        return cached;
+      }
+      let job = inflight.get(entry);
+      if (!job || job.controller.signal.aborted) {
+        const controller = new AbortController();
+        const ready = unpackTail.then(() => unpackRegion(entry, controller.signal));
+        unpackTail = ready.then(
+          () => {},
+          () => {},
+        );
+        job = { controller, readers: 0, ready };
+        inflight.set(entry, job);
+        const item = job;
+        const retire = () => {
+          if (inflight.get(entry) === item) inflight.delete(entry);
+        };
+        void ready.then(retire, retire);
+      }
+      const member = job;
+      member.readers++;
+      // A pan or a cancelled map survey releases only this waiter's lease.
+      // Concurrent exact reads still receive the same validated ZIP member.
+      return new Promise<File>((resolve, reject) => {
+        let closed = false;
+        const release = () => {
+          if (closed) return;
+          closed = true;
+          s.removeEventListener('abort', cancel);
+          member.readers--;
+        };
+        const cancel = () => {
+          release();
+          if (!member.readers) member.controller.abort();
+          reject(s.reason ?? new DOMException('读取已取消', 'AbortError'));
+        };
+        s.addEventListener('abort', cancel, { once: true });
+        member.ready.then(
+          (file) => {
+            release();
+            resolve(file);
+          },
+          (reason) => {
+            release();
+            reject(reason);
+          },
+        );
+      });
+    }
+    async function unpackRegion(entry: FileEntry, s: AbortSignal) {
       s.throwIfAborted();
       if (entry.uncompressedSize > sourceLimits.regionBytes)
         throw new Error('单个压缩区域展开超过 128 MiB，请改用世界目录');
-      const old = regions.get(entry);
-      if (old) {
-        regions.delete(entry);
-        regions.set(entry, old);
-        return old;
-      }
       const bytes = await extract(entry, s);
       s.throwIfAborted();
-      const existing = regions.get(entry);
-      if (existing) return existing;
       while (
         regions.size &&
         (regionBytes + bytes.length > sourceLimits.regionBytes || regions.size >= 8)

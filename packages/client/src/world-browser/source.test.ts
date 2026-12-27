@@ -10,6 +10,7 @@ import {
   Uint8ArrayReader,
 } from '@zip.js/zip.js/lib/zip-core-native.js';
 import { openWorldSource, sourceLimits } from './source';
+import { indexSource } from './source-input';
 
 function file(path: string, body: Uint8Array | string = '') {
   return Object.defineProperty(
@@ -212,6 +213,34 @@ it('streams nested Java ZIP members through the same foreground and background r
     name: 'AbortError',
   });
   expect((await world.readWindow(0, 0, signal))[4]?.record?.[5]).toBe(61);
+});
+
+it('shares a live ZIP member across windows and cancels only the abandoned waiter', async () => {
+  const original = mca('r.0.0.mca', [[0, 83]]);
+  const zip = new File(
+    [
+      await archive(
+        new Map([[original.webkitRelativePath, new Uint8Array(await original.arrayBuffer())]]),
+      ),
+    ],
+    'share.zip',
+  );
+  const index = await indexSource([zip], signal, () => {});
+  try {
+    const input = Array.from(index.files.values())[0]!;
+    const cancelled = new AbortController();
+    const old = input.openRegion!(cancelled.signal);
+    const next = input.openRegion!(signal);
+    const additional = input.openRegion!(signal);
+    cancelled.abort();
+    await expect(old).rejects.toMatchObject({ name: 'AbortError' });
+    const file = await next;
+    expect(await additional).toBe(file);
+    expect(await input.openRegion!(signal)).toBe(file);
+    expect(await file.arrayBuffer()).toEqual(await original.arrayBuffer());
+  } finally {
+    await index.close();
+  }
 });
 
 it('validates ZIP roots and paths before decoding any world data', async () => {
