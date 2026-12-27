@@ -1,4 +1,5 @@
-import { useLayoutEffect, useState } from 'react';
+import { useContext, useLayoutEffect, useRef, useState } from 'react';
+import { ToolActions, ToolBarHost } from './editor/ContextBar';
 import { nearest } from '../../../packages/client/src/terrain-handles';
 import { TreePicker } from './world-planning/terrain-tools/TreePicker';
 import type { TreeAsset, AssetLibraryStore } from '@owf/client';
@@ -112,6 +113,8 @@ function AreaControls({
   const [id, setId] = useState<number>();
   const [ring, setRing] = useState<Point[]>([]);
   const [tree, setTree] = useState<TreeAsset>();
+  const treePanel = useRef<HTMLDivElement>(null);
+  const { reveal } = useContext(ToolBarHost);
   const [mode, setMode] = useState<'outline' | 'paint' | 'erase'>('outline');
   const [radius, setRadius] = useState(4);
   const [offset, setOffset] = useState<Point>([0, 0]);
@@ -286,8 +289,76 @@ function AreaControls({
   const usable =
     (ring.length >= 3 && ring.length <= 256) || (ring.length === 0 && !!painted?.length);
   const disabledDraft = disabled || (id !== undefined && !active);
+  const trees = kind === 'forest' || kind === 'wooded';
+  const canSelectTree = library && trees && !['bedrock', 'project_bedrock'].includes(data.source);
+  const previewArea = () =>
+    onAction({
+      op: 'putArea',
+      area: {
+        id,
+        tree: kind === 'forest' || kind === 'wooded' ? tree : undefined,
+        painted,
+        name: name.trim() || titles[kind],
+        recipe: recipe(kind, params),
+        reeds: kind === 'lake' ? params.reeds : 0,
+        understory: kind === 'forest' || kind === 'wooded' ? params.understory : 0,
+        outline: ring,
+        seed: params.seed,
+        feather: params.feather,
+      },
+    });
+  function showTrees() {
+    reveal();
+    requestAnimationFrame(() => {
+      const picker = treePanel.current?.querySelector('details');
+      if (!picker) return;
+      picker.ownerDocument.defaultView?.focus();
+      picker
+        .closest('.ui-foldout')
+        ?.querySelector<HTMLButtonElement>(':scope > button[aria-expanded="false"]')
+        ?.click();
+      for (let node: HTMLElement | null = picker; node; node = node.parentElement) {
+        if (node.tagName === 'DETAILS') (node as HTMLDetailsElement).open = true;
+      }
+      requestAnimationFrame(() => {
+        picker.scrollIntoView({ block: 'center' });
+        picker.querySelector('input')?.focus();
+      });
+    });
+  }
   return (
     <>
+      {trees && (
+        <ToolActions>
+          <label>
+            调密度
+            <input
+              aria-label="任务栏林区密度"
+              type="range"
+              min="0"
+              max="100"
+              value={params.density}
+              disabled={disabledDraft}
+              onChange={(e) => setParams({ ...params, density: e.target.valueAsNumber })}
+            />
+            {params.density}%
+          </label>
+          {canSelectTree && (
+            <button type="button" data-secondary disabled={disabledDraft} onClick={showTrees}>
+              换树种
+            </button>
+          )}
+          <button
+            type="button"
+            data-primary
+            disabled={!usable || disabledDraft}
+            onClick={previewArea}
+            title="按当前范围和种子重新生成预览，核对后再应用"
+          >
+            重新生成
+          </button>
+        </ToolActions>
+      )}
       <Foldout label={procedural ? '当前地形 · 生成预设' : '当前地形 · 生态圈选'}>
         {kind === 'forest' && (
           <>
@@ -319,11 +390,11 @@ function AreaControls({
             )}
           </>
         )}
-        {library &&
-          (kind === 'forest' || kind === 'wooded') &&
-          !['bedrock', 'project_bedrock'].includes(data.source) && (
+        {library && canSelectTree && (
+          <div ref={treePanel}>
             <TreePicker library={library} disabled={disabled} tree={tree} choose={setTree} />
-          )}
+          </div>
+        )}
         <div className="terrain-btn-row">
           {(procedural
             ? (['wooded', 'mountain', 'lake', 'forest', 'reserve'] as const)
@@ -452,23 +523,7 @@ function AreaControls({
             icon={active ? Eye : Plus}
             disabled={!usable || disabledDraft}
             label={active ? '预览修改' : '预览圈地'}
-            onClick={() =>
-              onAction({
-                op: 'putArea',
-                area: {
-                  id,
-                  tree: kind === 'forest' || kind === 'wooded' ? tree : undefined,
-                  painted,
-                  name: name.trim() || titles[kind],
-                  recipe: recipe(kind, params),
-                  reeds: kind === 'lake' ? params.reeds : 0,
-                  understory: kind === 'forest' || kind === 'wooded' ? params.understory : 0,
-                  outline: ring,
-                  seed: params.seed,
-                  feather: params.feather,
-                },
-              })
-            }
+            onClick={previewArea}
           />
           {active && (
             <ToolButton

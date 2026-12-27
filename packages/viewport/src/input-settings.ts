@@ -30,6 +30,11 @@ export type InputSettings = {
   sensitivity: number;
   menuModifier?: 'Ctrl' | 'Alt';
   eraseModifier?: 'Shift' | 'Ctrl';
+  // Active fields keep the old wire layout. Only store deviations of the inactive preset.
+  otherCamera?: { keys: Partial<Record<InputAction, string>>; sensitivity: number };
+  otherBuild?: Pick<InputSettings, 'primary' | 'secondary' | 'menuModifier' | 'eraseModifier'> & {
+    keys: Partial<Record<InputAction, string>>;
+  };
 };
 export const flightActions: InputAction[] = [
   'forward',
@@ -82,24 +87,74 @@ export function defaultInputSettings(): InputSettings {
     },
   };
 }
-export function cameraPreset(s: InputSettings, camera: InputSettings['camera']): InputSettings {
-  const keys = { ...s.keys };
-  const defaults = defaultInputSettings().keys;
-  for (const k of flightActions) keys[k] = defaults[k];
+const cameraKeys: InputAction[] = [...flightActions, 'spectator', 'release'];
+const buildingKeys: InputAction[] = ['sample', 'rotate', ...slotActions];
+function cameraDefaults(camera: InputSettings['camera']) {
+  const keys = defaultInputSettings().keys;
   if (camera === 'ue') Object.assign(keys, { up: 'KeyE', down: 'KeyQ', boost: 'Shift' });
-  return { ...s, camera, keys };
+  return keys;
 }
-export function buildPreset(s: InputSettings, build: InputSettings['build']): InputSettings {
-  const defaults = defaultInputSettings();
+function deviations(s: InputSettings, names: InputAction[], defaults: InputSettings['keys']) {
+  const changed: Partial<InputSettings['keys']> = {};
+  for (const a of names) if (s.keys[a] !== defaults[a]) changed[a] = s.keys[a];
+  return changed;
+}
+export function cameraPreset(
+  s: InputSettings,
+  camera: InputSettings['camera'],
+  reset = false,
+): InputSettings {
+  if (!reset && camera === s.camera) return s;
+  const saved = reset ? undefined : s.otherCamera;
+  const defaults = cameraDefaults(camera);
   const keys = { ...s.keys };
-  for (const a of ['sample', 'rotate', ...slotActions] as const) keys[a] = defaults.keys[a];
-  const { menuModifier: _, eraseModifier: __, ...rest } = s;
+  for (const a of cameraKeys)
+    keys[a] = typeof saved?.keys?.[a] === 'string' ? saved.keys[a]! : defaults[a];
+  const changed = deviations(s, cameraKeys, cameraDefaults(s.camera));
+  const otherCamera = reset
+    ? s.otherCamera
+    : Object.keys(changed).length || s.sensitivity !== 1
+      ? { keys: changed, sensitivity: s.sensitivity }
+      : undefined;
   return {
-    ...rest,
+    ...s,
+    camera,
+    keys,
+    sensitivity: typeof saved?.sensitivity === 'number' ? saved.sensitivity : 1,
+    otherCamera,
+  };
+}
+export function buildPreset(
+  s: InputSettings,
+  build: InputSettings['build'],
+  reset = false,
+): InputSettings {
+  if (!reset && build === s.build) return s;
+  const saved = reset ? undefined : s.otherBuild;
+  const defaults = defaultInputSettings().keys;
+  const keys = { ...s.keys };
+  for (const a of buildingKeys)
+    keys[a] = typeof saved?.keys?.[a] === 'string' ? saved.keys[a]! : defaults[a];
+  const changed = deviations(s, buildingKeys, defaults);
+  const { primary, secondary, menuModifier, eraseModifier } = s;
+  const otherBuild = reset
+    ? s.otherBuild
+    : Object.keys(changed).length ||
+        primary !== (s.build === 'editor' ? 'tool' : 'erase') ||
+        secondary !== (s.build === 'editor' ? 'menu' : 'place') ||
+        menuModifier ||
+        eraseModifier
+      ? { keys: changed, primary, secondary, menuModifier, eraseModifier }
+      : undefined;
+  return {
+    ...s,
     keys,
     build,
-    primary: build === 'editor' ? 'tool' : 'erase',
-    secondary: build === 'editor' ? 'menu' : 'place',
+    otherBuild,
+    primary: saved?.primary ?? (build === 'editor' ? 'tool' : 'erase'),
+    secondary: saved?.secondary ?? (build === 'editor' ? 'menu' : 'place'),
+    menuModifier: saved?.menuModifier,
+    eraseModifier: saved?.eraseModifier,
   };
 }
 export const keyCode = (code: string) => (/^Shift(Left|Right)$/.test(code) ? 'Shift' : code);

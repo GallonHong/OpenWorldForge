@@ -5,7 +5,7 @@ import {
   type ViewportMenuProps,
 } from './input/InputSettingsDialog';
 import { useProjectDrafts, RecentDrafts } from './drafts/ProjectDrafts';
-import { ContextBar } from './editor/ContextBar';
+import { ContextBar, ToolBarHost } from './editor/ContextBar';
 import { useWorldFloor } from './world-browser/WorldFloor';
 import { EditorHistory } from './editor/history';
 import {
@@ -329,6 +329,7 @@ function App() {
   const [selected, choose] = useState<SceneId>('scene');
   const [hidden, hide] = useState<Set<PartId>>(new Set());
   const workspace = useWorkspace();
+  const [toolHost, setToolHost] = useState<HTMLDivElement | null>(null);
   const { visible: sidebar, toggle: toggleSidebar } = workspace;
   const [dialog, setDialog] = useState<DialogName>();
   const [extracted, setExtracted] = useState<Snapshot>();
@@ -1043,7 +1044,7 @@ function App() {
       edit.worldProject && edit.revision === 0 ? drafts.firstWrite : undefined,
     );
     if (data.edit && action.action !== 'undo' && action.action !== 'redo')
-      history.current.recorded(edit, data.edit);
+      history.current.recorded(edit, data.edit, action);
     if (action.action === 'hotbar') {
       setWorld({ ...world, data: { ...world.data, edit: data.edit! } });
       setNotice('槽 ' + (action.index + 1) + (action.record ? ' 已更新' : ' 已清空'));
@@ -2350,49 +2351,58 @@ function App() {
         inspector={
           world ? (
             terrainMode ? (
-              <TerrainPanel
-                capture={terrainCapture}
-                focusGroups={focusGroupIds}
-                run={run}
-                library={libraryStore.current ?? undefined}
-                data={world.data}
-                box={activeBox ?? undefined}
-                hit={block?.at}
-                initialPage={
-                  planSection === '地形'
-                    ? 'sculpt'
-                    : planSection === '生态'
-                      ? 'ecology'
-                      : 'procedural'
-                }
-                sourceLabel={edit ? '桌面 Rust 地形会话' : '网页模拟地形（非 IPC）'}
-                doc={activeTerrainDoc}
-                tool={terrainTool}
-                radius={terrainRadius}
-                strength={terrainStrength}
-                falloff={terrainFalloff}
-                flattenTarget={terrainFlattenTarget}
-                space={terrainSpace}
-                revision={edit ? edit.revision : webTerrainSnap.revision}
-                pending={activeTerrainPending}
-                canUndo={edit ? canUndo : webTerrainSnap.undo}
-                canRedo={edit ? canRedo : webTerrainSnap.redo}
-                conflict={edit?.warning ?? undefined}
-                busy={busy}
-                error={terrainError || loadError}
-                worldBounds={{ min: world.data.min, max: world.data.max }}
-                onToolChange={setTerrainTool}
-                onRadiusChange={setTerrainRadius}
-                onStrengthChange={setTerrainStrength}
-                onFalloffChange={setTerrainFalloff}
-                onFlattenTargetChange={setTerrainFlattenTarget}
-                onSpaceChange={setTerrainSpace}
-                onAction={handleTerrainAction}
-                onCommit={handleTerrainCommit}
-                onCancel={handleTerrainCancel}
-                onUndo={handleTerrainUndo}
-                onRedo={handleTerrainRedo}
-              />
+              <ToolBarHost.Provider
+                value={{
+                  host: toolHost,
+                  reveal: () => {
+                    if (!sidebar) toggleSidebar();
+                  },
+                }}
+              >
+                <TerrainPanel
+                  capture={terrainCapture}
+                  focusGroups={focusGroupIds}
+                  run={run}
+                  library={libraryStore.current ?? undefined}
+                  data={world.data}
+                  box={activeBox ?? undefined}
+                  hit={block?.at}
+                  initialPage={
+                    planSection === '地形'
+                      ? 'sculpt'
+                      : planSection === '生态'
+                        ? 'ecology'
+                        : 'procedural'
+                  }
+                  sourceLabel={edit ? '桌面 Rust 地形会话' : '网页模拟地形（非 IPC）'}
+                  doc={activeTerrainDoc}
+                  tool={terrainTool}
+                  radius={terrainRadius}
+                  strength={terrainStrength}
+                  falloff={terrainFalloff}
+                  flattenTarget={terrainFlattenTarget}
+                  space={terrainSpace}
+                  revision={edit ? edit.revision : webTerrainSnap.revision}
+                  pending={activeTerrainPending}
+                  canUndo={edit ? canUndo : webTerrainSnap.undo}
+                  canRedo={edit ? canRedo : webTerrainSnap.redo}
+                  conflict={edit?.warning ?? undefined}
+                  busy={busy}
+                  error={terrainError || loadError}
+                  worldBounds={{ min: world.data.min, max: world.data.max }}
+                  onToolChange={setTerrainTool}
+                  onRadiusChange={setTerrainRadius}
+                  onStrengthChange={setTerrainStrength}
+                  onFalloffChange={setTerrainFalloff}
+                  onFlattenTargetChange={setTerrainFlattenTarget}
+                  onSpaceChange={setTerrainSpace}
+                  onAction={handleTerrainAction}
+                  onCommit={handleTerrainCommit}
+                  onCancel={handleTerrainCancel}
+                  onUndo={handleTerrainUndo}
+                  onRedo={handleTerrainRedo}
+                />
+              </ToolBarHost.Provider>
             ) : (
               <BlockPanel
                 building={build.active}
@@ -2679,6 +2689,9 @@ function App() {
             />
           )}
           {edit?.worldProject && !overlay && floor.controls}
+          {edit && terrainMode && !overlay && !pending && (
+            <div ref={setToolHost} className="editor-tool-host" />
+          )}
           {edit &&
             !overlay &&
             !pending &&

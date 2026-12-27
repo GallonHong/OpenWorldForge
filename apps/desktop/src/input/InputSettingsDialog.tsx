@@ -39,7 +39,7 @@ export function InputSettingsDialog({ onClose }: { onClose: () => void }) {
     capture(undefined);
   }
   function resetFlight() {
-    const preset = cameraPreset(s, s.camera);
+    const preset = cameraPreset(s, s.camera, true);
     set({
       ...preset,
       sensitivity: 1,
@@ -148,7 +148,7 @@ export function InputSettingsDialog({ onClose }: { onClose: () => void }) {
               <strong>建造</strong>
               <button
                 onClick={() => {
-                  set(buildPreset(s, s.build));
+                  set(buildPreset(s, s.build, true));
                   report('');
                 }}
               >
@@ -164,7 +164,7 @@ export function InputSettingsDialog({ onClose }: { onClose: () => void }) {
                 MC 建造
               </button>
             </div>
-            <p>{buildHint(s)}。拖动右键只移动视角。</p>
+            <p>{buildHint(s)}。拖动右键只移动视角。切换飞行或建造预设会保留各自改键。</p>
             <div className="input-row">
               <label>
                 左键

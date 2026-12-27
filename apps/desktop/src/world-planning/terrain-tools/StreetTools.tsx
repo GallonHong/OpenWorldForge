@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState } from 'react';
+import { ToolActions } from '../../editor/ContextBar';
 import { Eye, Plus, Trash2 } from 'lucide-react';
 import { Foldout, ToolButton, Property } from '@owf/ui';
 import type { TerrainPanelProps } from '../../TerrainPanel';
@@ -179,6 +180,58 @@ function Controls({
   }
   return (
     <>
+      <ToolActions>
+        <label>
+          改宽度
+          <select
+            aria-label="任务栏路宽"
+            disabled={disabled}
+            value={draft.width}
+            onChange={(e) => setDraft({ ...draft, width: +e.target.value as 1 | 3 | 5 })}
+          >
+            {[1, 3, 5].map((n) => (
+              <option key={n} value={n}>
+                {n} 格
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="button"
+          disabled={disabled || draft.path.length < 2}
+          title="在主视口拖动已有拐点"
+          aria-pressed={vertex}
+          onClick={() => {
+            setMove(false);
+            setVertex(!vertex);
+          }}
+        >
+          改路线
+        </button>
+        <label data-secondary>
+          换预设
+          <select
+            aria-label="任务栏选路预设"
+            disabled={disabled || (zoned && layout === 'market')}
+            value={draft.style}
+            onChange={(e) => setDraft({ ...draft, style: e.target.value as StreetStyle })}
+          >
+            {Object.entries(styles).map(([key, label]) => (
+              <option value={key} key={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="button"
+          data-primary
+          disabled={disabled || !!error || !valid(draft.path)}
+          onClick={preview}
+        >
+          预览变化
+        </button>
+      </ToolActions>
       <Foldout label={zoned ? '街区范围' : old ? '调整当前街道' : '新建街道'}>
         {zoned && (
           <>

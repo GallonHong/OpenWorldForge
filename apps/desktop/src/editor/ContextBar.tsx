@@ -1,7 +1,26 @@
 import { GripVertical, RotateCcw } from 'lucide-react';
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { createPortal } from 'react-dom';
 import './editor.css';
 import './context-bar.css';
+
+// A docked or detached inspector owns the live tool draft. Render its controls
+// in the remaining main viewport without mirroring or reinitialising that draft.
+export const ToolBarHost = createContext<{ host: HTMLElement | null; reveal: () => void }>({
+  host: null,
+  reveal: () => {},
+});
+export function ToolActions({ children }: { children: ReactNode }) {
+  const { host } = useContext(ToolBarHost);
+  return host ? createPortal(<ContextBar>{children}</ContextBar>, host) : null;
+}
 
 type Position = [number, number];
 export function ContextBar({ children }: { children: ReactNode }) {

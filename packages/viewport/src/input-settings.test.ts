@@ -30,6 +30,38 @@ describe('independent viewport profiles', () => {
     expect(cameraPreset(ue, 'mc')).toEqual(mc);
     expect(keyCode('ShiftRight')).toBe('Shift');
   });
+  it('recalls independent bindings, mouse modifiers and camera sensitivity after reloading', () => {
+    const initial = defaultInputSettings();
+    initial.keys.up = 'KeyU';
+    initial.keys.rotate = 'KeyJ';
+    initial.sensitivity = 1.5;
+    initial.eraseModifier = 'Ctrl';
+    const alt = buildPreset(cameraPreset(initial, 'ue'), 'mc');
+    alt.keys.up = 'KeyM';
+    alt.keys.sample = 'KeyO';
+    alt.menuModifier = 'Alt';
+    expect(inputConflict(alt)).toBeUndefined();
+    const restored = buildPreset(cameraPreset(JSON.parse(JSON.stringify(alt)), 'mc'), 'editor');
+    expect(restored.keys).toEqual(initial.keys);
+    expect(restored.sensitivity).toBe(1.5);
+    expect(restored.eraseModifier).toBe('Ctrl');
+    expect(cameraPreset(restored, 'mc')).toBe(restored);
+    expect(buildPreset(restored, 'editor')).toBe(restored);
+    const reset = buildPreset(cameraPreset(restored, 'mc', true), 'editor', true);
+    expect(reset.keys).toEqual(defaultInputSettings().keys);
+    expect(reset.eraseModifier).toBeUndefined();
+    const reloaded = cameraPreset(buildPreset(reset, 'mc'), 'ue');
+    expect(reloaded.keys).toEqual(alt.keys);
+    expect(reloaded.menuModifier).toBe('Alt');
+  });
+  it('checks for actual binding conflicts when switching active profiles', () => {
+    const start = defaultInputSettings();
+    start.keys.up = 'KeyJ';
+    const ue = cameraPreset(start, 'ue');
+    ue.keys.rotate = 'KeyJ';
+    expect(inputConflict(ue)).toBeUndefined();
+    expect(inputConflict(cameraPreset(ue, 'mc'))).toContain('上升 与旋转方块');
+  });
   it('blocks ambiguous keys before persistence and publishes a complete valid snapshot on change', () => {
     const storage = { setItem: vi.fn() };
     vi.stubGlobal('localStorage', storage);
