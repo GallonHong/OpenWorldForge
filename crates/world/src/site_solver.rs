@@ -3,6 +3,7 @@
 //! Commit must recheck the revision, all guards and the combined asset patch.
 mod foundation;
 mod routing;
+pub mod walk;
 
 use crate::{
     instances::AssetRef,
