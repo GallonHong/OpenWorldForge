@@ -9,6 +9,7 @@ use owf_world::{
 use std::collections::BTreeMap;
 
 type Xz = [i32; 2];
+pub(super) mod window;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -274,23 +275,23 @@ pub(super) fn validate(doc: &TerrainDocument) -> Result<()> {
         }
         saved.tree.shape()?;
     }
-    scope(doc)?;
-    Ok(())
+    window::valid(doc)
 }
 
 fn scope(doc: &TerrainDocument) -> Result<Option<[i32; 4]>> {
+    scope_of(&doc.areas, &doc.pins, &doc.saplings)
+}
+fn scope_of(areas: &[Area], pins: &[Xz], saplings: &[Sapling]) -> Result<Option<[i32; 4]>> {
     let mut pad = 1;
-    for tree in doc
-        .areas
+    for tree in areas
         .iter()
         .filter_map(|a| a.tree.as_ref())
-        .chain(doc.saplings.iter().map(|a| &a.tree))
+        .chain(saplings.iter().map(|a| &a.tree))
     {
         pad = pad.max(tree.shape()?.radius);
     }
     let mut bounds = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
-    for p in doc
-        .areas
+    for p in areas
         .iter()
         .flat_map(|a| {
             a.outline
@@ -298,7 +299,7 @@ fn scope(doc: &TerrainDocument) -> Result<Option<[i32; 4]>> {
                 .copied()
                 .chain(a.painted.iter().map(|p| [p[0], p[1]]))
         })
-        .chain(doc.pins.iter().copied())
+        .chain(pins.iter().copied())
     {
         for i in 0..2 {
             if p[i].unsigned_abs() > 30_000_001 {
@@ -314,9 +315,8 @@ fn scope(doc: &TerrainDocument) -> Result<Option<[i32; 4]>> {
     // Include the crown of boundary trees, but not the empty column beyond
     // the right/bottom polygon edge unless a pin actually uses that column.
     for i in 0..2 {
-        if !doc.pins.iter().any(|p| p[i] + pad == bounds[i + 2])
-            && !doc
-                .areas
+        if !pins.iter().any(|p| p[i] + pad == bounds[i + 2])
+            && !areas
                 .iter()
                 .any(|a| a.painted.iter().any(|p| p[i] + pad == bounds[i + 2]))
         {
@@ -347,12 +347,7 @@ pub(super) fn needed(
     if old.areas != new.areas || old.pins != new.pins || old.saplings != new.saplings {
         return Ok(true);
     }
-    let Some([l, t, r, b]) = scope(old)? else {
-        return Ok(false);
-    };
-    Ok(regions
-        .iter()
-        .any(|[x, z, u, v]| *x <= r + 1 && *z <= b + 1 && *u >= l - 1 && *v >= t - 1))
+    window::relevant(old, regions)
 }
 
 fn shift(s: Surface, dy: i32) -> std::result::Result<Surface, ToolError> {
@@ -496,6 +491,13 @@ impl Field {
         }
     }
     pub(super) fn build(
+        doc: &TerrainDocument,
+        ops: &[LayerOp],
+        base: &Volume,
+    ) -> std::result::Result<Self, String> {
+        window::build(doc, ops, base)
+    }
+    fn sample(
         doc: &TerrainDocument,
         ops: &[LayerOp],
         base: &Volume,

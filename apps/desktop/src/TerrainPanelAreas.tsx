@@ -2,6 +2,7 @@ import { useContext, useLayoutEffect, useRef, useState } from 'react';
 import { ToolActions, ToolBarHost } from './editor/ContextBar';
 import { nearest } from '../../../packages/client/src/terrain-handles';
 import { TreePicker } from './world-planning/terrain-tools/TreePicker';
+import { AreaCoordinates } from './world-planning/terrain-tools/AreaCoordinates';
 import type { TreeAsset, AssetLibraryStore } from '@owf/client';
 import { Eye, Plus, Trash2, Trees } from 'lucide-react';
 import { Foldout, Property, ToolButton } from '@owf/ui';
@@ -496,6 +497,18 @@ function AreaControls({
                 ? '轮廓需要 3 至 256 个拐点，请重新圈选'
                 : `${ring.length} 个拐点 · X ${ring[0]![0]} / Z ${ring[0]![1]}`}
         </p>
+        <AreaCoordinates
+          key={id ?? 'new'}
+          disabled={disabled}
+          ring={ring}
+          choose={(outline) => {
+            setRing(outline);
+            setPoint(undefined);
+            setHandle(undefined);
+            setMoving(false);
+            setMode('outline');
+          }}
+        />
         <Property label="名称">
           <input
             className="terrain-input"
@@ -535,8 +548,10 @@ function AreaControls({
           )}
         </div>
         <p className="terrain-hint">
-          有方块变化时先预览再应用。仅保存范围时直接记入撤销记录。区域与手种树合计跨度不超过 126
-          格。
+          有方块变化时先预览再应用。仅保存范围时直接记入撤销记录。
+          {data.edit.worldProject
+            ? '请让要修改的区域与树冠完整落在当前窗口内。远处独立区域会保留，可返回原处精修。'
+            : '区域与手种树合计跨度不超过 126 格。'}
         </p>
       </Foldout>
       <Foldout label={`已有区域 · ${areas.length}`}>

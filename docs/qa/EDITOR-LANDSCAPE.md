@@ -129,3 +129,25 @@ pnpm exec tsc --noEmit --pretty false
 - 抬高一侧引道两格，纵断面跟随新岸坡，桥面标高、水面和通行净空不变。一次撤销恢复地形和道路。将山直接移向桥下范围时整笔拒绝。
 - 水位不齐、桥下遮挡、桥面已有结构、单岸长度不足、斜桥和水面宽度不完整均拒绝。跨水模式不建桥墩，不覆盖河道，尚未支持斜向、多汊河和多桥拼接。
 - `tests/editor-landscape-flow.ts` 的 `verifyEditorBridgeFlow` 是独立合成蓝图桌面流程，先检查店铺踏步，再建桥和改线。此节只记录已实际运行的引擎与客户端用例，新增桌面流程另由集成验收。
+
+## W06b 真实格式完整世界与异地林区
+
+`tests/editor-landmass-fixtures.ts` 生成两个独立目录。Java 使用压缩 `level.dat` 和带区块坐标、调色板、压缩记录、扇区表的 Anvil 区域文件。基岩使用小端 `level.dat`、CURRENT、MANIFEST 及校验过的 LevelDB 日志。两者均含 21 个区块，地表 Y=70，设有一座木仓库和地下一条双格高空道。坐标与全部方块均为本测试构造，不需要用户游戏存档，没有启动游戏。
+
+```powershell
+pnpm exec vitest run tests/editor-landmass-fixtures.test.ts packages/client/src/voxels.test.ts
+$env:OWF_LANDMASS_FIXTURES = (Get-ChildItem -LiteralPath target -Directory -Filter 'landmass-fixtures-*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+cargo test --locked -p owf-session --test landmass_world -- --ignored
+cargo test --locked -p owf-session --test editor_landscape --test editor_street --test terrain_contract --test world_edit
+cargo clippy --locked -p owf-session --test landmass_world
+pnpm exec tsc --noEmit --pretty false
+```
+
+两个存档回放、55 项编辑回归、7 项夹具及客户端校验均通过，聚焦 Clippy 与 TypeScript 通过。原生回放从文件抽取真实区块记录与数据库，经 `Browser::open`、`window`、`editable_window` 和 `Editor::world_window` 进入编辑流程。重开时释放浏览器，只用工程字节。
+
+- **保护与取消。** 仓库 X=-11、Z=-11，地下空道 X=22、Z=17，当前窗口以外的 X=32 都拒绝施工并保留坐标。未应用山脉预览时取消，导出工程字节与预览前完全一致。把窗口横移一个区块，进入只看得到半片林区的位置，再尝试删除完整林区，原工程保持不变。
+- **远处独立区域。** 在 X=0 附近跨区块建立山、林、湖、山脊及可改线街道，去 X=128 新建第二片林区并落笔。旧实现将两地之间的空白也计入 126 格预算。现在只计算当前窗口内的相关区域，保留全工程编号、层次与树木归属。对原地林区与远地林区分别疏林，逐格核实另一侧内容没变。位置锁、未知页、旧址与新址的保护检查继续生效。
+- **离线重开。** 另存后离线重开改林木密度、山脊坡宽，再让新山体接触现有街道。再次另存、离线重开，撤销和重做分别对比地形文档、街道报告和逐格更改。改线后还能回到另一处备份窗口撤销并精修远林。
+- **桌面实测。** 在已构建的桌面应用运行 `pnpm exec playwright test --project=desktop --workers=1 -g "landmass saved world"`。首轮 ship6 因客户端误拒绝零候选的冲突提示而失败。增加显式拒绝标记后，ship7b 的 Java 与基岩均通过。两套皆从「浏览完整世界」选择目录，演练未读边界、圈山取消、创建山林湖、画脊拉峰、建街改线、地图跳转 128 格、落笔返回和「另存工程」。从小屋打开独立工程后复核两个备份位置，离线疏林与改线再撤销。源文件和另存工程在后续编辑中未被改写。第二片异地林区、半片林区拒绝和二次联合重开由原生回放覆盖。
+
+当前单次编辑窗口仍为 3×3 区块。一个连续区域、移动前后的范围及树冠必须在当前完整窗口内，缺页时要求返回原区域或补读。没有扩大全图读取，也没有将未观测范围当作空气。此处验证的是 OWF 完整存档读入与工程重开，没有验证游戏客户端载入或对原存档回写。

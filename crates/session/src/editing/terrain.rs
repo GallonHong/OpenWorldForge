@@ -1284,6 +1284,9 @@ fn plan(
     let mut before = areas::Field::default();
     let mut after = areas::Field::default();
     if with_areas {
+        if let Err(reason) = areas::window::changes(current_doc, &next_doc, base) {
+            return Ok(TerrainPlanResult::Conflict(reason));
+        }
         before = match areas::Field::build(current_doc, &ops_before, base) {
             Ok(field) => field,
             Err(reason) => return Ok(TerrainPlanResult::Conflict(reason)),
