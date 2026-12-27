@@ -40,6 +40,7 @@ function DistrictSession({ world, run, busy, error, onExample }: DistrictHostPro
     edit ? new DistrictRequests(edit.token, edit.revision) : null,
   );
   const [report, setReport] = useState<DistrictGraphReport | null>(null);
+  const [queued, setQueued] = useState(true);
   const [running, setRunning] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [failure, setFailure] = useState('');
@@ -60,6 +61,7 @@ function DistrictSession({ world, run, busy, error, onExample }: DistrictHostPro
 
   function invalidate(message = '') {
     const turn = ++serial.current;
+    setQueued(false);
     setRunning(false);
     setFailure('');
     setReport(null);
@@ -104,11 +106,24 @@ function DistrictSession({ world, run, busy, error, onExample }: DistrictHostPro
     (world.data.source === 'schem' || /\.(?:schem|owfedit)$/i.test(world.input.name) || !!initial);
   const invalid = initial && !validGraphSettings(initial);
   const message = failure || (dismissed !== error ? error : undefined);
+  // Only request a report. The user still owns preview and commit. Cancel the
+  // timer on unmount, explicit run, cancellation or another parameter edit.
+  useEffect(() => {
+    if (!queued || busy || submitting || !supported || invalid || !requests) return;
+    const turn = serial.current;
+    const timer = window.setTimeout(
+      () => {
+        if (turn === serial.current) void evaluate();
+      },
+      settings === (initial ?? DEFAULT_DISTRICT_SETTINGS) ? 0 : 180,
+    );
+    return () => window.clearTimeout(timer);
+  }, [queued, busy, submitting, supported, invalid, requests, settings, initial]);
   return (
     <div className="dg-runtime">
       <div className="dg-source">
         <strong title={world.input.name}>{world.input.name}</strong>
-        <span>仅支持河湾街区示例及其工程副本，运行时核对场景。</span>
+        <span>适用于河湾街区示例和它的工程副本。调整参数后自动计算。</span>
         <ToolButton
           icon={FolderOpen}
           label="打开河湾街区示例"
@@ -131,12 +146,13 @@ function DistrictSession({ world, run, busy, error, onExample }: DistrictHostPro
           settings={settings}
           report={report}
           busy={busy || submitting}
-          running={running}
+          running={running || queued}
           error={message}
           staleBanner={notice}
           onChange={(next) => {
             invalidate();
             setSettings(next);
+            setQueued(true);
           }}
           onRun={() => void evaluate()}
           onPreview={() => void preview()}

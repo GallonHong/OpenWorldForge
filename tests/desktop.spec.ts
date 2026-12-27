@@ -2647,6 +2647,10 @@ test('P1-28 an actual district replans, restores old ownership and reopens', asy
     await page.getByRole('menuitem', { name: '街区示例 · 河湾街区' }).click();
     const d = page.getByRole('dialog');
     await expect(b('运行生成图')).toBeEnabled({ timeout: 15000 });
+    await expect(d).toContainText('变化 2112 格', { timeout: 15000 });
+    await expect(d.locator('.district-nodes')).toBeVisible();
+    await expect(page.getByText('工作副本 · r0')).toBeVisible();
+    await expect(b('预览变化')).toBeEnabled();
     const calc = async (n: number) => {
       await b('运行生成图').click();
       await expect(d).toContainText('变化 ' + n + ' 格', { timeout: 15000 });
@@ -2659,9 +2663,14 @@ test('P1-28 an actual district replans, restores old ownership and reopens', asy
       await expect(b('应用修改')).toHaveCount(0);
     };
     await f('缩短引道').check();
+    await expect(d).toContainText('北侧引道不足', { timeout: 15000 });
+    await expect(b('预览变化')).toBeDisabled();
+    await b('清除结果').click();
+    await expect(d).toContainText('可以重新运行');
+    await expect(d.locator('.district-nodes')).toHaveCount(0);
+    await expect(b('预览变化')).toBeDisabled();
     await b('运行生成图').click();
     await expect(d).toContainText('北侧引道不足');
-    await expect(b('预览变化')).toBeDisabled();
     await f('缩短引道').uncheck();
     await calc(2112);
     await expect(d).toContainText('A-south');
@@ -2699,6 +2708,7 @@ test('P1-28 an actual district replans, restores old ownership and reopens', asy
     await expect(page.getByText('工作副本 · r3')).toBeVisible();
     await b('街区生成图').click();
     await expect(b('道路东移 +12')).toHaveAttribute('aria-pressed', 'true');
+    await expect(d).toContainText('变化 0 格', { timeout: 15000 });
     await b('运行生成图').click();
     await expect(d).toContainText('变化 0 格');
     await expect(b('预览变化')).toBeDisabled();

@@ -234,13 +234,17 @@ export function DistrictGraphWorkbench(props: DistrictGraphWorkbenchProps) {
         <div className="dg-empty" role="status">
           <GitBranch aria-hidden="true" />
           {runtime?.busy || runtime?.running
-            ? '正在求值并检查冲突…'
-            : '选择生成参数后运行，查看节点依赖和逐格差异。'}
+            ? '正在计算街区布局，检查道路、桥梁和地块…'
+            : runtime?.error
+              ? '未生成街区。请查看上方提示，调整参数或打开河湾街区示例。'
+              : '调整上方参数或点击「运行生成图」查看街区布局变化。'}
         </div>
       )}
       <div className="dg-row dg-actions">
         <span className="dg-muted">
-          {report && !report.ok ? '方案被阻断，未写入场景。' : '运行只生成报告，预览后另行确认。'}
+          {report && !report.ok
+            ? '方案有冲突，场景未改变。'
+            : '计算只显示结果。预览并应用后才会修改场景。'}
         </span>
         {runtime && (
           <>
@@ -272,7 +276,12 @@ export function DistrictGraphWorkbench(props: DistrictGraphWorkbenchProps) {
             <ToolButton icon={RotateCcw} label="回退快照" onClick={legacy.onRollback} />
           </>
         )}
-        <ToolButton icon={X} label="取消预览" disabled={runtime?.busy} onClick={props.onCancel} />
+        <ToolButton
+          icon={X}
+          label={runtime ? (runtime.running ? '取消计算' : '清除结果') : '取消预览'}
+          disabled={runtime?.busy || (!!runtime && !runtime.running && !report)}
+          onClick={props.onCancel}
+        />
       </div>
     </div>
   );
