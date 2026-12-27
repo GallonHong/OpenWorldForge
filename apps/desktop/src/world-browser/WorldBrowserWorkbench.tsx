@@ -48,6 +48,7 @@ export interface WorldBrowserWorkbenchProps {
   dimensions: readonly string[];
   spawn: Pair;
   center: Pair;
+  mapScale?: number;
   tiles: readonly MapTile[];
   mode: Mode;
   busy: boolean;
@@ -479,6 +480,7 @@ function WorldBrowser({
   dimensions,
   spawn,
   center,
+  mapScale,
   tiles,
   mode,
   busy,
@@ -491,6 +493,10 @@ function WorldBrowser({
   onClose,
 }: WorldBrowserWorkbenchProps) {
   const [zoom, setZoom] = useState(3);
+  useLayoutEffect(() => {
+    if (mapScale !== undefined && mapScale > 0)
+      setZoom(Math.min(4, Math.max(-17, Math.log2(mapScale))));
+  }, [mapScale]);
   const changeZoom = useCallback(
     (delta: number) => setZoom((z) => Math.max(-17, Math.min(4, z + delta))),
     [],

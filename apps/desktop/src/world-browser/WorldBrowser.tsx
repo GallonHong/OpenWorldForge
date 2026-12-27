@@ -35,7 +35,14 @@ import type { MapEntry } from './WorldBrowserWorkbench';
 import { legend, clamp, type MapTile } from './overview';
 
 type Mode = 'map' | '3d';
-type Loaded = { session: DesktopWorld; view: BrowserView; mode: Mode; entry?: MapEntry };
+type Loaded = {
+  session: DesktopWorld;
+  view: BrowserView;
+  mode: Mode;
+  entry?: MapEntry;
+  mapAt?: [number, number];
+  mapScale?: number;
+};
 const raster = new WeakMap<BrowserTile, MapTile>();
 function mapTile(tile: BrowserTile) {
   const saved = raster.get(tile);
@@ -130,7 +137,19 @@ export function WorldBrowser({
       if (host.blocked || opening.current) return;
       cancel();
       setError('');
-      setLoaded({ ...loaded, mode: 'map' });
+      const camera = host.viewer?.cameraFrame();
+      // Keep the returned map transform separate from the last verified
+      // editor window. Panning the camera never promotes unloaded chunks.
+      const top = !!editMode && camera?.view === 'top';
+      const mapAt: [number, number] | undefined = top
+        ? [clamp(camera.target[0] - 0.5), clamp(camera.target[2] - 0.5)]
+        : undefined;
+      setLoaded({
+        ...loaded,
+        mode: 'map',
+        mapAt,
+        mapScale: top ? host.viewer?.worldFrame().pixelsPerBlock : undefined,
+      });
       host.changeMode('map', loaded.session.source.descriptor.displayName, readOnly);
     };
     return () => {
@@ -523,7 +542,8 @@ export function WorldBrowser({
           regions={regions}
           dimensions={dimensions}
           spawn={spawn}
-          center={view.center}
+          center={loaded.mapAt ?? view.center}
+          mapScale={loaded.mapScale}
           tiles={tiles}
           mode={mode}
           busy={!!progress}
@@ -548,7 +568,7 @@ export function WorldBrowser({
               setError('');
               setLoaded({ ...loaded, mode: 'map' });
               host?.changeMode('map', descriptor.displayName);
-            } else if (mode !== '3d') void load(null, ...view.center, '3d');
+            } else if (mode !== '3d') void load(null, ...(loaded.mapAt ?? view.center), '3d');
           }}
         />
         {activeEdit && (

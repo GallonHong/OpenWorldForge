@@ -103,7 +103,10 @@ export function useWorldHorizon(
         !showMap?.current
       )
         return;
-      if (viewer!.cameraFrame().view !== 'top' || !viewer!.worldFrame().atZoomLimit) return;
+      // The overhead map can display up to 16 CSS pixels per block. Its
+      // transition cannot depend on the much wider oblique skyline limit.
+      const { atZoomLimit, pixelsPerBlock } = viewer!.worldFrame();
+      if (viewer!.cameraFrame().view !== 'top' || (!atZoomLimit && pixelsPerBlock > 16.01)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       showMap.current();
