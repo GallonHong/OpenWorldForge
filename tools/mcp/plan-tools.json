@@ -1,7 +1,9 @@
 {
   "plan_context": {
     "description": "先查询草稿修订、授权、种子、分区、道路和已绑定素材版本。用 plan_inspect 看街巷等级与设施统计，plan_places 看实际选址，plan_routes 比较高差与挖填。无世界写权限。",
-    "args": {}
+    "args": {
+      "textOnly": "planToggle?"
+    }
   },
   "plan_inspect": {
     "description": "只读检查草稿或 previewId 候选。返回分级道路、地块、入口、码头与生活设施统计、冲突和保护摘要。offset 从 0 开始，详情用 plan_places 或 plan_routes。",
@@ -18,7 +20,9 @@
     "args": {
       "batchId": "id",
       "revision": "revision",
-      "previewId": "id?"
+      "previewId": "id?",
+      "textOnly": "planToggle?",
+      "requestId": "id?"
     }
   },
   "plan_style": {
@@ -33,7 +37,9 @@
       "lotWidth": "planLot?",
       "depth": "planLot?",
       "paving": "planPaving?",
-      "landmarks": "planToggle?"
+      "landmarks": "planToggle?",
+      "textOnly": "planToggle?",
+      "requestId": "id?"
     }
   },
   "plan_mainline": {
@@ -44,7 +50,9 @@
       "previewId": "id?",
       "streetId": "planId",
       "width": "planWidth",
-      "points": "planLine"
+      "points": "planLine",
+      "textOnly": "planToggle?",
+      "requestId": "id?"
     }
   },
   "plan_landscape": {
@@ -57,7 +65,9 @@
       "height": "planHeight?",
       "density": "planDensity?",
       "waterLevel": "planLevel?",
-      "depth": "planDepth?"
+      "depth": "planDepth?",
+      "textOnly": "planToggle?",
+      "requestId": "id?"
     }
   },
   "plan_apply": {
@@ -93,7 +103,9 @@
       "revision": "revision",
       "previewId": "id?",
       "lotId": "planLotId",
-      "action": "planLotAction"
+      "action": "planLotAction",
+      "textOnly": "planToggle?",
+      "requestId": "id?"
     }
   },
   "plan_asset": {
@@ -132,6 +144,78 @@
       "order": "id?",
       "offset": "offset?",
       "limit": "limit?"
+    }
+  },
+  "plan_observe": {
+    "description": "独立草稿取景，不移动玩家。view 选 top 全图、roads 道路分级、trips 预计行程、unreachable 冲突、section 指定 sliceY 的实际剖面、iso 轴测、walk 行人视角。中心 centerX/Z 为 -64..63，span 为 8..128 偶数。walk 需中心、脚下 sliceY 和 heading（north/east/south/west）。textOnly 仅回标记。看候选需传 previewId。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "previewId": "id?",
+      "view": "id?",
+      "centerX": "coordinate?",
+      "centerZ": "coordinate?",
+      "span": "planId?",
+      "sliceY": "coordinate?",
+      "heading": "id?",
+      "textOnly": "planToggle?"
+    }
+  },
+  "plan_locate": {
+    "description": "按当前帧左上角起算的像素反查。标记是投影，和命中方块分列。歧义须用 section 在对应高度重新定位。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "previewId": "id?",
+      "frameId": "id",
+      "x": "pixel",
+      "y": "pixel"
+    }
+  },
+  "plan_relation": {
+    "description": "针对当前帧中已有联合建筑提出连接，relation 选 lowerPier 下门接码头、upperStreet 上门接街、outdoor 室外替代、facePlaza 朝广场、freightOutside 货运绕行。货运可指定 entranceId 及 side=north/east/south/west。不能解除保护或批准改墙。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "previewId": "id?",
+      "opId": "id",
+      "frameId": "id",
+      "objectId": "id",
+      "regionId": "planId",
+      "textOnly": "planToggle?",
+      "relation": "id",
+      "required": "planToggle",
+      "entranceId": "id?",
+      "side": "id?"
+    }
+  },
+  "plan_adjust": {
+    "description": "局部预览，同一帧内指定建筑。facing 用 north/east/south/west，state 可选 open/closed/removed（正常、关闭穿楼、移除），可给 anchorX 和 anchorZ。只调未锁定对象，保留手绘路，按原视角复查。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "previewId": "id?",
+      "opId": "id",
+      "frameId": "id",
+      "objectId": "id",
+      "regionId": "planId",
+      "textOnly": "planToggle?",
+      "facing": "id?",
+      "state": "id?",
+      "anchorX": "coordinate?",
+      "anchorZ": "coordinate?"
+    }
+  },
+  "plan_choose": {
+    "description": "按当前联合选址 digest 和候选 alternativeId 重新校验备选及全部依赖，仅全窗授权可请求。",
+    "args": {
+      "batchId": "id",
+      "revision": "revision",
+      "previewId": "id?",
+      "opId": "id",
+      "digest": "id",
+      "alternativeId": "id",
+      "textOnly": "planToggle?"
     }
   }
 }

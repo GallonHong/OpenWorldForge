@@ -49,61 +49,7 @@ function Raster({ preview, stats }: { preview: PlanPreview; stats: ReturnType<ty
   const ref = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const ctx = ref.current!.getContext('2d')!;
-    const range = Math.max(1, stats.max - stats.min);
-    const cityRoads = new Set(
-      preview.city?.roadCells.map(([x, z]) => (z + EDGE) * SIZE + x + EDGE),
-    );
-    const pinned = new Set(preview.nature?.pinned),
-      reeds = new Set(preview.nature?.reeds),
-      footprint = new Set(preview.nature?.footprint);
-    preview.columns.forEach(([height, level, tree, reserve, leak], i) => {
-      const x = (i % SIZE) * 6,
-        y = Math.floor(i / SIZE) * 6;
-      const band = Math.round(((palette.length - 1) * (height - stats.min)) / range);
-      const material = preview.materials?.[i];
-      ctx.fillStyle =
-        level !== null ? waterColor : material ? surfaceMaterials[material][1] : palette[band]!;
-      ctx.fillRect(x, y, 6, 6);
-      if (footprint.has(i)) {
-        ctx.fillStyle = '#ffb36590';
-        ctx.fillRect(x, y, 6, 6);
-      }
-      if (reserve && !preview.city) {
-        ctx.fillStyle = reserveColor;
-        for (let j = 0; j < 6; j++) ctx.fillRect(x + j, y + 5 - j, 1, 2);
-      }
-      if (preview.roads?.[i] && !cityRoads.has(i)) {
-        ctx.fillStyle = roadColor;
-        ctx.fillRect(x, y + 1, 6, 4);
-      }
-      const detail = preview.details?.[i];
-      if (detail) {
-        ctx.fillStyle = detail === 'plant' ? plantColor : decorationColor;
-        if (detail === 'plant') {
-          ctx.fillRect(x + 2, y + 1, 2, 4);
-          ctx.fillRect(x + 1, y + 2, 4, 2);
-        } else ctx.fillRect(x + 1, y + 1, 4, 3);
-      }
-      if (tree) {
-        ctx.fillStyle = treeColor;
-        ctx.fillRect(x + 1, y + 1, 4, 4);
-      }
-      if (reeds.has(i)) {
-        ctx.fillStyle = '#c8e675';
-        ctx.fillRect(x + 1, y + 1, 2, 4);
-        ctx.fillRect(x + 4, y, 1, 5);
-      }
-      if (pinned.has(i)) {
-        ctx.fillStyle = '#ffcf49';
-        ctx.beginPath();
-        ctx.arc(x + 3, y + 3, 2.6, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      if (leak) {
-        ctx.fillStyle = leakColor;
-        ctx.fillRect(x, y, 6, 6);
-      }
-    });
+    paintPlan(ctx, preview, stats);
   }, [preview, stats]);
   return <canvas ref={ref} width={SIZE * 6} height={SIZE * 6} aria-hidden="true" />;
 }
@@ -493,4 +439,64 @@ export function PlanMap({
       )}
     </div>
   );
+}
+
+export function paintPlan(
+  ctx: CanvasRenderingContext2D,
+  preview: PlanPreview,
+  stats = summarize(preview),
+) {
+  const range = Math.max(1, stats.max - stats.min);
+  const cityRoads = new Set(preview.city?.roadCells.map(([x, z]) => (z + EDGE) * SIZE + x + EDGE));
+  const pinned = new Set(preview.nature?.pinned),
+    reeds = new Set(preview.nature?.reeds),
+    footprint = new Set(preview.nature?.footprint);
+  preview.columns.forEach(([height, level, tree, reserve, leak], i) => {
+    const x = (i % SIZE) * 6,
+      y = Math.floor(i / SIZE) * 6;
+    const band = Math.round(((palette.length - 1) * (height - stats.min)) / range);
+    const material = preview.materials?.[i];
+    ctx.fillStyle =
+      level !== null ? waterColor : material ? surfaceMaterials[material][1] : palette[band]!;
+    ctx.fillRect(x, y, 6, 6);
+    if (footprint.has(i)) {
+      ctx.fillStyle = '#ffb36590';
+      ctx.fillRect(x, y, 6, 6);
+    }
+    if (reserve && !preview.city) {
+      ctx.fillStyle = reserveColor;
+      for (let j = 0; j < 6; j++) ctx.fillRect(x + j, y + 5 - j, 1, 2);
+    }
+    if (preview.roads?.[i] && !cityRoads.has(i)) {
+      ctx.fillStyle = roadColor;
+      ctx.fillRect(x, y + 1, 6, 4);
+    }
+    const detail = preview.details?.[i];
+    if (detail) {
+      ctx.fillStyle = detail === 'plant' ? plantColor : decorationColor;
+      if (detail === 'plant') {
+        ctx.fillRect(x + 2, y + 1, 2, 4);
+        ctx.fillRect(x + 1, y + 2, 4, 2);
+      } else ctx.fillRect(x + 1, y + 1, 4, 3);
+    }
+    if (tree) {
+      ctx.fillStyle = treeColor;
+      ctx.fillRect(x + 1, y + 1, 4, 4);
+    }
+    if (reeds.has(i)) {
+      ctx.fillStyle = '#c8e675';
+      ctx.fillRect(x + 1, y + 1, 2, 4);
+      ctx.fillRect(x + 4, y, 1, 5);
+    }
+    if (pinned.has(i)) {
+      ctx.fillStyle = '#ffcf49';
+      ctx.beginPath();
+      ctx.arc(x + 3, y + 3, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (leak) {
+      ctx.fillStyle = leakColor;
+      ctx.fillRect(x, y, 6, 6);
+    }
+  });
 }

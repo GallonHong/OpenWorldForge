@@ -445,6 +445,11 @@ test('planning discovery keeps the desktop transport but rejects other domains a
             'plan_asset',
             'plan_lot',
             'plan_places',
+            'plan_observe',
+            'plan_locate',
+            'plan_adjust',
+            'plan_relation',
+            'plan_choose',
           ].every((n) => names.includes(n)),
         );
         assert.ok(names.every((n) => n.startsWith('plan_')));
@@ -474,6 +479,24 @@ test('planning discovery keeps the desktop transport but rejects other domains a
           ['plan_places', { ...places, kind: 'house' }],
           ['plan_places', { ...places, limit: 101 }],
           ['plan_places', { ...places, apply: true }],
+          ['plan_observe', { ...base, view: 'section', sliceY: 0, token: 'no' }],
+          [
+            'plan_adjust',
+            { ...base, frameId: 'f', opId: 'x', objectId: 'a', regionId: 1, approvals: [] },
+          ],
+          [
+            'plan_relation',
+            {
+              ...base,
+              frameId: 'f',
+              opId: 'x',
+              objectId: 'a',
+              regionId: 1,
+              required: true,
+              relation: 'outdoor',
+              confirmations: [],
+            },
+          ],
           ['plan_mainline', { ...route, width: 4 }],
           [
             'plan_mainline',

@@ -93,11 +93,19 @@ export function context(doc: PlanDocument) {
         size,
         entrance,
       })),
+      joint: city.joint && {
+        program: city.joint.program,
+        relations: city.joint.relations,
+        protected: city.joint.protected,
+      },
       omitted: city.omit ?? [],
       pinned: city.pins?.map((pin) => pin.lotId) ?? [],
     },
     actions: city
       ? [
+          'plan_observe',
+          'plan_locate',
+          ...(city.joint ? ['plan_adjust', 'plan_relation', 'plan_choose'] : []),
           'plan_style',
           'plan_mainline',
           'plan_lot',
@@ -106,7 +114,7 @@ export function context(doc: PlanDocument) {
           'plan_routes',
           'plan_landscape',
         ]
-      : ['plan_landscape'],
+      : ['plan_landscape', 'plan_observe', 'plan_locate'],
   };
 }
 

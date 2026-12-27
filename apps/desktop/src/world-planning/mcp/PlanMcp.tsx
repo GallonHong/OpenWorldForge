@@ -123,7 +123,7 @@ export function PlanMcp(props: PlanPanel) {
           <ToolButton icon={X} label="关闭授权面板" onClick={() => dialog.current?.close()} />
         </div>
         <p>
-          仅向持有临时密钥的本机客户端开放这份草稿的全图摘要、已绑定素材编号和预览。不会保存草稿或改写世界。
+          仅向持有临时密钥的本机客户端开放这份草稿的全图摘要、已绑定素材编号和带坐标的局部取景（含室内剖面）。首次和调整后可自动返图。不会批准室内改造、保存草稿或改写世界。
         </p>
         <label>
           <input

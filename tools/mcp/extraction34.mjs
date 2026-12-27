@@ -20,7 +20,7 @@ const serverInfo = {
 };
 const capabilities = { tools: { listChanged: false } };
 const instructions = planning
-  ? '先调 plan_context，按真实编号请求分区风格、主线或地形，使用 plan_inspect 检查影响。渔港或山城需要生活设施时明确传 landmarks:true，再用 plan_places 查实际位置。重试使用相同 opId。仅明确授权时应用到独立草稿，不会保存或写入真实地图。'
+  ? '先调 plan_context 看全貌，plan_observe 取景，plan_locate 反查像素。按当前帧和真实编号使用 plan_relation、plan_adjust 或 plan_choose，重新生成后旧图失效。纯文本传 textOnly:true。使用 plan_inspect 检查影响。渔港或山城需要生活设施时明确传 landmarks:true，再用 plan_places 查实际位置。重试使用相同 opId。仅明确授权时应用到独立草稿，不会保存或写入真实地图。'
   : process.env.OWF_MCP_MODE === 'classic'
     ? '目标限定为桌面选区。按编号分割时先 observe，再 point，最后 review。写入前读取修订和对象编号，按 opId 重试，跳过待核项。'
     : '先用 owf_help(query=用户目标)。从 actions 选一个动作，把 arguments 原样传给 owf_run。按编号分割时依次查询 observe、point、review。若 needs 非空先补齐。不要猜编号、坐标或修订。超时先查进度，重试沿用相同 opId。操作完成后只报告成功数、待核数和原因。';
