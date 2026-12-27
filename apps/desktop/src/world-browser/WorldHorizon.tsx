@@ -1,0 +1,282 @@
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { createViewport } from '@owf/viewport';
+import type { BrowserView } from '../../../../packages/client/src/world-browser/desktop';
+import type { SurfaceAtlas } from '../../../../packages/client/src/world-browser/surface-atlas';
+import {
+  WorldMeshes,
+  type HorizonEntry,
+  type LayerCamera,
+} from '../../../../packages/viewport/src/world-lod';
+import './world-scene.css';
+
+type Viewer = ReturnType<typeof createViewport>;
+type Options = { automatic: boolean; radius: number; budget: number };
+const initial = {
+  near: 0,
+  middle: 0,
+  far: 0,
+  pending: 0,
+  missing: 0,
+  triangles: 0,
+  nearTriangles: 0,
+  middleTriangles: 0,
+  farTriangles: 0,
+  loaded: 0,
+  bytes: 0,
+  skipped: 0,
+  reads: 0,
+};
+const MiB = 1024 * 1024;
+function frame(viewer: Viewer): LayerCamera {
+  const { pixelsPerBlock } = viewer.worldFrame();
+  const { eye, target, fov } = viewer.cameraFrame();
+  return { eye, target, perspective: fov > 0, pixels: pixelsPerBlock };
+}
+
+// Shared by the regular editor and the read-only viewer. Never owns the
+// camera or the exact 3x3 window, and never promotes a proxy to an edit hit.
+export function useWorldHorizon(
+  viewer: Viewer | null | undefined,
+  view: BrowserView | undefined,
+  atlas: SurfaceAtlas | undefined,
+  enabled = true,
+  controls?: { autoLod?: boolean; setAutoLod?: (next: boolean) => void },
+) {
+  const layers = atlas?.layers;
+  const meshes = useMemo(() => new WorldMeshes(), [layers]);
+  const [local, setOptions] = useState<Options>({ automatic: true, radius: 12, budget: 64 });
+  const { autoLod, setAutoLod } = controls ?? {};
+  const options = useMemo(
+    () => ({ ...local, automatic: autoLod ?? local.automatic }),
+    [local, autoLod],
+  );
+  const [stats, setStats] = useState(initial);
+  const configure = useCallback(
+    (patch: Partial<Options>) => {
+      if (patch.automatic !== undefined) setAutoLod?.(patch.automatic);
+      setOptions((v) => ({ ...v, ...patch }));
+    },
+    [setAutoLod],
+  );
+  const trigger = useRef<() => void>(() => {});
+  const refresh = useCallback(() => trigger.current(), []);
+  const active = !!viewer && !!view && !!layers && enabled && view.meshY === undefined;
+  useLayoutEffect(() => {
+    if (active)
+      return () => {
+        layers!.sceneView(undefined);
+        viewer!.setHorizon([]);
+      };
+  }, [active, viewer, layers]);
+  useLayoutEffect(() => {
+    if (!viewer || !active || !view || !layers) {
+      setStats(initial);
+      return;
+    }
+    viewer.setLod(options.automatic);
+    const budget = options.budget * MiB;
+    meshes.limit = Math.floor(budget * 0.12);
+    meshes.trim();
+    const maxFaces = Math.min(80000, Math.floor((budget * 0.38) / (2 * 248)));
+    const cx = Math.floor(view.center[0] / 16),
+      cz = Math.floor(view.center[1] / 16);
+    let committed = '-',
+      lastPose = '',
+      working = false,
+      queued = false,
+      raf = 0,
+      stopped = false;
+    const priority = (x: number, z: number, dx: number, dz: number) =>
+      Math.hypot(x - cx, z - cz) - 0.38 * ((x - cx) * dx + (z - cz) * dz);
+    function schedule(force = false) {
+      if (stopped) return;
+      if (working) {
+        queued = true;
+        return;
+      }
+      const camera = frame(viewer!);
+      const deltaX = camera.target[0] - camera.eye[0],
+        deltaZ = camera.target[2] - camera.eye[2];
+      const d = Math.hypot(deltaX, deltaZ);
+      const dx = deltaX / Math.max(0.01, d),
+        dz = deltaZ / Math.max(0.01, d);
+      const pose =
+        [...camera.eye, ...camera.target, camera.pixels].map((n) => Math.round(n * 8)).join(',') +
+        camera.perspective;
+      if (!force && pose === lastPose) return;
+      lastPose = pose;
+      layers!.sceneView({
+        center: view!.center,
+        radius: options.radius,
+        budget: options.budget * 0.5,
+        direction: [dx, dz],
+      });
+      const available = Array.from(layers!.visible());
+      const tasks = available.filter(
+        (t) => t.profile && (Math.abs(t.x - cx) > 1 || Math.abs(t.z - cz) > 1),
+      );
+      tasks.sort((a, b) => priority(a.x, a.z, dx, dz) - priority(b.x, b.z, dx, dz));
+      let at = 0,
+        faces = 0,
+        middleFaces = 0,
+        skipped = 0,
+        middle = 0;
+      const batch: HorizonEntry[] = [];
+      working = true;
+      function step() {
+        if (stopped) return;
+        const until = performance.now() + 5;
+        while (at < tasks.length) {
+          if (faces >= maxFaces - 16) {
+            skipped += tasks.length - at;
+            break;
+          }
+          const tile = tasks[at++]!;
+          if (tile !== layers!.tile(tile.x, tile.z)) continue;
+          const entry = meshes.resolve(tile, layers!.tile, camera, options.automatic);
+          if (!entry || faces + entry.faces.length / 7 > maxFaces) skipped++;
+          else if (entry.faces.length) {
+            batch.push(entry);
+            faces += entry.faces.length / 7;
+            if (entry.level === 'neighbourhood') {
+              middle++;
+              middleFaces += entry.faces.length / 7;
+            }
+          }
+          if (performance.now() >= until && at < tasks.length) {
+            raf = requestAnimationFrame(step);
+            return;
+          }
+        }
+        working = false;
+        // A changed source must not be published from a partially built batch.
+        const stale = tasks.some((t) => layers!.tile(t.x, t.z) !== t);
+        if (!stale) {
+          const signature = batch
+            .map((t) => t.serial)
+            .sort((a, b) => a - b)
+            .join(',');
+          if (committed !== signature) {
+            viewer!.setHorizon(batch);
+            committed = signature;
+          }
+          const s = layers!.stats,
+            near = viewer!.lodStats();
+          const next = {
+            near: near.total,
+            middle,
+            far: batch.length - middle,
+            triangles: faces * 2 + near.visibleTriangles,
+            nearTriangles: near.visibleTriangles,
+            middleTriangles: middleFaces * 2,
+            farTriangles: (faces - middleFaces) * 2,
+            loaded: available.filter((t) => t.profile).length,
+            bytes: s.bytes + meshes.bytes + faces * 2 * 248,
+            pending: s.pending,
+            missing: available.filter((t) => t.overflow).length,
+            skipped,
+            reads: s.reads,
+          };
+          setStats((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
+        }
+        if (queued || stale) {
+          queued = false;
+          raf = requestAnimationFrame(() => schedule(true));
+        }
+      }
+      raf = requestAnimationFrame(step);
+    }
+    trigger.current = () => {
+      committed = '-';
+      schedule(true);
+    };
+    const detach = layers.subscribe(() => schedule(true));
+    schedule(true);
+    const timer = setInterval(() => schedule(), 150);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      cancelAnimationFrame(raf);
+      detach();
+      trigger.current = () => {};
+    };
+  }, [active, viewer, view, layers, meshes, options]);
+  return { options, stats, configure, refresh, active };
+}
+
+export function HorizonControls({ horizon }: { horizon: ReturnType<typeof useWorldHorizon> }) {
+  const {
+    active,
+    options: { automatic, radius, budget },
+    configure,
+    stats: s,
+  } = horizon;
+  if (!active) return null;
+  return (
+    <div className="wb-row wb-lod" aria-label="完整世界远景">
+      <button
+        type="button"
+        aria-pressed={automatic}
+        onClick={() => configure({ automatic: !automatic })}
+      >
+        自动 LOD
+      </button>
+      <select
+        aria-label="远景视距"
+        value={radius}
+        onChange={(e) => configure({ radius: Number(e.target.value) })}
+      >
+        {[4, 8, 12, 16, 24, 32].map((n) => (
+          <option key={n} value={n}>
+            视距 {n} 区块
+          </option>
+        ))}
+      </select>
+      <select
+        aria-label="远景缓存预算"
+        value={budget}
+        onChange={(e) => configure({ budget: Number(e.target.value) })}
+      >
+        {[16, 32, 64, 128, 256].map((n) => (
+          <option key={n} value={n}>
+            缓存 {n} MiB
+          </option>
+        ))}
+      </select>
+      <span
+        aria-label="世界分层统计"
+        data-middle={s.middle}
+        data-far={s.far}
+        data-triangles={s.triangles}
+        data-loaded={s.loaded}
+        data-pending={s.pending}
+        data-cache-bytes={s.bytes}
+        title={
+          '近景 ' +
+          s.nearTriangles +
+          '、中景 ' +
+          s.middleTriangles +
+          '、远景 ' +
+          s.farTriangles +
+          ' 个三角形。' +
+          '已知分层 ' +
+          s.loaded +
+          ' / ' +
+          (radius * 2 + 1) ** 2 +
+          ' 区块，未读取和未生成的区域留空。累计读取 ' +
+          s.reads +
+          ' 窗。估算缓存不含精细页、底图和驱动开销。'
+        }
+      >
+        近 {s.near} 页 · 中 {s.middle} · 远 {s.far} · {s.triangles.toLocaleString()} 三角形 ·{' '}
+        {(s.bytes / MiB).toFixed(1)} MiB
+        {s.pending > 0 && ' · 待载 ' + s.pending + ' 窗'}
+      </span>
+      {s.missing + s.skipped > 0 && (
+        <span className="wb-warning" title="读取异常或超过简模预算的区块留空，请移近后精查">
+          留空 {s.missing + s.skipped}
+        </span>
+      )}
+    </div>
+  );
+}

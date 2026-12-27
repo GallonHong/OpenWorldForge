@@ -2,6 +2,7 @@ import type { DesktopWorld, SurfaceRegion } from './desktop';
 import { chunkKey } from './coords';
 import { SurfaceAtlas, summarize, type Point2, type Stamp } from './surface-atlas';
 import { openSurfaceStore, type SurfaceStore } from './surface-store';
+import { refine, type FineTile } from './world-profile';
 
 type Reader = Pick<DesktopWorld, 'surfaceIndex' | 'scanWindow'>;
 type RegionJobs = { x: number; z: number; key: string; jobs: Map<number, number[]> };
@@ -96,9 +97,24 @@ export class SurfaceSurvey {
     this.last = now;
     this.update({ ...this.state, done: this.atlas.count });
   }
+  redraw = () => this.emit(true);
+  readFine = async (coords: Point2[]) => {
+    if (!this.cache?.readFine) return [];
+    const keys = coords.flatMap(([x, z]) => {
+      const key = this.atlas.sheets.get(chunkKey(x >> 5, z >> 5))?.cacheKey;
+      return key ? [{ x, z, key }] : [];
+    });
+    if (!keys.length) return [];
+    try {
+      return await this.cache.readFine(keys);
+    } catch {
+      return [];
+    }
+  };
   setFocus(at: Point2, busy = false) {
     if (this.lifetime.signal.aborted) return;
     this.busy = busy;
+    this.atlas.layers?.setBusy(busy);
     this.requested = undefined;
     if (!busy) {
       const dx = at[0] - this.focus[0],
@@ -143,6 +159,7 @@ export class SurfaceSurvey {
   }
   close() {
     this.lifetime.abort();
+    this.atlas.layers?.close();
     this.requested = undefined;
     this.pending?.abort();
     this.wake?.();
@@ -221,6 +238,7 @@ export class SurfaceSurvey {
     const request = new AbortController();
     this.pending = request;
     const stamps: Stamp[] = [];
+    const fine: FineTile[] = [];
     try {
       const coord = (n: number) => n * 16 + 8;
       const tiles = await this.reader.scanWindow(coord(x), coord(z), request.signal);
@@ -236,6 +254,11 @@ export class SurfaceSurvey {
         }
         try {
           const s = summarize(tile, this.color);
+          if (this.atlas.layers || this.cache?.readFine) {
+            const raster = refine(tile, this.color);
+            fine.push(raster);
+            this.atlas.layers?.offer(raster);
+          }
           this.atlas.add(r.x, r.z, s);
           stamps.push(s);
         } catch (e) {
@@ -257,7 +280,7 @@ export class SurfaceSurvey {
     this.pass++;
     if (this.cache && r.key && stamps.length) {
       try {
-        await this.cache.save(r.key, stamps);
+        await this.cache.save(r.key, stamps, fine);
       } catch {
         this.unavailable();
       }

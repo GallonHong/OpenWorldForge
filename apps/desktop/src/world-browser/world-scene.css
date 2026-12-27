@@ -11,6 +11,25 @@
 .wb-surface-tools .wb-row {
   flex-wrap: wrap;
 }
+.wb-lod {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  color: var(--ui-muted);
+  font-size: var(--ui-small);
+  font-variant-numeric: tabular-nums;
+}
+.wb-lod :is(button, select) {
+  background: var(--ui-field);
+  color: var(--ui-text);
+  border: 1px solid var(--ui-rule);
+  padding: 3px 5px;
+  border-radius: 3px;
+}
+.wb-lod button[aria-pressed='true'] {
+  background: var(--ui-selected);
+}
 .wb-surface-tools .wb-row > button:not(.ui-tool) {
   padding: 4px 7px;
 }

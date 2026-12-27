@@ -1,7 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
-import { Crosshair, Pause, Play, ScanSearch } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Crosshair, Pause, Play, ScanSearch, Grid2X2, Tags, Sun } from 'lucide-react';
 import { ToolButton } from '@owf/ui';
 import { blockColor } from '@owf/viewport';
+import type { PackSource } from '@owf/client';
+import { worldColors } from '../../../../packages/viewport/src/world-colors';
+import { WorldLayers } from '../../../../packages/client/src/world-browser/world-layers';
+import { chunkKey } from '../../../../packages/client/src/world-browser/coords';
+import type { WorldLayerOptions as LayerOptions } from '../../../../packages/client/src/world-browser/world-profile';
 import type { DesktopWorld } from '../../../../packages/client/src/world-browser/desktop';
 import {
   SurfaceSurvey,
@@ -10,6 +15,7 @@ import {
 } from '../../../../packages/client/src/world-browser/survey';
 import type { Pair } from './overview';
 
+export type WorldLayerOptions = LayerOptions & { packs?: readonly PackSource[] };
 export type SurveyControls = SurveyState & { configure: (paused: boolean, pace: Pace) => void };
 const color = (id: string) => (/^minecraft:(flowing_)?water$/.test(id) ? 0x3f76e4 : blockColor(id));
 
@@ -17,13 +23,38 @@ export function useSurfaceSurvey(
   session: DesktopWorld | undefined,
   center: Pair | undefined,
   busy: boolean,
+  options: WorldLayerOptions = {},
 ) {
   const ref = useRef<SurfaceSurvey | null>(null);
-  const [survey, setSurvey] = useState<SurveyControls>();
+  const [active, setActive] = useState<{ owner: DesktopWorld; survey: SurveyControls }>();
+  const stack = useMemo(
+    () => (options.packs?.length ? worldColors(options.packs) : undefined),
+    [options.packs, options.packKey],
+  );
   useEffect(() => {
-    if (!session) return;
+    if (!session) {
+      setActive(undefined);
+      return;
+    }
     const task = new SurfaceSurvey(session, color, (s) =>
-      setSurvey({ ...s, configure: (paused, pace) => task.configure(paused, pace) }),
+      setActive({
+        owner: session,
+        survey: { ...s, configure: (paused, pace) => task.configure(paused, pace) },
+      }),
+    );
+    const regions = new Set(session.source.regions.map(([x, z]) => chunkKey(x, z)));
+    task.atlas.layers = new WorldLayers(
+      session,
+      color,
+      task.redraw,
+      (cx, cz) => {
+        const region = chunkKey(Math.floor(cx / 32), Math.floor(cz / 32));
+        const sheet = task.atlas.sheets.get(region);
+        if (!sheet) return regions.has(region);
+        const status = sheet.status[(cx & 31) + 32 * (cz & 31)];
+        return status === 1 || status === 2 || status === 5;
+      },
+      task.readFine,
     );
     ref.current = task;
     void task.run();
@@ -33,9 +64,16 @@ export function useSurfaceSurvey(
     };
   }, [session]);
   useEffect(() => {
+    ref.current?.atlas.layers?.setOptions({
+      ...options,
+      prepare: stack?.prepare,
+      color: options.color ?? stack?.color,
+    });
+  });
+  useEffect(() => {
     if (center) ref.current?.setFocus(center, busy);
   }, [busy, center, session]);
-  return survey;
+  return active?.owner === session ? active?.survey : undefined;
 }
 export function SurveyBar({
   survey,
@@ -82,6 +120,42 @@ export function SurveyBar({
       data-surface-restored={restored}
     >
       <ToolButton compact label="全图适配" icon={Crosshair} onClick={fit} />
+      {atlas.layers && (
+        <>
+          <ToolButton
+            compact
+            label="区块网格"
+            icon={Grid2X2}
+            active={atlas.layers.grid}
+            onClick={() => atlas.layers!.toggle('grid')}
+          />
+          <ToolButton
+            compact
+            label="地图标注"
+            icon={Tags}
+            active={atlas.layers.labels}
+            onClick={() => atlas.layers!.toggle('labels')}
+          />
+          <ToolButton
+            compact
+            label="地表明暗"
+            icon={Sun}
+            active={atlas.layers.shadows}
+            onClick={() => atlas.layers!.toggle('shadows')}
+          />
+          <span
+            data-hd-tiles={atlas.layers.stats.tiles}
+            title={
+              '逐格高清瓦片 · 待载窗口 ' +
+              atlas.layers.stats.pending +
+              ' · 读取失败 ' +
+              atlas.layers.stats.failed
+            }
+          >
+            高清 {atlas.layers.stats.tiles}
+          </span>
+        </>
+      )}
       <ToolButton
         compact
         label="显示建筑热区"

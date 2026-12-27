@@ -82,6 +82,31 @@ function gate() {
   });
   return { promise, resolve };
 }
+it('分层读取仅走后台只读协议，拒绝重叠或无效的区间', async () => {
+  const session = await source();
+  let runs = [0, -1, 0, 1, 0, 4, 6, 1];
+  ipc.mockImplementation(async (cmd, body) => {
+    if (cmd === 'world_close') return;
+    expect(cmd).toBe('world_surface');
+    expect(metadata(body).profile).toBe(true);
+    const response = echo(cmd, body)!;
+    if (!response.tiles) throw Error('测试响应有误');
+    response.palette.push('minecraft:stone');
+    Object.assign(response.tiles[4]!, {
+      status: 'loaded',
+      top: Array(256).fill(6),
+      ids: Array(256).fill(1),
+      bands: runs,
+    });
+    return response;
+  });
+  const [, , , , tile] = await session.scanWindow(-1, 0, live, true);
+  expect(tile?.bands).toEqual(Int32Array.from(runs));
+  expect(tile?.profilePalette?.[1]).toBe('minecraft:stone');
+  runs = [0, -1, 0, 1, 0, 0, 7, 1];
+  await expect(session.scanWindow(-1, 0, live, true)).rejects.toThrow('分层范围无效');
+  session.close();
+});
 async function bedrockSession() {
   const root = await write(
     { StorageVersion: new Int32(10) },

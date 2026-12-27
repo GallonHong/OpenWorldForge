@@ -50,9 +50,28 @@ export function readPoint(
   const { chunkX, chunkZ, regionX, regionZ } = locateWorldCoord(x, z);
   const tile = tiles.get(chunkKey(chunkX, chunkZ));
   const offset = x - chunkX * 16 + 16 * (z - chunkZ * 16);
-  const top = tile?.top?.[offset];
+  const hd = atlas?.layers?.tile(chunkX, chunkZ);
+  const top = hd?.top[offset] ?? tile?.top?.[offset];
   const color = tile?.colors?.[offset];
   let label: string;
+  if (
+    hd &&
+    (!tile ||
+      tile.status === 'evicted' ||
+      top !== tile.top?.[offset] ||
+      atlas?.layers?.edited(chunkX, chunkZ))
+  )
+    return {
+      label:
+        (top === air ? '空白' : 'Y ' + top) +
+        ' · 高清地表' +
+        (atlas?.layers?.edited(chunkX, chunkZ) ? ' · 已修改' : ''),
+      chunkX,
+      chunkZ,
+      regionX,
+      regionZ,
+      diagnostic: tile?.diagnostic,
+    };
   if (!tile) {
     const key = chunkKey(regionX, regionZ);
     const status = atlas?.sheets.get(key)?.status[(chunkX & 31) + 32 * (chunkZ & 31)];
@@ -81,6 +100,22 @@ export function readPoint(
 
 // Tiles are immutable snapshots. Dropping the host's tile also releases its raster.
 const pixels = new WeakMap<MapTile, HTMLCanvasElement>();
+const hdRasters = new WeakMap<Uint32Array, HTMLCanvasElement>();
+function hdRaster(rgb: Uint32Array) {
+  const old = hdRasters.get(rgb);
+  if (old) return old;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 16;
+  const ctx = canvas.getContext('2d')!;
+  const image = ctx.createImageData(16, 16);
+  for (let i = 0; i < 256; i++) {
+    const p = rgb[i]!;
+    image.data.set([(p >> 16) & 255, (p >> 8) & 255, p & 255, 255], i * 4);
+  }
+  ctx.putImageData(image, 0, 0);
+  hdRasters.set(rgb, canvas);
+  return canvas;
+}
 function raster(tile: MapTile) {
   let image = pixels.get(tile);
   if (image) return image;
@@ -171,6 +206,8 @@ export function drawOverview(
   const w = canvas.clientWidth,
     h = canvas.clientHeight;
   if (!w || !h) return;
+  const layers = atlas?.layers;
+  layers?.mapView(center, scale, w, h);
   const ratio = Math.min(window.devicePixelRatio || 1, 2);
   const width = Math.round(w * ratio),
     height = Math.round(h * ratio);
@@ -198,11 +235,11 @@ export function drawOverview(
     c.fillRect(x, y, edge, edge);
     const sheet = atlas?.sheets.get(chunkKey(rx, rz));
     if (sheet) c.drawImage(sheetImage(sheet), x, y, edge, edge);
-    if (edge >= 16) {
+    if (edge >= 16 && layers?.grid !== false) {
       c.strokeStyle = '#637486';
       c.strokeRect(x, y, edge, edge);
     }
-    if (edge >= 112) {
+    if (edge >= 112 && layers?.labels !== false) {
       c.fillStyle = '#b4bfce';
       c.font = '11px Consolas, monospace';
       c.fillText('R ' + rx + ', ' + rz, x + 6, y + 15);
@@ -225,23 +262,48 @@ export function drawOverview(
       }
     }
   }
-  const step =
-    scale >= 2 ? 16 : scale >= 0.25 ? 128 : Math.max(512, 2 ** Math.ceil(Math.log2(28 / scale)));
-  c.beginPath();
-  for (let x = Math.ceil(x0 / step) * step; x <= endX; x += step) {
-    c.moveTo(px(x), 0);
-    c.lineTo(px(x), h);
+  if (layers) {
+    for (const tile of layers.visible()) {
+      const x = px(tile.x * 16),
+        y = py(tile.z * 16);
+      if (x + edge <= 0 || x >= w || y + edge <= 0 || y >= h) continue;
+      c.drawImage(hdRaster(layers.fine(tile)), x, y, edge, edge);
+      const status = atlas?.sheets.get(chunkKey(tile.x >> 5, tile.z >> 5))?.status[
+        (tile.x & 31) + 32 * (tile.z & 31)
+      ];
+      if (status === 5) {
+        c.fillStyle = '#f4b756';
+        c.fillRect(x, y, Math.min(5, edge), Math.min(5, edge));
+      }
+    }
+    if (layers.labels)
+      for (const [cx, cz] of layers.edits()) {
+        const x = px(cx * 16),
+          y = py(cz * 16);
+        if (x + edge <= 0 || x >= w || y + edge <= 0 || y >= h) continue;
+        c.strokeStyle = '#48dbaf';
+        c.strokeRect(x, y, Math.max(edge, 2), Math.max(edge, 2));
+      }
   }
-  for (let z = Math.ceil(z0 / step) * step; z <= endZ; z += step) {
-    c.moveTo(0, py(z));
-    c.lineTo(w, py(z));
+  if (layers?.grid !== false) {
+    const step =
+      scale >= 2 ? 16 : scale >= 0.25 ? 128 : Math.max(512, 2 ** Math.ceil(Math.log2(28 / scale)));
+    c.beginPath();
+    for (let x = Math.ceil(x0 / step) * step; x <= endX; x += step) {
+      c.moveTo(px(x), 0);
+      c.lineTo(px(x), h);
+    }
+    for (let z = Math.ceil(z0 / step) * step; z <= endZ; z += step) {
+      c.moveTo(0, py(z));
+      c.lineTo(w, py(z));
+    }
+    c.strokeStyle = '#b9d5fa24';
+    c.lineWidth = 1;
+    c.stroke();
   }
-  c.strokeStyle = '#b9d5fa24';
-  c.lineWidth = 1;
-  c.stroke();
   const sx = px(spawn[0] + 0.5),
     sy = py(spawn[1] + 0.5);
-  if (sx >= 0 && sx < w && sy >= 0 && sy < h) {
+  if (layers?.labels !== false && sx >= 0 && sx < w && sy >= 0 && sy < h) {
     c.beginPath();
     c.arc(sx, sy, 5, 0, Math.PI * 2);
     c.fillStyle = '#ffce68';

@@ -156,6 +156,7 @@ export class Sheet {
 }
 
 export class SurfaceAtlas {
+  layers?: import('./world-layers').WorldLayers;
   readonly sheets = new Map<string, Sheet>();
   private readonly detailed = new Map<string, Sheet>();
   private readonly unvisited = new Set<string>();

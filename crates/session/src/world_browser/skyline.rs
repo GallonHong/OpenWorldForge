@@ -23,7 +23,7 @@ pub(super) fn profile(
         };
         // SparseGrid pages are X-fast, then Z, then Y. A whole page
         // therefore needs only one hash lookup and no per-block allocation.
-        for (ly, plane) in slots.chunks_exact(256).enumerate() {
+        for (ly, plane) in slots.as_chunks::<256>().0.iter().enumerate() {
             let y = py * 16 + ly as i32;
             for (slot, last) in previous.iter_mut().enumerate() {
                 let Some(id) = plane[slot] else {

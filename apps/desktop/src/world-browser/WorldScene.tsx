@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, LockKeyhole, ScanEye, Undo2 } from 'lucide-react';
 import { ToolButton } from '@owf/ui';
 import { createViewport, type BlockHit, type View } from '@owf/viewport';
@@ -6,7 +6,7 @@ import type { XYZ } from '@owf/client';
 import type { BrowserView } from '../../../../packages/client/src/world-browser/desktop';
 import type { SurfaceAtlas } from '../../../../packages/client/src/world-browser/surface-atlas';
 import { worldBlockLabel } from './overview';
-import { horizonSheets, horizonTiles } from './scene-horizon';
+import { useWorldHorizon, HorizonControls } from './WorldHorizon';
 import type { MapEntry } from './WorldBrowserWorkbench';
 import type { ExtractionControls } from './WorldExtraction';
 import {
@@ -30,7 +30,13 @@ type Props = {
   onNavigate?: (x: number, z: number, meshY?: number) => void;
   onMap?: (x: number, z: number) => void;
 };
-type Intent = { center: [number, number]; meshY?: number; lock: boolean; step?: XYZ };
+type Intent = {
+  center: [number, number];
+  meshY?: number;
+  lock: boolean;
+  step?: XYZ;
+  cursor?: [number, number];
+};
 const boundary = 29_999_984;
 const bounded = (n: number) => Math.max(-boundary, Math.min(boundary, Math.floor(n)));
 const views = { top: '俯视', iso: '等轴', perspective: '透视' } as const;
@@ -68,13 +74,8 @@ export function WorldScene(props: Props) {
   const lastFailure = useRef('');
   const { center, preview, meshY } = view;
   const [x, z] = center;
-  const { atlas, atlasCount = atlas?.count } = props;
-  const sheets = useMemo(
-    () => (atlas && meshY === undefined ? horizonSheets(atlas, center) : []),
-    [view, atlas, atlasCount],
-  );
-  const revision = sheets.map((s) => s.origin.join(',') + ':' + s.revision).join('/');
-  const [horizon, setHorizon] = useState(0);
+  const horizon = useWorldHorizon(editor.current, ready, props.atlas, ready === view);
+  const count = horizon.stats.middle + horizon.stats.far;
   const sentinel = meshY === undefined ? 'surface' : locked ? 'locked' : 'follow';
   function request(next: Intent) {
     const { busy, onNavigate } = latest.current;
@@ -90,6 +91,7 @@ export function WorldScene(props: Props) {
     const canvas = ref.current!;
     let frame = 0;
     let flight = false;
+    let down: [number, number] | undefined;
     let suppress = false;
     let last = 0;
     let timer = 0;
@@ -125,9 +127,36 @@ export function WorldScene(props: Props) {
       if (!frame && !suppress && auto.current) frame = requestAnimationFrame(inspect);
     }
     function start(e: PointerEvent) {
+      down = e.button === 0 ? [e.clientX, e.clientY] : undefined;
       if (e.button !== 2) travel.current = false;
       auto.current = true;
       lastFailure.current = '';
+    }
+    function navigateProxy(e: PointerEvent) {
+      const viewer = editor.current;
+      const { busy, extraction, view } = latest.current;
+      if (
+        !down ||
+        !viewer ||
+        busy ||
+        flight ||
+        extraction?.selection ||
+        view.meshY !== undefined ||
+        e.button !== 0 ||
+        Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4
+      )
+        return;
+      down = undefined;
+      if (viewer.pickBlockAt(e.clientX, e.clientY)) return;
+      const point = viewer.horizonPointAt(e.clientX, e.clientY);
+      if (!point) return;
+      const rect = canvas.getBoundingClientRect();
+      auto.current = false;
+      request({
+        center: [bounded(point[0]), bounded(point[2])],
+        lock: false,
+        cursor: [(e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height],
+      });
     }
     function wheel(e: WheelEvent) {
       const viewer = editor.current;
@@ -166,12 +195,14 @@ export function WorldScene(props: Props) {
           schedule();
         },
         onRotate: schedule,
+        onViewChange: setAngle,
         onSpeed: noop,
       });
       editor.current = viewer;
       viewer.showGrid(false);
       viewer.setDisplay('unlit');
       canvas.addEventListener('pointerdown', start, true);
+      canvas.addEventListener('pointerup', navigateProxy);
       canvas.addEventListener('wheel', wheel, { capture: true, passive: false });
       return () => {
         suppress = true;
@@ -180,6 +211,7 @@ export function WorldScene(props: Props) {
         cancelAnimationFrame(frame);
         canvas.removeEventListener('wheel', wheel, true);
         canvas.removeEventListener('pointerdown', start, true);
+        canvas.removeEventListener('pointerup', navigateProxy);
         viewer.dispose();
       };
     } catch (e) {
@@ -215,8 +247,8 @@ export function WorldScene(props: Props) {
         setAngle('top');
       }
       const rect = canvas.getBoundingClientRect();
-      const u = continuing ? 0.5 : (entry?.u ?? 0.5),
-        v = continuing ? 0.5 : (entry?.v ?? 0.5);
+      const u = continuing ? (pending.cursor?.[0] ?? 0.5) : (entry?.u ?? 0.5),
+        v = continuing ? (pending.cursor?.[1] ?? 0.5) : (entry?.v ?? 0.5);
       const actual = viewer.pickBlockAt(rect.left + rect.width * u, rect.top + rect.height * v);
       if (actual) viewer.setSelection(null, null, actual);
       setHit(actual);
@@ -225,13 +257,6 @@ export function WorldScene(props: Props) {
       setFailure('无法显示当前窗口 · ' + String(e));
     }
   }, [view]);
-  // Survey updates outside the neighbourhood must not allocate another GPU batch.
-  useLayoutEffect(() => {
-    if (!editor.current || ready !== view) return;
-    const tiles = horizonTiles(sheets, center);
-    editor.current.setHorizon(tiles);
-    setHorizon(tiles.length);
-  }, [ready, view, atlas, revision]);
   useLayoutEffect(() => {
     const viewer = editor.current;
     if (!viewer) return;
@@ -297,7 +322,7 @@ export function WorldScene(props: Props) {
         data-ready={ready === view && !busy && !failure}
         data-center={center.join(',')}
         data-layer={sentinel}
-        data-horizon={horizon}
+        data-horizon={count}
         data-mesh-y={meshY}
       />
       {failure && (
@@ -385,9 +410,7 @@ export function WorldScene(props: Props) {
               disabled={busy || (!manual.current && meshY === undefined)}
               onClick={resume}
             />
-            {!!horizon && (
-              <span title="仅显示缓存区块的平均高度和颜色，不能拾取或提取">远景仅导航</span>
-            )}
+            {!!count && <span title="点击远景加载该区块，按真实方块重新拾取">远景仅导航</span>}
             <span className="wb-height-hint">
               {flying
                 ? 'WASD 飞行 · Q 降低 · E 升高'
@@ -399,6 +422,7 @@ export function WorldScene(props: Props) {
             </span>
           </div>
         )}
+        <HorizonControls horizon={horizon} />
       </div>
     </div>
   );
