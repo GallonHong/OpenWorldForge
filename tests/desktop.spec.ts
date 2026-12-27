@@ -18,6 +18,8 @@ import { verifyPlanMcpFlow } from './plan-mcp-flow';
 import { verifyNatureFlow } from './nature-flow';
 import { writeExtractionFixture } from './world-extraction-fixture';
 import { verifyLiveWorld } from './editor-world-flow';
+import { verifyLandmassWorld } from './editor-landmass-world';
+import { verifyTwoWindows } from './editor-two-windows';
 import { verifyEditorLodFlow } from './editor-lod-flow';
 import {
   verifySelectionJourney,
@@ -67,6 +69,14 @@ test('editor productization · offline drafts across restarts and non-destructiv
   test.skip(process.platform !== 'win32', 'Windows desktop only');
   test.setTimeout(200000);
   await verifyDraftAndSync(withDesktop, info.outputDir);
+});
+
+test('editor productization · two windows share terrain and selection history', async ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Windows desktop only');
+  test.setTimeout(185000);
+  await withDesktop(info.outputPath('editor-profile'), (page) =>
+    verifyTwoWindows(page, info.outputPath('two-windows')),
+  );
 });
 
 test('editor productization · narrow viewport, keyboard, pointer focus and spectator', async ({}, info) => {
@@ -141,6 +151,18 @@ test('editor productization · four LOD scenes and repeated jumps', async ({}, i
     verifyEditorLodFlow(page, info.outputPath('lod-scenes')),
   );
 });
+
+for (const bedrock of [false, true])
+  test(
+    'editor productization · landmass saved world ' + (bedrock ? 'Bedrock' : 'Java'),
+    async ({}, info) => {
+      test.skip(process.platform !== 'win32', 'Windows desktop only');
+      test.setTimeout(240000);
+      await withDesktop(info.outputPath('profile'), (page) =>
+        verifyLandmassWorld(page, info.outputPath('landmass'), bedrock),
+      );
+    },
+  );
 
 for (const bedrock of [false, true])
   test(
