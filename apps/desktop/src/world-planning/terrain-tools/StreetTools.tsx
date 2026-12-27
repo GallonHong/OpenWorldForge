@@ -10,7 +10,7 @@ import type {
   StreetPoint,
   DistrictRequest,
 } from '../../../../../packages/client/src/district';
-import { streetAnchors } from '../../../../../packages/client/src/street-path';
+import { streetAnchors, bridgeAnchors } from '../../../../../packages/client/src/street-path';
 import { nearest } from '../../../../../packages/client/src/terrain-handles';
 import type { TerrainStrokeEvent } from '@owf/viewport';
 import { StreetPresets } from './StreetPresets';
@@ -74,6 +74,7 @@ function Controls({
     actual
       ? {
           id: actual.id,
+          bridge: !!actual.span,
           entrances: actual.entrances,
           width: actual.width,
           lampSpacing: actual.lampSpacing,
@@ -112,9 +113,18 @@ function Controls({
     const pathFor = (s: TerrainStrokeEvent): StreetPoint[] => {
       if (vertex) {
         const selected = nearest(draft.path, s.start);
+        if (draft.bridge && draft.path.length === 2) {
+          const line = bridgeAnchors(draft.path[1 - selected]!, s.end);
+          return selected === 0 ? line.reverse() : line;
+        }
         return draft.path.map((p, i) => (i === selected ? s.end : p));
       }
-      if (!move) return zoned ? outlineOf(s.samples) : streetAnchors(s.samples);
+      if (!move)
+        return zoned
+          ? outlineOf(s.samples)
+          : draft.bridge
+            ? bridgeAnchors(s.start, s.end)
+            : streetAnchors(s.samples);
       const dx = Math.round(s.end[0] - s.start[0]),
         dz = Math.round(s.end[1] - s.start[1]);
       return draft.path.map(([x, z]) => [x + dx, z + dz]);
@@ -212,7 +222,7 @@ function Controls({
           换预设
           <select
             aria-label="任务栏选路预设"
-            disabled={disabled || (zoned && layout === 'market')}
+            disabled={disabled || draft.bridge || (zoned && layout === 'market')}
             value={draft.style}
             onChange={(e) => setDraft({ ...draft, style: e.target.value as StreetStyle })}
           >
@@ -394,10 +404,39 @@ function Controls({
             </button>
           )}
         </details>
+        {!zoned && (
+          <>
+            <label className="terrain-hint">
+              <input
+                type="checkbox"
+                checked={!!draft.bridge}
+                disabled={disabled}
+                onChange={(event) => {
+                  setDraft({ ...draft, bridge: event.target.checked });
+                  setMove(false);
+                  setVertex(false);
+                  setError('');
+                }}
+              />
+              过河桥
+            </label>
+            {draft.bridge && (
+              <p className="terrain-hint">
+                沿 X 或 Z 轴拖过连续河面。两端各留至少八格干地作为引道，松手后可精调两端坐标。
+              </p>
+            )}
+            {actual?.span && (
+              <p className="terrain-hint">
+                桥面 Y {actual.span.deck} · 水面 Y {actual.span.water} · 桥下{' '}
+                {actual.span.clearance} 格净空 · 保留 {actual.span.wetCells} 列水体
+              </p>
+            )}
+          </>
+        )}
         <Property label="选路">
           <select
             aria-label="选路方式"
-            disabled={disabled || (zoned && layout === 'market')}
+            disabled={disabled || draft.bridge || (zoned && layout === 'market')}
             className="terrain-input"
             value={draft.style}
             onChange={(e) => setDraft({ ...draft, style: e.target.value as StreetStyle })}

@@ -1,7 +1,18 @@
 import { expect, it } from 'vitest';
-import { streetAnchors } from './street-path';
+import { streetAnchors, bridgeAnchors } from './street-path';
 import { validDistrict, type DistrictReport } from './district';
 import { validGroups } from './groups';
+it('keeps signed deck endpoints aligned and rejects an empty drag', () => {
+  expect(bridgeAnchors([-12, 4], [15, 3])).toEqual([
+    [-12, 4],
+    [15, 4],
+  ]);
+  expect(bridgeAnchors([6, 19], [4, -9])).toEqual([
+    [6, 19],
+    [6, -9],
+  ]);
+  expect(bridgeAnchors([-1, 4], [-1, 4])).toEqual([]);
+});
 
 it('keeps street bends and reduces dense collinear pointer events', () => {
   const samples = Array.from({ length: 81 }, (_, i): [number, number] => [-20 + i / 2, 0]);

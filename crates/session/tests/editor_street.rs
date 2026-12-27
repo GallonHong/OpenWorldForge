@@ -288,6 +288,138 @@ fn a_locked_store_and_its_door_can_never_move_with_a_hill() {
 }
 
 #[test]
+fn raising_one_bridge_approach_keeps_the_deck_and_water_level_and_undoes_the_hill_in_one_step() {
+    let mut e = open(channel());
+    let mut op = road_only("grid", 3);
+    op["op"]["street"]["bridge"] = json!(true);
+    let b = apply(&mut e, op);
+    let changed = run(&mut e, hill([-3, -9], [3, -9]));
+    assert!(
+        changed["pending"].as_u64().unwrap() > 0,
+        "{}",
+        changed["warning"]
+    );
+    let result = run(&mut e, json!({"action":"commit"}));
+    let s = &result["district"]["street"];
+    assert_eq!(s["span"], b["district"]["street"]["span"]);
+    assert_eq!(s["path"][0], json!([0, -6, -9]));
+    assert!(s["joint"]["regraded"].as_u64().unwrap() > 0);
+    for z in 4..=7 {
+        for x in -1..=1 {
+            assert_eq!(at(&result, [x, -4, z]), at(&b, [x, -4, z]));
+            for y in -7..=-5 {
+                assert_eq!(at(&result, [x, y, z]), None);
+            }
+        }
+    }
+    let undo = run(&mut e, json!({"action":"undo"}));
+    assert_eq!(
+        undo["worldProject"]["changed"],
+        b["worldProject"]["changed"]
+    );
+    assert_eq!(undo["terrain"], b["terrain"]);
+}
+
+#[test]
+fn explicit_crossing_preserves_water_moves_the_whole_deck_and_guards_the_underpass() {
+    let mut e = open(channel());
+    let mut op = road_only("grid", 3);
+    op["op"]["street"]["bridge"] = json!(true);
+    let first = apply(&mut e, op.clone());
+    let summary = &first["district"]["street"];
+    assert_eq!(
+        summary["span"],
+        json!({"water":-7,"deck":-4,"clearance":2,"wetCells":12})
+    );
+    for z in 4..=7 {
+        for x in -1..=1 {
+            for y in -8..=-5 {
+                assert_eq!(at(&first, [x, y, z]), None, "overwrote {x} {y} {z}");
+            }
+            assert!(at(&first, [x, -4, z]).is_some());
+        }
+    }
+    let old = e.export(e.token()).unwrap();
+    let no = run(&mut e, hill([-4, 5], [4, 5]));
+    assert_eq!(no["pending"], 0);
+    assert!(
+        no["warning"].as_str().unwrap().contains("桥下"),
+        "{}",
+        no["warning"]
+    );
+    assert_eq!(old, e.export(e.token()).unwrap());
+    op["op"]["project"] = json!(1);
+    op["op"]["dependencies"] = json!(2);
+    op["op"]["street"]["id"] = json!(1);
+    op["op"]["street"]["path"] = json!([[9, 20], [9, -9]]);
+    let second = apply(&mut e, op);
+    for z in 4..=7 {
+        assert_eq!(at(&second, [0, -4, z]), Some("minecraft:air"));
+        assert!(at(&second, [9, -4, z]).is_some());
+        assert_eq!(at(&second, [9, -7, z]), None);
+    }
+    let saved = e.export(e.token()).unwrap();
+    let (mut reopened, _) = Editor::open(saved, i32::MIN, i32::MAX).unwrap();
+    let restored = run(&mut reopened, json!({"action":"undo"}));
+    assert_eq!(
+        restored["worldProject"]["changed"],
+        first["worldProject"]["changed"]
+    );
+}
+
+fn channel() -> Volume {
+    let mut v = ground();
+    let water = v
+        .register(BlockState::new("minecraft:water").unwrap())
+        .unwrap();
+    for x in -16..32 {
+        for z in 4..=7 {
+            v.put([x, -7, z], water).unwrap();
+        }
+    }
+    v
+}
+#[test]
+fn a_bridge_refuses_incomplete_width_uneven_water_short_approaches_and_existing_obstructions() {
+    for case in 0..6 {
+        let mut v = channel();
+        let mut op = road_only("grid", 3);
+        let s = &mut op["op"]["street"];
+        s["bridge"] = json!(true);
+        let water = v
+            .register(BlockState::new("minecraft:water").unwrap())
+            .unwrap();
+        let solid = v
+            .register(BlockState::new("minecraft:gold_block").unwrap())
+            .unwrap();
+        match case {
+            0 => {
+                v.put([1, -6, 5], water).unwrap();
+            }
+            1 => {
+                v.put([1, -6, 5], solid).unwrap();
+            }
+            2 => {
+                v.put([0, -4, 6], solid).unwrap();
+            }
+            3 => s["path"] = json!([[0, 0], [0, 20]]),
+            4 => s["path"] = json!([[0, -9], [1, 20]]),
+            _ => {
+                v.put([-1, -7, 8], water).unwrap();
+            }
+        }
+        let mut e = open(v);
+        let prior = e.export(e.token()).unwrap();
+        let t = e.token();
+        assert!(
+            e.run(t, serde_json::from_value(op).unwrap()).is_err(),
+            "case {case}"
+        );
+        assert_eq!(prior, e.export(t).unwrap());
+    }
+}
+
+#[test]
 fn a_drawn_block_uses_the_real_polygon_guards_and_registered_node_trace() {
     let mut e = open(ground());
     let mut op = street(0, 0, None, vec![]);

@@ -32,6 +32,7 @@ export interface ShopTemplate {
   blocks: [number, number, number, number][];
 }
 export interface StreetRequest {
+  bridge?: boolean;
   entrances?: boolean;
   zone?: StreetZone;
   refit?: boolean;
@@ -56,6 +57,7 @@ export interface StreetShop {
   source?: ShopRef;
 }
 export interface StreetReport {
+  span?: { water: number; deck: number; clearance: 2; wetCells: number };
   entrances?: boolean;
   access?: { group: number; at: XYZ; rise: number; stair: boolean; note: string }[];
   joint?: { terrainWrites: number; regraded: number; rerouted: number };
@@ -123,6 +125,15 @@ export function validDistrict(r: DistrictReport) {
           s.zone.outline.length > 256 ||
           !s.zone.outline.every(xz))) ||
       (s.preserveTrees !== undefined && typeof s.preserveTrees !== 'boolean') ||
+      (s.span !== undefined &&
+        (!s.span ||
+          !Number.isSafeInteger(s.span.deck) ||
+          !Number.isSafeInteger(s.span.water) ||
+          s.span.deck !== s.span.water + 3 ||
+          s.span.clearance !== 2 ||
+          !Number.isSafeInteger(s.span.wetCells) ||
+          s.span.wetCells < 1 ||
+          s.span.wetCells > 8192)) ||
       (s.entrances !== undefined && typeof s.entrances !== 'boolean') ||
       (s.access !== undefined &&
         (!Array.isArray(s.access) ||

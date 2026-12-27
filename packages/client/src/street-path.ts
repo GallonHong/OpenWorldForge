@@ -1,5 +1,15 @@
 import type { StreetPoint } from './district';
 
+/** Keep the anchor in world space and project the second socket onto the dominant axis. */
+export function bridgeAnchors(from: StreetPoint, to: StreetPoint): StreetPoint[] {
+  const x = Math.round(from[0]),
+    z = Math.round(from[1]);
+  const dx = Math.round(to[0]) - x,
+    dz = Math.round(to[1]) - z;
+  if (!dx && !dz) return [];
+  return [[x, z], Math.abs(dx) >= Math.abs(dz) ? [x + dx, z] : [x, z + dz]];
+}
+
 // Convert a hand-drawn guide to a few world-space waypoints, preserving
 // bends. The Rust corridor solver is the sole authority on actual road cells.
 export function streetAnchors(samples: StreetPoint[]): StreetPoint[] {

@@ -75,6 +75,7 @@ impl Editor {
                 },
                 preserve_trees: s.preserve_trees,
                 entrances: s.entrances,
+                bridge: s.span.is_some(),
                 lamp_spacing: s.lamp_spacing,
                 refit: true,
                 shops: s.shops.iter().map(|s| s.kind).collect(),
@@ -119,6 +120,7 @@ pub(super) fn reshape(
             if s.id != id {
                 streets.extend(state.occupied.iter().copied());
             } else {
+                streets.extend(state.underpass.iter().copied());
                 for (shop, cells) in s.shops.iter().zip(&state.members) {
                     if shop.locked {
                         streets.extend(cells.iter().map(|p| [p[0], p[2]]));
@@ -167,7 +169,7 @@ pub(super) fn reshape(
                 terrain::surface_at(&src.ground, [x, z]).map_or(0, |s| s.ground()),
                 z,
             ]);
-            Err("涉及另一条街道或锁定店铺，请保留门口并缩小改坡范围")
+            Err("涉及另一条街道、锁定店铺或桥下净空，请保留通道并缩小改坡范围")
         }
         terrain::TerrainPlanResult::Conflict(message) => {
             *follow.issue = Some(message);

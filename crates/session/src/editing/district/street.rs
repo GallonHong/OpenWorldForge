@@ -12,6 +12,7 @@ use owf_world::{
 };
 type Xz = [i32; 2];
 type Cells = BTreeMap<Point, BlockState>;
+mod crossing;
 mod joint;
 mod nodes;
 mod shops;
@@ -38,6 +39,8 @@ pub enum Kind {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
+    #[serde(default)]
+    bridge: bool,
     #[serde(default)]
     entrances: bool,
     zone: Option<zone::Zone>,
@@ -76,6 +79,8 @@ pub struct Shop {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Summary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    span: Option<crossing::Span>,
     #[serde(default)]
     entrances: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -112,6 +117,8 @@ pub struct Summary {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct State {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    underpass: BTreeSet<Xz>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(in crate::editing) terrain_doc: Option<Box<terrain::TerrainDocument>>,
     pub(crate) members: Vec<Vec<Point>>,
@@ -121,6 +128,18 @@ pub(crate) struct State {
 }
 impl State {
     pub(super) fn validate(&self, summary: &Summary) -> Result<()> {
+        if let Some(span) = &summary.span {
+            if self.underpass.is_empty()
+                || self.underpass.len() != span.wet_cells
+                || !self.underpass.is_subset(&self.occupied)
+                || span.clearance != 2
+                || span.water.checked_add(3) != Some(span.deck)
+            {
+                return Err("跨水路段的桥面与净空记录不完整");
+            }
+        } else if !self.underpass.is_empty() {
+            return Err("桥下保护缺少桥面记录");
+        }
         if let Some(doc) = &self.terrain_doc {
             doc.validate()?;
         }
@@ -234,6 +253,9 @@ pub(super) fn plan(
         return Err("每条街需 2–16 个锚点、1/3/5 格宽，最多四家商铺");
     }
     let zone_mask = request.zone.as_ref().map(|z| z.mask()).transpose()?;
+    if request.bridge && (request.zone.is_some() || request.path.len() != 2) {
+        return Err("过河桥使用一条两点路径，请先退出圈街区或减少拐点");
+    }
     if let Some(zone) = &request.zone {
         zone.bounds()?;
     }
@@ -308,37 +330,51 @@ pub(super) fn plan(
     };
     let mut path = vec![];
     let mut reserve = BTreeSet::new();
-    for pair in request.path.windows(2) {
-        let part = corridors::connect(
-            &facts,
-            &[district],
-            [pair[0], pair[1]],
-            section,
-            WORK,
-            || false,
-        )
-        .map_err(|why| match why {
-            corridors::Failure::InvalidEndpoint(p) => {
-                e.instance_conflict = Some([
-                    p[0],
-                    facts
-                        .get(p)
-                        .and_then(|c| c.surface)
-                        .map_or(0, |s| s.ground()),
-                    p[1],
-                ]);
-                "锚点或路宽涉及未加载地表、水体、树木、地基或保护内容，请挪动锚点或缩减路宽"
+    let mut span = None;
+    let mut underpass = BTreeSet::new();
+    if request.bridge {
+        let crossing =
+            crossing::plan(e, &src, &facts, &request.path, section).map_err(|(at, msg)| {
+                e.instance_conflict = Some(at);
+                msg
+            })?;
+        path = crossing.center;
+        reserve = crossing.reserve;
+        underpass = crossing.wet;
+        span = Some(crossing.span);
+    } else {
+        for pair in request.path.windows(2) {
+            let part = corridors::connect(
+                &facts,
+                &[district],
+                [pair[0], pair[1]],
+                section,
+                WORK,
+                || false,
+            )
+            .map_err(|why| match why {
+                corridors::Failure::InvalidEndpoint(p) => {
+                    e.instance_conflict = Some([
+                        p[0],
+                        facts
+                            .get(p)
+                            .and_then(|c| c.surface)
+                            .map_or(0, |s| s.ground()),
+                        p[1],
+                    ]);
+                    "锚点或路宽涉及未加载地表、水体、树木、地基或保护内容，请挪动锚点或缩减路宽"
+                }
+                corridors::Failure::BudgetExceeded => "街道求解超出预算，请缩短分段",
+                _ => "没有满足路宽和坡度的通路，请绕开障碍物重新画线",
+            })?;
+            if !path.is_empty() {
+                path.pop();
             }
-            corridors::Failure::BudgetExceeded => "街道求解超出预算，请缩短分段",
-            _ => "没有满足路宽和坡度的通路，请绕开障碍物重新画线",
-        })?;
-        if !path.is_empty() {
-            path.pop();
-        }
-        path.extend(part.center);
-        reserve.extend(part.reserve);
-        if path.len() > 2048 || reserve.len() > 8192 {
-            return Err("街道范围过大，请分段建设");
+            path.extend(part.center);
+            reserve.extend(part.reserve);
+            if path.len() > 2048 || reserve.len() > 8192 {
+                return Err("街道范围过大，请分段建设");
+            }
         }
     }
     let enclosed = if request
@@ -384,18 +420,27 @@ pub(super) fn plan(
     let mut cut = 0;
     let mut fill = 0;
     for &[x, z] in &reserve {
-        let original = site::admission(&facts, [x, z])
-            .map_err(|_| "道路缺少完整地表")?
-            .ground();
         let y = grades.get(&[x, z]).ok_or("街道横断面缺失")?.2;
-        if original.abs_diff(y) > 1 {
+        let wet = underpass.contains(&[x, z]);
+        let original = if wet {
+            y
+        } else {
+            site::admission(&facts, [x, z])
+                .map_err(|_| "道路缺少完整地表")?
+                .ground()
+        };
+        if original.abs_diff(y) > 1 && !request.bridge {
             return Err("路肩高差过大，请重选道路");
         }
         if y < original {
             cut += 1;
             generated.insert([x, original, z], BlockState::air());
         } else if y > original {
-            fill += 1;
+            fill += original.abs_diff(y) as usize;
+            for support in original + 1..y {
+                generated.insert([x, support, z], paving(&src.ground, preset, true)?);
+                trace.assign([x, support, z], Node::BridgeTransition);
+            }
             if tools::known(&src.ground, [x, y + 2, z]) != Some(0) {
                 return Err("抬高路肩后没有两格通行净空");
             }
@@ -422,9 +467,20 @@ pub(super) fn plan(
             paving(&src.ground, preset, side)?
         };
         generated.insert([x, y, z], material);
-        trace.assign([x, y, z], Node::PavingStyle);
+        trace.assign(
+            [x, y, z],
+            if wet {
+                Node::BridgeTransition
+            } else {
+                Node::PavingStyle
+            },
+        );
     }
     for f in &mut facts.cells {
+        if underpass.contains(&f.at) {
+            f.protected = true;
+            continue;
+        }
         if let Some((_, _, grade)) = grades.get(&f.at) {
             f.surface =
                 Some(owf_world::terrain::Surface::new(*grade, None).map_err(|_| "道路标高越界")?);
@@ -510,6 +566,7 @@ pub(super) fn plan(
                 .is_none_or(|d| d > 8)
     });
     let mut summary = Summary {
+        span,
         entrances: request.entrances || access.iter().any(|v| v.stair),
         access,
         joint: joint
@@ -569,6 +626,7 @@ pub(super) fn plan(
         Patch::from_bridge(changes, vec![])?,
         summary,
         State {
+            underpass,
             terrain_doc: joint.map(|j| Box::new(j.0)),
             members,
             occupied: built,

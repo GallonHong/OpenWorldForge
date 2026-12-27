@@ -119,4 +119,13 @@ pnpm exec tsc --noEmit --pretty false
 
 使用 `cargo test --locked -p owf-session --test editor_landscape --test editor_street --test editor_groups --test terrain_contract --test terrain_handoff`。本轮分别通过 18、20、6、7、3 项。新用例将山移回已建设的街道，比较读回反馈、取消前后的工程字节和重开后的联合撤销重做。一次提交后旧峰与新峰两处路面高程互换，再把路移走，两处恢复到新的山体基底。另测重叠两条道路、后改金块路面、锁定的店铺和门口均不能自动覆盖。
 
-桌面 helper 新增 r14 至 r17，画山跨越一条现有街道，希望看到一次联合预览，提交后仅需一次撤销，原街道仍可编辑。这一段待桌面集成复跑。当前不自动替换手绘路面或跨水桥梁。
+桌面 helper 新增 r14 至 r17，画山跨越一条现有街道，出现一次联合预览，提交后仅需一次撤销，原街道仍可编辑。已在桌面集成轮次 throughput2 复跑通过。
+
+## W10a 跨水路段
+
+用 `cargo test --locked -p owf-session --test editor_street` 复跑，25 项全部通过。用 `cargo clippy --locked -p owf-session --test editor_street` 检查同一目标通过。桥梁端点与客户端契约另测 `pnpm exec vitest run packages/client/src/street-path.test.ts packages/client/src/street-preset.test.ts packages/client/src/terrain-handles.test.ts packages/viewport/src/terrain-handles.test.ts`，9 项通过。
+
+- 合成河道水面 Y=-7，三格宽的桥横跨四行水，桥面 Y=-4。核实 12 列的河床、水面、桥下两格不写入。移到另一侧并反向画桥后，原桥面恢复为空气。重开工程撤销后逐格比对初次过桥方案。
+- 抬高一侧引道两格，纵断面跟随新岸坡，桥面标高、水面和通行净空不变。一次撤销恢复地形和道路。将山直接移向桥下范围时整笔拒绝。
+- 水位不齐、桥下遮挡、桥面已有结构、单岸长度不足、斜桥和水面宽度不完整均拒绝。跨水模式不建桥墩，不覆盖河道，尚未支持斜向、多汊河和多桥拼接。
+- `tests/editor-landscape-flow.ts` 的 `verifyEditorBridgeFlow` 是独立合成蓝图桌面流程，先检查店铺踏步，再建桥和改线。此节只记录已实际运行的引擎与客户端用例，新增桌面流程另由集成验收。

@@ -5,6 +5,12 @@ export function JointNote({ street }: { street?: StreetReport }) {
   return (
     <div role="status" className="terrain-hint" aria-label="山路联动预览">
       <strong>山体与街道 {street.id} 一起核对</strong>
+      {street.span && (
+        <p>
+          桥面 Y {street.span.deck} · 原水面 Y {street.span.water} · 桥下保留{' '}
+          {street.span.clearance} 格净空
+        </p>
+      )}
       <p>
         调坡 {street.joint.regraded} 格 · 新路线 {street.joint.rerouted} 格 · 接驳{' '}
         {street.connectors} 格
