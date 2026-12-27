@@ -68,3 +68,7 @@ pnpm dev:web
 可用 `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -File tools/desktop-tests/isolated-window.ps1 -Probe` 单独验证创建权限。若环境不允许创建独立桌面，报错退出，保留无界面测试和远端 Windows 检查，不自动改到用户正在使用的显示器。测试只在其独立桌面上按进程和标题查找本次编辑器实例，正常发送关闭请求并核实退出码。失败时关闭测试管道回收该实例。脚本没有前台切换功能。
 
 GitHub 托管的 Windows 作业已具备一次性隔离虚拟机，运行相同的原生用例时直接使用该虚拟机的桌面。启动条件同时检查 GitHub Actions 与 github-hosted 标识。普通本机、仅设置 CI 的机器和自托管运行器均走独立桌面，创建失败时不会改在当前屏幕打开。
+
+两个环境都以本次启动的进程号与主窗口标题发送关闭请求，再检查进程正常退出。独立工具窗可能处于最上层，因此不能只关闭前台窗口。软件渲染测试停用遮挡降速。LOD 飞行前明确聚焦画布，用 32 格/秒档位跨页，再恢复原设置。桌面作业包含从零编译和整个串行操作流程，时限为 45 分钟。
+
+测试用新世界可能落在系统文档盘，测试输出则位于另一个盘。[测试收集器](../tests/collect-world-export.ts)仅在 `EXDEV` 时复制到新目录，保留原输出。跨盘拒绝覆盖与权限错误用 `pnpm exec vitest run tests/collect-world-export.test.ts` 复测。生产环境的存档输出路径与保护规则不变。

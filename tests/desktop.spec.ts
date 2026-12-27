@@ -253,29 +253,31 @@ async function withDesktop(
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
           '--remote-debugging-port=' +
           port +
-          (hosted
-            ? ' --enable-unsafe-swiftshader'
-            : ' --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling' +
-              (process.env.OWF_TEST_GPU === 'system'
-                ? ''
-                : ' --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader')),
+          ' --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling' +
+          (!hosted && process.env.OWF_TEST_GPU === 'system'
+            ? ''
+            : ' --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader'),
       },
       windowsHide: true,
     },
   );
   const requestClose = () => {
     if (hosted) {
-      const sent = execFileSync(
+      if (!child.pid) throw Error('No editor process to close');
+      execFileSync(
         'powershell.exe',
         [
           '-NoProfile',
           '-NonInteractive',
-          '-Command',
-          `(Get-Process -Id ${child.pid}).CloseMainWindow()`,
+          '-WindowStyle',
+          'Hidden',
+          '-File',
+          resolve('tools/desktop-tests/isolated-window.ps1'),
+          '-CloseHosted',
+          String(child.pid),
         ],
         { windowsHide: true },
       );
-      expect(sent.toString().trim()).toBe('True');
     } else child.stdin.write('close\n');
   };
   let startupError: Error | undefined;

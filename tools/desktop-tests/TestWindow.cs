@@ -60,6 +60,22 @@ public static class TestWindow {
         return found;
     }
 
+    static void CloseEditor(IntPtr desk, uint owner) {
+        var window = FindWindow(desk, owner);
+        if (window == IntPtr.Zero) throw new InvalidOperationException("No matching editor window on test desktop");
+        if (!PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
+    }
+
+    // The GitHub VM runs the application on the runner desktop. A floating
+    // tool window can be above the editor, so Process.MainWindowHandle is
+    // ambiguous. EnumDesktopWindows(NULL, ...) uses the calling desktop.
+    public static void CloseHostedEditor(uint owner) {
+        if (owner == 0 || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true"
+            || Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")
+            throw new InvalidOperationException("Hosted runner required");
+        CloseEditor(IntPtr.Zero, owner);
+    }
+
     public static void Probe() {
         string name;
         var desk = NewDesktop(out name);
@@ -86,9 +102,7 @@ public static class TestWindow {
                         var line = input.Result;
                         if (line == null) return 2; // Test failed. Release only this instance in finally.
                         if (line != "close") throw new InvalidOperationException("Unexpected test action");
-                        var window = FindWindow(desk, child.pid);
-                        if (window == IntPtr.Zero) throw new InvalidOperationException("No matching editor on isolated desktop");
-                        if (!PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
+                        CloseEditor(desk, child.pid);
                         input = Task.Run(() => Console.ReadLine());
                     }
                     uint code;

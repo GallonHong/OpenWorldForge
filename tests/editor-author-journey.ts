@@ -1,6 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 import { createHash } from 'node:crypto';
-import { readFile, readdir, rename, unlink } from 'node:fs/promises';
+import { readFile, readdir, unlink } from 'node:fs/promises';
+import { collectWorldExport } from './collect-world-export';
 import { join, dirname, basename } from 'node:path';
 import { landmassFixture } from './editor-landmass-fixtures';
 
@@ -250,9 +251,8 @@ export async function verifyAuthorJourney(page: Page, root: string, bedrock: boo
   await output.getByRole('button', { name: '关闭', exact: true }).click();
   await home();
   // Only relocate this run's verified generated export; the fixture is never the target.
-  const published = root + '-published';
-  await rename(dirname(file), published);
-  await open(join(published, basename(file)), bedrock);
+  const published = await collectWorldExport(file, root);
+  await open(published, bedrock);
   await source();
   await rev(0);
   await destination();

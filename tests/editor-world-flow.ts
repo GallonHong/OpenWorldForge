@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test';
-import { readFile, unlink, rename } from 'node:fs/promises';
+import { readFile, unlink } from 'node:fs/promises';
+import { collectWorldExport } from './collect-world-export';
 import { join, dirname, basename } from 'node:path';
 import { writeWorldFixture } from './world-browser-fixtures';
 import { writeBedrockExportFixture } from './world-export-fixtures';
@@ -79,7 +80,7 @@ export async function verifyLiveWorld(page: Page, root: string, bedrock: boolean
   }
   await output.getByRole('button', { name: '关闭' }).click();
   // Keep this newly generated export beside its own test fixture for inspection.
-  await rename(dirname(target), root + '-published');
+  await collectWorldExport(target, root);
   await buttons('另存工程').click();
   const save = page.getByRole('dialog', { name: '保存世界工程' });
   await save.getByRole('button', { name: '保存工程', exact: true }).click();

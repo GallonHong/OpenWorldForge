@@ -259,6 +259,14 @@ export async function verifyEditorLodFlow(page: Page, root: string, only?: strin
     } else await scene(0);
     const beforeFlight = await settle('0,0');
     await expect(field('切换视角')).toHaveValue('perspective');
+    // Keep a real key-driven crossing even at low software-rendering FPS.
+    // Flight integration caps the time per frame. Select a known travel
+    // speed and explicitly transfer keyboard ownership from the map fields.
+    const speed = field('飞行速度');
+    const originalSpeed = await speed.inputValue();
+    await speed.selectOption('5');
+    await canvas.focus();
+    await expect(canvas).toBeFocused();
     const current = (await canvas.boundingBox())!;
     await page.mouse.move(current.x + current.width * 0.5, current.y + current.height * 0.5);
     await page.mouse.down({ button: 'right' });
@@ -272,7 +280,7 @@ export async function verifyEditorLodFlow(page: Page, root: string, only?: strin
             const center = await stats.getAttribute('data-center');
             return Number(center?.split(',')[0]);
           },
-          { timeout: 7000, intervals: [120, 160] },
+          { timeout: 20000, intervals: [120, 160] },
         )
         .toBeGreaterThanOrEqual(22);
     } finally {
@@ -282,6 +290,7 @@ export async function verifyEditorLodFlow(page: Page, root: string, only?: strin
     }
     await expect(viewport).toHaveAttribute('data-flight', 'false');
     await expect(page.locator('.wb-progress')).toHaveCount(0);
+    await speed.selectOption(originalSpeed);
     const flight = await stats.evaluate((el) => ({ ...(el as HTMLElement).dataset }));
     expect(flight.center).not.toBe(beforeFlight.center);
     await mapButton.click();

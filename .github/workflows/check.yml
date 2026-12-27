@@ -30,6 +30,7 @@ jobs:
           rustup default stable
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - run: pnpm exec vitest run tests/collect-world-export.test.ts
       - run: pnpm exec playwright install --only-shell chromium
       - run: pnpm test:e2e
 
@@ -37,7 +38,9 @@ jobs:
     # Keep the actual WebView2 test on a separate host from the compiler checks.
     # https://github.com/actions/runner-images/issues/14738
     runs-on: windows-2022
-    timeout-minutes: 25
+    # Allow for a clean release build, serial WebView2 journeys, four LOD
+    # scenes and full-world export/readback on a software renderer.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
