@@ -169,7 +169,7 @@ pub(super) fn load(e: &Editor, r: &Request, src: &mut Source) -> Result<Vec<Buil
             .enumerate()
             .map(|(i, &kind)| {
                 let index = match kind {
-                    Kind::Tavern => 1,
+                    Kind::Tavern | Kind::Bakery => 1,
                     Kind::FishMarket => 0,
                     Kind::Lookout => 2,
                 };
@@ -183,7 +183,24 @@ pub(super) fn load(e: &Editor, r: &Request, src: &mut Source) -> Result<Vec<Buil
                     cells: if let Some(t) = template {
                         t.local()?
                     } else {
-                        crate::world_plan::street_template(index)?
+                        let mut cells = crate::world_plan::street_template(index)?;
+                        if kind == Kind::Bakery {
+                            // The same hand-authored shop shell, with light
+                            // plaster, bread-coloured roof and a clear shopfront.
+                            for (p, state) in &mut cells {
+                                let id = match state.name() {
+                                    "bricks" => "minecraft:orange_terracotta",
+                                    "spruce_planks" => "minecraft:birch_planks",
+                                    "yellow_stained_glass" => "minecraft:light_blue_stained_glass",
+                                    "yellow_terracotta" => "minecraft:white_wool",
+                                    "dark_oak_planks" if p[1] == 3 => "minecraft:oak_planks",
+                                    _ => continue,
+                                };
+                                *state = crate::world_plan::street_state(id)
+                                    .map_err(|_| "面包店材料未注册")?;
+                            }
+                        }
+                        cells
                     },
                 })
             })
@@ -287,12 +304,38 @@ pub(super) fn fit(
         }
         let mut order: Vec<_> = (0..path.len()).collect();
         let slot = (i + 1) * path.len() / (stores.len() + 1);
-        order.sort_by_key(|n| n.abs_diff(slot));
+        order.sort_by_key(|&n| {
+            let [x, _, z] = path[n];
+            let score = if b.previous.is_some() {
+                0
+            } else {
+                match b.kind {
+                    Kind::FishMarket => facts
+                        .get([x, z])
+                        .and_then(|f| f.distance_to_water)
+                        .map_or(64, |d| d.min(64)) as usize,
+                    Kind::Tavern => usize::from(
+                        n == 0
+                            || n + 1 == path.len()
+                            || path[n - 1][0] == path[n + 1][0]
+                            || path[n - 1][2] == path[n + 1][2],
+                    ),
+                    _ => 0,
+                }
+            };
+            (score, n.abs_diff(slot))
+        });
         let mut chosen = None;
-        'sites: for n in order {
+        // Prefer the previous orientation anywhere along the new road.
+        // Only turn a hand-edited storefront if no such site fits.
+        let count = if b.previous.is_some() { 2 } else { 1 };
+        'sites: for (pass, n) in (0..count).flat_map(|pass| order.iter().map(move |&n| (pass, n))) {
             let [x, _, z] = path[n];
             for toward in [[0, 1], [1, 0], [0, -1], [-1, 0]] {
-                if b.previous.as_ref().is_some_and(|old| old.toward != toward) {
+                if b.previous
+                    .as_ref()
+                    .is_some_and(|old| (old.toward != toward) != (pass == 1))
+                {
                     continue;
                 }
                 let [tx, tz] = toward;
@@ -338,16 +381,24 @@ pub(super) fn fit(
                     continue;
                 }
                 let mut cells = vec![];
+                let src_dir = b.previous.as_ref().map_or([0, 1], |s| s.toward);
+                let rotation = [
+                    RotationY::Deg0,
+                    RotationY::Deg90,
+                    RotationY::Deg180,
+                    RotationY::Deg270,
+                ]
+                .into_iter()
+                .find(|r| {
+                    r.apply([src_dir[0], 0, src_dir[1]]).ok() == Some([toward[0], 0, toward[1]])
+                })
+                .ok_or("入口朝向无效")?;
                 for (local, block) in &b.cells {
                     checks += 1;
                     if checks > 1_048_576 {
                         return Err("临街位置复核超出预算，请缩短街道");
                     }
-                    let rel = if b.previous.is_none() {
-                        turn(*local, toward)
-                    } else {
-                        *local
-                    };
+                    let rel = rotation.apply(*local).map_err(|_| "商铺相对坐标越界")?;
                     let pos = add(door, rel);
                     let col = [pos[0], pos[2]];
                     if taken.contains(&col)
@@ -362,16 +413,7 @@ pub(super) fn fit(
                         break;
                     }
                     footprint.insert(col);
-                    let state = if b.previous.is_none() && b.source.is_some() {
-                        let rotation = [
-                            RotationY::Deg0,
-                            RotationY::Deg90,
-                            RotationY::Deg180,
-                            RotationY::Deg270,
-                        ]
-                        .into_iter()
-                        .find(|r| r.apply([0, 0, 1]).ok() == Some([toward[0], 0, toward[1]]))
-                        .ok_or("铺位朝向无效")?;
+                    let state = if rotation != RotationY::Deg0 {
                         let (state, warnings) =
                             transform_block_state(block, rotation, Mirror::None, pos);
                         if !warnings.is_empty() {

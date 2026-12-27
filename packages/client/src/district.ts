@@ -13,7 +13,7 @@ import type {
   DistrictPreview,
 } from './district-scenarios/types';
 export type StreetStyle = 'oldTown' | 'hillside' | 'waterfront' | 'grid';
-export type StoreKind = 'tavern' | 'fishMarket' | 'lookout';
+export type StoreKind = 'tavern' | 'fishMarket' | 'lookout' | 'bakery';
 export type StreetPoint = [number, number];
 export interface ShopRef {
   assetId: string;
@@ -48,6 +48,7 @@ export interface StreetShop {
   source?: ShopRef;
 }
 export interface StreetReport {
+  dryMarket?: boolean;
   lampSpacing?: number;
   cut?: number;
   fill?: number;
@@ -105,7 +106,7 @@ export function validDistrict(r: DistrictReport) {
         (a, i) =>
           a &&
           a.group === 257 + (s.id - 1) * 4 + i &&
-          ['tavern', 'fishMarket', 'lookout'].includes(a.kind) &&
+          ['tavern', 'fishMarket', 'lookout', 'bakery'].includes(a.kind) &&
           point(a.door) &&
           xz(a.toward) &&
           typeof a.locked === 'boolean' &&

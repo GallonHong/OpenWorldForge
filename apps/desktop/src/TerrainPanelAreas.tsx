@@ -32,6 +32,8 @@ const titles: Record<AreaRecipe['kind'], string> = {
 const limits = {
   height: [1, 80],
   density: [0, 100],
+  understory: [0, 100],
+  reeds: [0, 100],
   depth: [1, 32],
   level: [-4096, 4096],
   feather: [0, 24],
@@ -98,6 +100,8 @@ function AreaControls({
   const [params, setParams] = useState<Params>({
     height: 5,
     density: 70,
+    understory: 0,
+    reeds: 0,
     depth: 3,
     level: hit?.[1] ?? data?.min[1] ?? 63,
     seed: 1898,
@@ -140,7 +144,14 @@ function AreaControls({
     setPoint(undefined);
     if (a) {
       setKind(a.recipe.kind);
-      setParams((p) => ({ ...p, ...a.recipe, feather: a.feather, seed: a.seed }));
+      setParams((p) => ({
+        ...p,
+        ...a.recipe,
+        feather: a.feather,
+        seed: a.seed,
+        understory: a.understory ?? 0,
+        reeds: a.reeds ?? 0,
+      }));
     }
   }
   useLayoutEffect(() => {
@@ -160,6 +171,7 @@ function AreaControls({
         seed: params.seed,
         feather: params.feather,
         recipe: { kind: 'forest', density: params.density },
+        understory: params.understory,
       },
     });
     capture.current = (stroke) => {
@@ -354,10 +366,12 @@ function AreaControls({
         </Property>
         {(kind === 'wooded' || kind === 'mountain') && numberField('height', '山高')}
         {(kind === 'wooded' || kind === 'forest') && numberField('density', '密度 %')}
+        {(kind === 'wooded' || kind === 'forest') && numberField('understory', '林下蕨类 %')}
         {kind === 'lake' && (
           <>
             {numberField('level', '水面 Y')}
             {numberField('depth', '湖深')}
+            {numberField('reeds', '岸边芦苇 %')}
           </>
         )}
         {kind !== 'reserve' && numberField('feather', '边缘过渡')}
@@ -376,6 +390,8 @@ function AreaControls({
                   painted,
                   name: name.trim() || titles[kind],
                   recipe: recipe(kind, params),
+                  reeds: kind === 'lake' ? params.reeds : 0,
+                  understory: kind === 'forest' || kind === 'wooded' ? params.understory : 0,
                   outline: ring,
                   seed: params.seed,
                   feather: params.feather,

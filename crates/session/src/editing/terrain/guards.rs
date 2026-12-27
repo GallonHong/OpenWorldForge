@@ -35,6 +35,12 @@ impl Guards<'_> {
         original: &ColumnInfo,
     ) -> Option<TerrainPlanResult> {
         let floor = original.surface.ground();
+        if self.streets.contains(&[x, z]) {
+            return Some(conflict(
+                [x, floor, z],
+                "已建街道或店铺需要保留，请先调整山坡或改线",
+            ));
+        }
         let low = floor.min(old).min(new);
         let high = floor.max(old).max(new);
         if !natural(original.top_state.id()) {

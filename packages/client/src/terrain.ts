@@ -79,6 +79,8 @@ export type AreaRecipe =
   | { kind: 'lake'; depth: number; level: number }
   | { kind: 'reserve' };
 export interface TerrainArea {
+  understory?: number;
+  reeds?: number;
   painted?: [number, number, number][];
   tree?: TreeAsset;
   id: number;

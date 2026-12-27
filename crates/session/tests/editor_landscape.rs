@@ -383,6 +383,84 @@ fn bedrock_window_uses_native_tree_and_water_states() {
 fn spruce() -> Value {
     json!({"assetId":"local-spruce","name":"云杉","version":2,"digest":"spruce-v2","palette":["minecraft:spruce_log[axis=y]","minecraft:spruce_leaves[distance=1,persistent=true,waterlogged=false]"],"blocks":[[0,0,0,0],[0,1,0,0],[0,2,0,1],[1,2,0,1],[-1,2,0,1]]})
 }
+
+fn soil() -> Volume {
+    let mut v = ground();
+    let dirt = v
+        .register(BlockState::new("minecraft:dirt").unwrap())
+        .unwrap();
+    for x in -16..16 {
+        for z in 0..16 {
+            v.put([x, -8, z], dirt).unwrap();
+        }
+    }
+    v
+}
+fn live_blocks(v: &Value, id: &str) -> BTreeSet<[i32; 3]> {
+    v["worldProject"]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c[1] == id)
+        .map(|c| serde_json::from_value(c[0].clone()).unwrap())
+        .collect()
+}
+
+#[test]
+fn expanding_a_lake_moves_only_the_actual_reed_strip_and_blocks_a_flooded_pin() {
+    let mut e = open(soil());
+    let mut op = area(json!({"kind":"lake","level":-8,"depth":2}));
+    op["op"]["area"]["reeds"] = json!(100);
+    op["op"]["area"]["outline"] = json!([[-4, 4], [4, 4], [4, 12], [-4, 12]]);
+    let initial = apply(&mut e, op.clone());
+    let reeds = live_blocks(&initial, "minecraft:sugar_cane");
+    assert_eq!(reeds.len(), 32);
+    assert!(reeds.contains(&[4, -7, 8]));
+    op["op"]["area"]["id"] = json!(1);
+    op["op"]["area"]["outline"] = json!([[-4, 4], [8, 4], [8, 12], [-4, 12]]);
+    let wider = apply(&mut e, op.clone());
+    let next = live_blocks(&wider, "minecraft:sugar_cane");
+    assert_eq!(next.len(), 40);
+    assert!(!next.contains(&[4, -7, 8]) && next.contains(&[8, -7, 8]));
+    let pinned = apply(
+        &mut e,
+        json!({"action":"terrain","op":{"op":"tree","at":[11,8],"remove":false}}),
+    );
+    op["op"]["area"]["outline"] = json!([[-4, 4], [13, 4], [13, 12], [-4, 12]]);
+    let blocked = run(&mut e, op);
+    assert_eq!(
+        blocked["worldProject"]["changed"],
+        pinned["worldProject"]["changed"]
+    );
+    assert!(blocked["warning"].as_str().unwrap().contains("手种树"));
+    assert_eq!(blocked["pending"], 0);
+}
+
+#[test]
+fn understory_thinning_preserves_tree_positions_and_feedback_matches_live_forest_brush() {
+    let mut e = open(soil());
+    let shape = json!({"name":"林下草本","recipe":{"kind":"forest","density":65},"seed":951,"outline":[],"feather":2,"understory":100});
+    let op = forest_brush(shape, false, json!([[-8, 8], [8, 8]]), 5);
+    let token = e.token();
+    let preview = e
+        .terrain_feedback(token, serde_json::from_value(op["op"].clone()).unwrap())
+        .unwrap();
+    assert!(preview.warning.is_none());
+    assert_eq!(e.token(), token);
+    let covered = run(&mut e, op);
+    assert_eq!(cells(&covered).len(), preview.columns.len());
+    assert!(count(&covered, "minecraft:fern") > 15);
+    let mut a = covered["terrain"]["areas"][0].clone();
+    a["understory"] = json!(0);
+    let thinned = apply(
+        &mut e,
+        json!({"action":"terrain","op":{"op":"putArea","area":a}}),
+    );
+    assert_eq!(count(&thinned, "minecraft:fern"), 0);
+    for id in ["minecraft:oak_log", "minecraft:oak_leaves"] {
+        assert_eq!(live_blocks(&covered, id), live_blocks(&thinned, id));
+    }
+}
 fn forest_brush(area: Value, erase: bool, path: Value, radius: u8) -> Value {
     json!({"action":"terrain","op":{"op":"forestBrush","area":area,"samples":path,"radius":radius,"erase":erase}})
 }

@@ -869,6 +869,7 @@ impl Editor {
                     &self.history.terrain,
                     op,
                     terrain::Guards {
+                        streets: self.street_columns(),
                         manual: &manual_cells,
                         protected: self.history.protected,
                         streaming: self.stream.is_some(),

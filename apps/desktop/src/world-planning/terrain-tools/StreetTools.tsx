@@ -25,6 +25,7 @@ const styles: Record<StreetStyle, string> = {
 };
 const shops: Record<StoreKind, string> = {
   tavern: '炉火酒馆',
+  bakery: '麦香面包店',
   fishMarket: '潮汐鱼市',
   lookout: '望山亭',
 };
@@ -362,6 +363,11 @@ function Controls({ data, run, capture, disabled, box, library, focusGroups }: P
           disabled={disabled || !!error || draft.path.length < 2}
           onClick={preview}
         />
+        {actual?.dryMarket && (
+          <p className="terrain-hint" role="status">
+            鱼市附近八格内未找到可靠水岸。保留沿街鱼摊，不建设水岸设施。
+          </p>
+        )}
         {actual && (
           <p className="terrain-hint">
             {actual.path.length} 格中心线 · {actual.shops.length} 栋建筑 · {actual.connectors}{' '}

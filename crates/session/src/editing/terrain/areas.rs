@@ -23,6 +23,10 @@ pub enum Recipe {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Area {
+    #[serde(default)]
+    understory: u8,
+    #[serde(default)]
+    reeds: u8,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     setbacks: Vec<Xz>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -207,6 +211,14 @@ pub(super) fn validate(doc: &TerrainDocument) -> Result<()> {
     let mut ids = BTreeSet::new();
     let mut layers = 0;
     for a in &doc.areas {
+        if a.understory > 100
+            || a.reeds > 100
+            || (a.understory != 0
+                && !matches!(a.recipe, Recipe::Forest { .. } | Recipe::Wooded { .. }))
+            || (a.reeds != 0 && !matches!(a.recipe, Recipe::Lake { .. }))
+        {
+            return Err("林下或岸线植被需要匹配区域，密度范围为 0 到 100");
+        }
         if a.setbacks.len() > 17_161
             || a.setbacks
                 .iter()
@@ -354,12 +366,16 @@ pub(super) fn material(base: &Volume, id: &str) -> Result<BlockState> {
     if matches!(base.source, "bedrock" | "project_bedrock") {
         // In the bundled native Bedrock palette oak foliage uses the older
         // leaves+old_leaf_type entry. The first oak_log row points along X.
-        let name = if id == "minecraft:oak_leaves" {
-            "minecraft:leaves"
-        } else {
-            id
+        let name = match id {
+            "minecraft:oak_leaves" => "minecraft:leaves",
+            "minecraft:sugar_cane" => "minecraft:reeds",
+            "minecraft:fern" => "minecraft:tallgrass",
+            _ => id,
         };
         let mut m = default_material("bedrock", name).ok_or("基岩方块目录不支持该地形材质")?;
+        if id == "minecraft:fern" {
+            m.properties.insert("tall_grass_type".into(), "fern".into());
+        }
         if id == "minecraft:oak_log" {
             m.properties.insert("pillar_axis".into(), "y".into());
         }
@@ -375,6 +391,107 @@ pub(super) fn material(base: &Volume, id: &str) -> Result<BlockState> {
 }
 
 impl Field {
+    fn ground_cover(
+        &mut self,
+        base: &Volume,
+        doc: &TerrainDocument,
+        columns: &[landscape::LandscapeColumn],
+    ) -> Result<()> {
+        let Some([x0, z0, x1, _]) = self.bounds else {
+            return Ok(());
+        };
+        let width = (x1 - x0 + 1) as usize;
+        let mut plans = vec![];
+        for area in &doc.areas {
+            if area.understory > 0 || area.reeds > 0 {
+                plans.push((area, area.region()?));
+            }
+        }
+        if plans.is_empty() {
+            return Ok(());
+        }
+        let mut count = 0;
+        for (&p @ [x, z], s) in &self.surfaces {
+            let i = (z - z0) as usize * width + (x - x0) as usize;
+            let c = columns[i];
+            let Some(y) = s.ground().checked_add(1) else {
+                return Err("植被高度越界");
+            };
+            if c.protected
+                || c.reserved
+                || c.road
+                || c.step.is_none()
+                || s.water().is_some()
+                || self.trees.contains_key(&p)
+                || tools::known(base, [x, y, z]) != Some(0)
+            {
+                continue;
+            }
+            let Some(ground) = inspect_base_column(base, p) else {
+                continue;
+            };
+            let soil = ground.top_state.id();
+            let supports =
+                owf_world::materials::Detail::Plant.supports(soil) || soil == "minecraft:grass";
+            let mut species = None;
+            for (a, mask) in &plans {
+                if supports
+                    && a.understory > 0
+                    && mask.sample(p).inside
+                    && landscape::reed_density(a.seed ^ 0x57544d50, p, a.understory)
+                {
+                    species = Some("minecraft:fern");
+                }
+                if (supports || soil == "minecraft:sand")
+                    && a.reeds > 0
+                    && landscape::reed_density(a.seed, p, a.reeds)
+                    && [[x + 1, z], [x - 1, z], [x, z - 1], [x, z + 1]]
+                        .into_iter()
+                        .any(|q| {
+                            mask.sample(q).inside
+                                && self.surfaces.get(&q).and_then(|n| n.water()) == Some(s.ground())
+                        })
+                {
+                    species = Some("minecraft:sugar_cane");
+                    break;
+                }
+            }
+            if let Some(id) = species {
+                count += 1;
+                if count > 12_000 {
+                    return Err("地表植被超过 12,000 格，请调低密度");
+                }
+                self.trees
+                    .entry(p)
+                    .or_default()
+                    .insert(y, material(base, id)?);
+                self.crowns.push((p, BTreeSet::from([[x, y, z]])));
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn exclude_streets(&mut self, streets: &BTreeSet<Xz>, pins: &[Xz]) {
+        if streets.is_empty() {
+            return;
+        }
+        let mut keep = BTreeSet::new();
+        let mut remove = BTreeSet::new();
+        for (root, members) in &self.crowns {
+            if !pins.contains(root) && members.iter().any(|p| streets.contains(&[p[0], p[2]])) {
+                remove.extend(members);
+            } else {
+                keep.extend(members);
+            }
+        }
+        for &&[x, y, z] in remove.difference(&keep) {
+            if let Some(column) = self.trees.get_mut(&[x, z]) {
+                column.remove(&y);
+                if column.is_empty() {
+                    self.trees.remove(&[x, z]);
+                }
+            }
+        }
+    }
     pub(super) fn build(
         doc: &TerrainDocument,
         ops: &[LayerOp],
@@ -537,6 +654,7 @@ impl Field {
             }
         }
         if roots.is_empty() {
+            out.ground_cover(base, doc, &columns)?;
             return Ok(out);
         }
         let local = doc
@@ -679,6 +797,7 @@ impl Field {
             })?;
             out.crowns.push(([x, z], members));
         }
+        out.ground_cover(base, doc, &columns)?;
         Ok(out)
     }
 }

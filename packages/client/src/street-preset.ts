@@ -39,7 +39,7 @@ function valid(value: StreetPreset) {
     Array.isArray(value.shops) &&
     value.shops.length <= 4 &&
     value.shops.every((s) => {
-      if (!s || !['tavern', 'fishMarket', 'lookout'].includes(s.kind)) return false;
+      if (!s || !['tavern', 'fishMarket', 'lookout', 'bakery'].includes(s.kind)) return false;
       const r = s.source;
       return (
         r === undefined ||

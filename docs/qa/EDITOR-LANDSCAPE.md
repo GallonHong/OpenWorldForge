@@ -52,7 +52,7 @@ pnpm exec vitest run packages/client/src/street-path.test.ts
 
 在同一工程完成组内手改并应用，打开“程序化 → 画路径 → 街道预设”。只勾选要独立收录的店铺。保存时按当前 token 和 revision 提取已加载的外框，使用组成员坐标过滤邻店、灯和空地，重新定位到局部坐标，再由 Archivox 进行 Sponge 编码和回读。非成员格作为结构空位保存。勾选项写入本机素材库新条目，没有勾选的沿用内置模板或上一次绑定的版本。
 
-预设记录存于当前设备的 `owf.street-presets.v1`，记录路宽、铺装、选路风格、商铺顺序、选中素材的固定版本与入口方向。没有保存源地图路径。新工程加载时只读取该版本，库中新版不替换既有预设。版本已删除或摘要不符时停止。预设目录写入失败时，撤回本次批次创建、且未再被使用的独立副本。实体数据无法按该模板迁移时停止收录。
+预设记录存于当前设备的 `owf.street-presets.v1`，记录路宽、铺装、灯距、选路风格、商铺顺序、选中素材的固定版本与入口方向。没有保存源地图路径。新工程加载时只读取该版本，库中新版不替换既有预设。版本已删除或摘要不符时停止。预设目录写入失败时，撤回本次批次创建、且未再被使用的独立副本。实体数据无法按该模板迁移时停止收录。
 
 ```powershell
 pnpm exec vitest run packages/client/src/street-preset.test.ts
@@ -78,3 +78,20 @@ cargo test --locked -p owf-session --test editor_street --test editor_groups
 “地形 → 坡面衔接 → 预览挡土墙和台阶”只捕获下一次拖动。沿主轴规划 2–64 格的直线，每格至多抬升一级，首尾留落脚点。复用当前地表和已知格检查，三格全宽核对地下支撑和两格净空。只接受能安全填筑的坡面。受阻时回报坐标，不挖穿现有坡体。确认后按手工设施计入普通修改历史。刷林区时同一低频只读预览会分别显示将增加和去除的树干与树冠格。
 
 合成窗口复验 `editor_landscape` 15 项、`editor_street` 7 项、`editor_groups` 4 项、`road` 6 项。五格断面在 34 排地面上外侧切下 34 格、另一侧填入 34 格，外一列不动，撤销清空净修改。固定两端锚点，水岸平移四格时中段连续九排从 X=-4 移到 X=0。山路绕开四格高脊线，浅层通道上方未铺装。镜像坡面各建三级台阶，验证全宽、取消、应用后手改保护和撤销。新街道可设 4–32 格地灯间距，0 为关闭，间距进入街道预设。支持的道路仅在地表落地，不得跨越未知或无支撑的沟槽。
+
+## 联动增补复验
+
+最终同批次执行以下专项。前一节的数字是增补前的阶段记录，不与这一批重复累加。
+
+```powershell
+cargo test --locked -p owf-session --test editor_groups --test editor_landscape --test editor_street --test road
+pnpm exec vitest run packages/client/src/terrain-tree.test.ts packages/client/src/terrain-trail.test.ts packages/client/src/terrain.test.ts packages/client/src/street-preset.test.ts packages/client/src/street-path.test.ts packages/viewport/src/terrain-feedback.test.ts
+pnpm exec tsc --noEmit --pretty false
+```
+
+Rust 共 39 项通过，分为普通组 4、地形生态 17、街道 12、既有道路 6。Vitest 六个文件共 14 项通过，最后一次 TypeScript 检查无诊断。
+
+- **路和林地。** 在已建街道上重新布林、换种子，再移走道路。旧路段恢复的橡树原木和树叶逐格等同于直接用新种子生成的对照林区。只更改林下蕨类密度时，树干和树冠不动。扩湖后有效岸线上的甘蔗从 32 格调整为 40 格，旧岸植物退去，再扩大淹到手种树时整次拒绝。
+- **转向和换铺装。** 道路转向时优先保持原朝向，原朝向无法容纳时检查安全旋转。测试含手改门头、转向后的门前通路。只换铺装时路线、分组和两家商铺内的手改均不动。酒馆优先街角，鱼市优先临水位置，八格内没有可靠水岸会提示只保留沿街摊位。没有建造新码头。
+- **双店跨图。** Rust 回归先改酒馆金块门头、铁块吧台和面包店翡翠块橱窗。仅快照酒馆，再把原街门头换成钻石块。在新工程放置快照，逐格核实金块、铁块和原版浅蓝玻璃橱窗，同时确认原工程仍有最新的钻石门头和翡翠橱窗。客户端另用真实 Sponge 编解码和本地内存库确认独立副本及固定版本。基岩窗口复测原生铺装、地灯、重开撤销，并拒绝跨版套入 Java 店铺。
+- **桌面。** 集成负责人已报告 Windows 用例 `editor productization · terrain, forest and existing streets` 首次通过。该 helper 实际覆盖合成蓝图导入、折线松手、撤销、两店移街和锁定，未覆盖桌面上的素材库跨图、真实游戏重进或完整联合城市评分。没有读写用户地图。文字告示牌、库存等实体不会在街道模板中无损迁移，遇到不支持的数据会拒绝操作。

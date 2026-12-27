@@ -27,6 +27,7 @@ pub enum Style {
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
     Tavern,
+    Bakery,
     FishMarket,
     Lookout,
 }
@@ -65,6 +66,8 @@ pub struct Shop {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Summary {
     #[serde(default)]
+    dry_market: bool,
+    #[serde(default)]
     lamp_spacing: u8,
     #[serde(default)]
     cut: usize,
@@ -85,11 +88,14 @@ pub struct Summary {
 #[serde(deny_unknown_fields)]
 pub(crate) struct State {
     pub(crate) members: Vec<Vec<Point>>,
+    #[serde(default)]
+    pub(crate) occupied: BTreeSet<Xz>,
     restore: Patch,
 }
 impl State {
     pub(super) fn validate(&self, summary: &Summary) -> Result<()> {
         if self.restore.size()? > 8192
+            || self.occupied.len() > 8192
             || summary.shops.len() > 4
             || self.members.len() != summary.shops.len()
             || summary.path.is_empty()
@@ -185,6 +191,19 @@ pub(super) fn plan(
     }
     let mut src = Source::load(e, &request)?;
     let shops = shops::load(e, &request, &mut src)?;
+    if let Some(id) = request.id
+        && let Some((_, event)) = latest(&e.history, Some(id))
+        && let Some(prior) = &event.street
+    {
+        terrain::recover_forest(
+            &e.base,
+            &mut src.ground,
+            &e.history.terrain,
+            &prior.occupied,
+            &src.manual,
+            &mut src.touched,
+        )?;
+    }
     let trees = terrain::removable_trees(
         &e.base,
         &src.ground,
@@ -298,7 +317,7 @@ pub(super) fn plan(
             && (!side && request.width == 1 || side);
         let material = if light {
             let (platform, id) = if matches!(src.ground.source, "bedrock" | "project_bedrock") {
-                ("bedrock", "minecraft:sealantern")
+                ("bedrock", "minecraft:sea_lantern")
             } else {
                 ("java", "minecraft:sea_lantern")
             };
@@ -321,6 +340,21 @@ pub(super) fn plan(
     }
     let id = request.id.unwrap_or(e.history.cursor + 1);
     let (stores, members) = shops::fit(e, &src, &facts, &path, &reserve, shops, &mut generated)?;
+    if let Some(id) = request.id
+        && let Some((_, event)) = latest(&e.history, Some(id))
+        && let Some(old) = &event.report.street
+        && old.anchors == request.path
+        && old.width == request.width
+        && old.style == request.style
+        && (old.path != path
+            || old
+                .shops
+                .iter()
+                .zip(&stores)
+                .any(|(a, b)| a.door != b.door || a.toward != b.toward))
+    {
+        return Err("更换铺装或灯距不能改变路线和店铺位置，请先复核新障碍或明确改线");
+    }
     let connectors = shops::connect_locked(
         &stores,
         &mut generated,
@@ -330,15 +364,17 @@ pub(super) fn plan(
         &src.ground,
         preset,
     )?;
-    let built = generated
+    let mut built = generated
         .keys()
         .map(|p| [p[0], p[2]])
         .collect::<BTreeSet<_>>();
+    built.extend(members.iter().flatten().map(|p| [p[0], p[2]]));
+    let mut generation = BTreeSet::new();
     let mut keep = BTreeSet::new();
     let mut cleared_trees = 0;
     for tree in trees {
         if tree.iter().any(|p| built.contains(&[p[0], p[2]])) {
-            cleared_trees += 1;
+            cleared_trees += usize::from(tree.len() > 1);
         } else {
             keep.extend(tree);
         }
@@ -347,10 +383,19 @@ pub(super) fn plan(
         let idx = src.ground.register(state)?;
         write_cell(&mut src.ground, p, idx)?;
         if !keep.contains(&p) {
+            generation.insert(p);
             generated.entry(p).or_insert_with(BlockState::air);
         }
     }
+    let dry_market = stores.iter().any(|s| {
+        s.kind == Kind::FishMarket
+            && facts
+                .get([s.door[0], s.door[2]])
+                .and_then(|f| f.distance_to_water)
+                .is_none_or(|d| d > 8)
+    });
     let summary = Summary {
+        dry_market,
         lamp_spacing: request.lamp_spacing,
         cut,
         fill,
@@ -365,7 +410,13 @@ pub(super) fn plan(
     };
     let mut original = Vec::new();
     for (&at, state) in &generated {
-        let before = tools::read(&src.ground, at).ok_or("街道遇到未知格，未修改")?;
+        // A reroute regenerates vegetation from the current forest rules,
+        // never the old tree frozen when the street was first laid.
+        let before = if generation.contains(&at) {
+            BlockState::air()
+        } else {
+            tools::read(&src.ground, at).ok_or("街道遇到未知格，未修改")?
+        };
         if before != *state {
             original.push((at, before, None));
         }
@@ -394,6 +445,7 @@ pub(super) fn plan(
         summary,
         State {
             members,
+            occupied: built,
             restore: Patch::from_bridge(original, vec![])?,
         },
     ))

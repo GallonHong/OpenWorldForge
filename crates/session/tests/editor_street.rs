@@ -64,6 +64,197 @@ fn road_only(style: &str, width: u16) -> Value {
     s["width"] = json!(width);
     op
 }
+#[test]
+fn bedrock_paving_and_lighting_are_native_and_a_java_shop_is_never_silently_substituted() {
+    let mut v = ground();
+    v.source = "bedrock";
+    let mut e = Editor::world_window(
+        None,
+        Source {
+            bedrock: true,
+            ..source()
+        },
+        [0, 0],
+        Some(v),
+    )
+    .unwrap()
+    .0;
+    let op = street(0, 0, None, vec![]);
+    assert!(
+        e.run(e.token(), serde_json::from_value(op).unwrap())
+            .is_err()
+    );
+    let mut request = road_only("grid", 3);
+    request["op"]["street"]["lampSpacing"] = json!(8);
+    let built = apply(&mut e, request);
+    assert_eq!(at(&built, [0, -8, 0]), Some("minecraft:stonebrick"));
+    assert!(
+        built["worldProject"]["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p[1] == "minecraft:sea_lantern")
+    );
+    let archive = e.export(e.token()).unwrap();
+    let (mut again, _) = Editor::open(archive, i32::MIN, i32::MAX).unwrap();
+    assert!(
+        run(&mut again, json!({"action":"undo"}))["worldProject"]["changed"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn snapshot_only_the_tavern_then_change_the_original_and_reuse_the_saved_revision_elsewhere() {
+    let mut e = open(ground());
+    let mut op = street(0, 0, None, vec![]);
+    op["op"]["street"]["shops"] = json!(["tavern", "bakery"]);
+    let first = apply(&mut e, op.clone());
+    let [x, y, z]: Point =
+        serde_json::from_value(first["district"]["street"]["shops"][0]["door"].clone()).unwrap();
+    let [u, v, w]: Point =
+        serde_json::from_value(first["district"]["street"]["shops"][1]["door"].clone()).unwrap();
+    let window = [u - 1, v + 2, w - 1];
+    let sign = [x, y + 3, z];
+    let bar = [x - 2, y + 1, z];
+    assert_eq!(
+        at(&first, window),
+        Some("minecraft:light_blue_stained_glass")
+    );
+    run(
+        &mut e,
+        json!({"action":"group","op":{"kind":"enter","id":257}}),
+    );
+    paint(&mut e, sign, "minecraft:gold_block");
+    paint(&mut e, bar, "minecraft:iron_block");
+    run(&mut e, json!({"action":"group","op":{"kind":"leave"}}));
+    let edited = paint(&mut e, window, "minecraft:emerald_block");
+    let mut palette = vec![];
+    let mut blocks = vec![];
+    for raw in edited["groups"][0]["cells"].as_array().unwrap() {
+        let p: Point = serde_json::from_value(raw.clone()).unwrap();
+        let material = at(&edited, p).unwrap();
+        let i = palette
+            .iter()
+            .position(|&m| m == material)
+            .unwrap_or_else(|| {
+                palette.push(material);
+                palette.len() - 1
+            });
+        blocks.push([p[0] - x + 4, p[1] - y, p[2] - z + 2, i as i32]);
+    }
+    let original = paint(&mut e, sign, "minecraft:diamond_block");
+    let mut second = open(ground());
+    op["op"]["street"]["path"] = json!([[10, -9], [10, 20]]);
+    op["op"]["street"]["templates"] = json!([{
+      "source":{"assetId":"snapshot","version":1,"digest":"v1","door":[4,0,2],"toward":[1,0]},
+      "palette":palette,"blocks":blocks},null]);
+    let restored = apply(&mut second, op);
+    assert_eq!(
+        at(&restored, [x + 10, y + 3, z]),
+        Some("minecraft:gold_block")
+    );
+    assert_eq!(
+        at(&restored, [x + 8, y + 1, z]),
+        Some("minecraft:iron_block")
+    );
+    assert_eq!(
+        at(&restored, [u + 9, v + 2, w - 1]),
+        Some("minecraft:light_blue_stained_glass")
+    );
+    assert_eq!(at(&original, window), Some("minecraft:emerald_block"));
+    assert_eq!(at(&original, sign), Some("minecraft:diamond_block"));
+    assert_eq!(at(&original, bar), Some("minecraft:iron_block"));
+}
+
+#[test]
+fn repaving_keeps_the_route_shops_and_their_later_edits_in_place() {
+    let mut e = open(ground());
+    let mut op = street(0, 0, None, vec![]);
+    op["op"]["street"]["shops"] = json!(["tavern", "bakery"]);
+    let first = apply(&mut e, op.clone());
+    let old = &first["district"]["street"];
+    let [x, y, z]: Point = serde_json::from_value(old["shops"][0]["door"].clone()).unwrap();
+    let [u, v, w]: Point = serde_json::from_value(old["shops"][1]["door"].clone()).unwrap();
+    paint(&mut e, [x, y + 3, z], "minecraft:gold_block");
+    let changed = paint(&mut e, [u - 1, v + 2, w - 1], "minecraft:emerald_block");
+    for s in changed["district"]["street"]["shops"].as_array().unwrap() {
+        assert_eq!(s["edited"], true);
+    }
+    op["op"]["project"] = json!(3);
+    op["op"]["dependencies"] = json!(4);
+    op["op"]["street"]["id"] = json!(1);
+    op["op"]["preset"] = json!("modern");
+    let done = apply(&mut e, op);
+    assert_eq!(old["path"], done["district"]["street"]["path"]);
+    assert_eq!(done["groups"], changed["groups"]);
+    assert_eq!(at(&done, [x, y + 3, z]), Some("minecraft:gold_block"));
+    assert_eq!(
+        at(&done, [u - 1, v + 2, w - 1]),
+        Some("minecraft:emerald_block")
+    );
+    assert_eq!(at(&done, [0, -8, 1]), Some("minecraft:gray_concrete"));
+}
+
+#[test]
+fn an_authored_shop_can_turn_onto_a_cross_street_without_losing_the_threshold() {
+    let mut e = open(ground());
+    let mut op = street(0, 0, None, vec![]);
+    op["op"]["street"]["shops"] = json!(["tavern"]);
+    let first = apply(&mut e, op.clone());
+    let [x, y, z]: Point =
+        serde_json::from_value(first["district"]["street"]["shops"][0]["door"].clone()).unwrap();
+    paint(&mut e, [x, y + 3, z], "minecraft:gold_block");
+    op["op"]["project"] = json!(2);
+    op["op"]["dependencies"] = json!(3);
+    op["op"]["street"]["id"] = json!(1);
+    op["op"]["street"]["path"] = json!([[-14, 14], [29, 14]]);
+    let changed = apply(&mut e, op);
+    let shop = &changed["district"]["street"]["shops"][0];
+    assert_eq!(shop["toward"], json!([0, 1]));
+    let [u, v, w]: Point = serde_json::from_value(shop["door"].clone()).unwrap();
+    assert_eq!(at(&changed, [u, v + 3, w]), Some("minecraft:gold_block"));
+    assert_eq!(
+        at(&changed, [u, v - 1, w + 1]),
+        Some("minecraft:cobblestone")
+    );
+    assert_ne!(at(&changed, [u, v + 1, w]), Some("minecraft:gold_block"));
+}
+
+#[test]
+fn replanting_never_obstructs_a_built_road_and_a_reroute_restores_the_new_seed() {
+    let mut e = open(ground());
+    let mut road = road_only("oldTown", 3);
+    let built = apply(&mut e, road.clone());
+    assert_eq!(at(&built, [0, -8, 0]), Some("minecraft:stone_bricks"));
+    let make = |seed: u32, id: usize| json!({"action":"terrain","op":{"op":"putArea","area":{"id":id,"name":"新林","seed":seed,"feather":1,"outline":[[-6,-5],[4,-5],[4,12],[-6,12]],"recipe":{"kind":"forest","density":100}}}});
+    apply(&mut e, make(10, 0));
+    let changed = apply(&mut e, make(17, 1));
+    for p in changed["worldProject"]["changed"].as_array().unwrap() {
+        if p[0][0].as_i64().unwrap().abs() <= 1 {
+            assert_eq!(p[0][1], -8, "{p}");
+        }
+    }
+    road["op"]["project"] = json!(3);
+    road["op"]["dependencies"] = json!(4);
+    road["op"]["street"]["id"] = json!(1);
+    road["op"]["street"]["path"] = json!([[10, -9], [10, 20]]);
+    let moved = apply(&mut e, road);
+    let mut control = open(ground());
+    let expected = apply(&mut control, make(17, 0));
+    let trees = |s: &Value| {
+        s["worldProject"]["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p[1].as_str().unwrap().starts_with("minecraft:oak_"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(!trees(&expected).is_empty());
+    assert_eq!(trees(&moved), trees(&expected));
+}
 
 #[test]
 fn full_width_shoulders_are_cut_and_filled_and_undone_together() {

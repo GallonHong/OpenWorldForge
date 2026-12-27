@@ -456,6 +456,11 @@ fn is_foliage_or_non_ground(id: &str) -> bool {
         || matches!(
             id,
             "minecraft:short_grass"
+                | "minecraft:leaves"
+                | "minecraft:leaves2"
+                | "minecraft:reeds"
+                | "minecraft:sugar_cane"
+                | "minecraft:tallgrass"
                 | "minecraft:tall_grass"
                 | "minecraft:fern"
                 | "minecraft:large_fern"
@@ -522,6 +527,43 @@ pub(super) fn surface_at(base: &Volume, p: [i32; 2]) -> Option<Surface> {
 }
 pub(super) fn natural_surface(block: &str) -> bool {
     guards::natural(block)
+}
+
+pub(super) fn recover_forest(
+    base: &Volume,
+    world: &mut Volume,
+    doc: &TerrainDocument,
+    old: &BTreeSet<[i32; 2]>,
+    manual: &BTreeSet<[i32; 3]>,
+    touched: &mut BTreeSet<[i32; 3]>,
+) -> Result<()> {
+    if old.is_empty() || doc.areas.is_empty() {
+        return Ok(());
+    }
+    let model =
+        areas::Field::build(doc, &doc.resolve_ops()?, base).map_err(|_| "请先加载原路段林区")?;
+    for (root, members) in model.crowns {
+        if doc.pins.contains(&root) || !members.iter().any(|p| old.contains(&[p[0], p[2]])) {
+            continue;
+        }
+        if members.iter().any(|&p| {
+            manual.contains(&p)
+                || !world.in_view(owf_world::grid::split(p).0)
+                || tools::read(world, p).is_none_or(|s| {
+                    !s.is_air()
+                        && Some(&s) != model.trees.get(&[p[0], p[2]]).and_then(|t| t.get(&p[1]))
+                })
+        }) {
+            continue;
+        }
+        for p @ [x, y, z] in members {
+            let state = model.trees[&[x, z]][&y].clone();
+            let id = world.register(state)?;
+            super::write_cell(world, p, id)?;
+            touched.insert(p);
+        }
+    }
+    Ok(())
 }
 
 /// Only intact, procedurally owned trees can make way for a new street.
@@ -999,6 +1041,7 @@ fn apply_action_to_doc(
 
 pub(super) struct Guards<'a> {
     pub manual: &'a BTreeSet<[i32; 3]>,
+    pub streets: BTreeSet<[i32; 2]>,
     pub protected: Option<[[i32; 3]; 2]>,
     pub streaming: bool,
 }
@@ -1012,10 +1055,28 @@ pub struct Feedback {
 }
 
 impl super::Editor {
+    pub(super) fn street_columns(&self) -> BTreeSet<[i32; 2]> {
+        let mut latest = BTreeSet::new();
+        let mut columns = BTreeSet::new();
+        for step in self.history.steps[..self.history.cursor].iter().rev() {
+            if let super::Step::District(event) = step
+                && let (Some(state), Some(summary)) = (&event.street, &event.report.street)
+                && latest.insert(summary.id)
+            {
+                columns.extend(state.occupied.iter().copied());
+            }
+        }
+        columns
+    }
     pub(super) fn terrain_manual_cells(&self) -> BTreeSet<[i32; 3]> {
         let mut manual = BTreeSet::new();
-        for eff in &self.effects[..self.history.cursor] {
-            if !eff.is_terrain {
+        for (step, eff) in self.history.steps[..self.history.cursor]
+            .iter()
+            .zip(&self.effects)
+        {
+            if !eff.is_terrain
+                && !matches!(step,super::Step::District(e) if e.street.as_ref().is_some_and(|s|!s.occupied.is_empty()))
+            {
                 manual.extend(eff.cells.iter().copied());
             }
         }
@@ -1039,6 +1100,7 @@ impl super::Editor {
         let manual = self.terrain_manual_cells();
         let guards = Guards {
             manual: &manual,
+            streets: self.street_columns(),
             protected: self.history.protected,
             streaming: self.stream.is_some(),
         };
@@ -1110,6 +1172,7 @@ fn plan(
             .iter()
             .filter(|(p, members)| {
                 !current_doc.pins.contains(p)
+                    && members.len() > 1
                     && members.iter().any(|q| q[0] == at[0] && q[2] == at[1])
                     && members.iter().all(|&q| {
                         tools::read(current, q).as_ref()
@@ -1150,6 +1213,7 @@ fn plan(
     let mut regions = changed_xz_regions(&ops_before, &ops_after);
     let with_areas = areas::needed(current_doc, &next_doc, &regions)?;
     let strict = brush
+        || !guards.streets.is_empty()
         || with_areas
         || guards.streaming
         || ops_before
@@ -1168,6 +1232,8 @@ fn plan(
             Ok(field) => field,
             Err(reason) => return Ok(TerrainPlanResult::Conflict(reason)),
         };
+        before.exclude_streets(&guards.streets, &current_doc.pins);
+        after.exclude_streets(&guards.streets, &next_doc.pins);
         for &p in &current_doc.pins {
             if next_doc.pins.contains(&p) && before.surfaces.get(&p) != after.surfaces.get(&p) {
                 return Ok(TerrainPlanResult::Conflict(format!(
