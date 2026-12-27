@@ -130,7 +130,7 @@ impl Event {
     }
 }
 pub(super) fn report(h: &History, pending: Option<&Step>) -> Option<Report> {
-    match pending {
+    let mut report = match pending {
         Some(Step::District(e)) => Some(e.report.clone()),
         Some(_) => None,
         None => h.steps[..h.cursor]
@@ -143,7 +143,11 @@ pub(super) fn report(h: &History, pending: Option<&Step>) -> Option<Report> {
                 }
             })
             .or_else(|| street::latest(h, None).map(|(_, e)| e.report.clone())),
+    }?;
+    if pending.is_none() {
+        street::mark_edits(h, &mut report);
     }
+    Some(report)
 }
 /// Fixed review scene. Only the known blank road slots of this blueprint are
 /// eligible; neither a free-form selection nor caller-provided writes are accepted.

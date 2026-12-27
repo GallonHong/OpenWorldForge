@@ -95,6 +95,8 @@ fn shops_follow_reroute_with_exact_manual_edits_and_survive_reopen() {
     run(&mut e, json!({"action":"group","op":{"kind":"leave"}}));
     let edited = paint(&mut e, outside, "minecraft:glowstone");
     let before = edited["groups"].clone();
+    assert_eq!(edited["district"]["street"]["shops"][0]["edited"], true);
+    assert_eq!(edited["district"]["street"]["shops"][1]["edited"], false);
     let rev = edited["revision"].as_u64().unwrap() as u32;
     let moved = apply(&mut e, street(rev, 10, Some(1), vec![locked]));
     let moved_shops = &moved["district"]["street"]["shops"];
@@ -125,6 +127,37 @@ fn shops_follow_reroute_with_exact_manual_edits_and_survive_reopen() {
     assert_eq!(
         redo["worldProject"]["changed"],
         moved["worldProject"]["changed"]
+    );
+}
+
+#[test]
+fn saved_version_rotates_with_the_new_frontage_and_cannot_override_an_existing_shop() {
+    let mut e = open(ground());
+    let mut op = street(0, 8, None, vec![]);
+    op["op"]["street"]["templates"] = json!([{
+      "source":{"assetId":"asset-shop","version":1,"digest":"saved-v1","door":[1,0,2],"toward":[0,1]},
+      "palette":["minecraft:stone_bricks","minecraft:gold_block"],
+      "blocks":[[1,0,2,0],[1,0,1,0],[1,1,1,1]]},null]);
+    let mut corrupt = op.clone();
+    corrupt["op"]["street"]["templates"][0]["palette"][1] = json!("minecraft:command_block");
+    let token = e.token();
+    assert!(
+        e.run(token, serde_json::from_value(corrupt).unwrap())
+            .is_err()
+    );
+    assert_eq!(e.token(), token);
+    let new = apply(&mut e, op.clone());
+    let report = &new["district"]["street"]["shops"];
+    assert_eq!(report[0]["source"]["version"], 1);
+    assert!(report[1]["source"].is_null());
+    let [x, y, z]: Point = serde_json::from_value(report[0]["door"].clone()).unwrap();
+    assert_eq!(at(&new, [x - 1, y + 1, z]), Some("minecraft:gold_block"));
+    op["op"]["project"] = json!(1);
+    op["op"]["dependencies"] = json!(2);
+    op["op"]["street"]["id"] = json!(1);
+    assert!(
+        e.run(e.token(), serde_json::from_value(op).unwrap())
+            .is_err()
     );
 }
 

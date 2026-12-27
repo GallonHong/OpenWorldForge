@@ -41,6 +41,8 @@ pub struct Request {
     shops: Vec<Kind>,
     #[serde(default)]
     locked: Vec<usize>,
+    #[serde(default)]
+    templates: Vec<Option<shops::Template>>,
 }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -50,6 +52,10 @@ pub struct Shop {
     door: Point,
     toward: Xz,
     locked: bool,
+    #[serde(default)]
+    edited: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<shops::Ref>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     previous: Option<Point>,
 }
@@ -122,6 +128,34 @@ pub(in crate::editing) fn latest(h: &History, id: Option<usize>) -> Option<(usiz
                 None
             }
         })
+}
+
+pub(super) fn mark_edits(h: &History, report: &mut Report) {
+    let Some(summary) = report.street.as_mut() else {
+        return;
+    };
+    let Some((index, event)) = latest(h, Some(summary.id)) else {
+        return;
+    };
+    let Some(state) = &event.street else {
+        return;
+    };
+    for (shop, members) in summary.shops.iter_mut().zip(&state.members) {
+        if shop.edited {
+            continue;
+        }
+        let contains = members.iter().copied().collect::<BTreeSet<_>>();
+        shop.edited = h.steps[index + 1..h.cursor].iter().any(|s| match s {
+            Step::Brush(b) => members
+                .iter()
+                .any(|p| (0..3).all(|a| (b.min[a]..=b.max[a]).contains(&p[a]))),
+            Step::Patch(patch) => patch
+                .writes
+                .iter()
+                .any(|&[x, y, z, _]| contains.contains(&[x, y, z])),
+            _ => false,
+        }) || groups::edited_since(h, index + 1, shop.group, &contains);
+    }
 }
 pub(super) fn plan(
     e: &mut Editor,

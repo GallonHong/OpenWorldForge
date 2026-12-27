@@ -15,6 +15,18 @@ import type {
 export type StreetStyle = 'oldTown' | 'hillside' | 'waterfront' | 'grid';
 export type StoreKind = 'tavern' | 'fishMarket' | 'lookout';
 export type StreetPoint = [number, number];
+export interface ShopRef {
+  assetId: string;
+  version: number;
+  digest: string;
+  door: XYZ;
+  toward: StreetPoint;
+}
+export interface ShopTemplate {
+  source: ShopRef;
+  palette: string[];
+  blocks: [number, number, number, number][];
+}
 export interface StreetRequest {
   id?: number;
   style: StreetStyle;
@@ -22,6 +34,7 @@ export interface StreetRequest {
   width: 1 | 3 | 5;
   locked: number[];
   shops: StoreKind[];
+  templates?: (ShopTemplate | null)[];
 }
 export interface StreetShop {
   group: number;
@@ -30,6 +43,8 @@ export interface StreetShop {
   previous?: XYZ;
   toward: StreetPoint;
   locked: boolean;
+  edited?: boolean;
+  source?: ShopRef;
 }
 export interface StreetReport {
   id: number;

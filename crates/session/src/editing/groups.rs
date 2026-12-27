@@ -147,6 +147,18 @@ pub(super) fn summaries(h: &History) -> Result<Vec<Info>> {
         .map(|(id, cells)| Info { id, cells })
         .collect())
 }
+pub(super) fn edited_since(
+    h: &History,
+    since: usize,
+    owner: usize,
+    cells: &BTreeSet<Point>,
+) -> bool {
+    h.memberships.iter().any(|d| {
+        d.step > since
+            && d.step <= h.cursor
+            && (d.owner == owner || d.remove.iter().any(|p| cells.contains(p)))
+    })
+}
 
 pub(super) fn record(
     h: &mut History,

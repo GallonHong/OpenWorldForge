@@ -1,5 +1,93 @@
 use super::*;
+use owf_world::tools::{Mirror, RotationY, transform_block_state};
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Ref {
+    asset_id: String,
+    version: u32,
+    digest: String,
+    door: Point,
+    toward: Xz,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Template {
+    source: Ref,
+    palette: Vec<String>,
+    blocks: Vec<[i32; 4]>,
+}
+impl Template {
+    /// Normalize the saved entrance once. Reject any state whose rotation
+    /// would lose data, even if a different placement could hide the loss.
+    fn local(&self) -> Result<Vec<(Point, BlockState)>> {
+        let r = &self.source;
+        if r.asset_id.is_empty()
+            || r.asset_id.len() > 128
+            || r.version == 0
+            || r.digest.is_empty()
+            || r.digest.len() > 128
+            || !r
+                .asset_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            || !r
+                .digest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_:-".contains(&b))
+            || r.door.iter().any(|v| !(0..=64).contains(v))
+            || self.palette.is_empty()
+            || self.palette.len() > 512
+            || !(1..=2048).contains(&self.blocks.len())
+        {
+            return Err("商铺版本或内容超过预算");
+        }
+        let source = [r.toward[0], 0, r.toward[1]];
+        let rotation = [
+            RotationY::Deg0,
+            RotationY::Deg90,
+            RotationY::Deg180,
+            RotationY::Deg270,
+        ]
+        .into_iter()
+        .find(|rot| rot.apply(source).ok() == Some([0, 0, 1]))
+        .ok_or("原店铺入口方向无效")?;
+        let palette = self
+            .palette
+            .iter()
+            .map(|s| {
+                crate::world_plan::street_state(s)
+                    .map_err(|_| "店铺含不支持的方块状态，请检查这个素材版本")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut cells = Cells::new();
+        for &[x, y, z, id] in &self.blocks {
+            if [x, y, z].iter().any(|v| !(0..=64).contains(v)) {
+                return Err("商铺坐标越界");
+            }
+            let delta = [x - r.door[0], y - r.door[1], z - r.door[2]];
+            if delta.iter().any(|n| n.unsigned_abs() > 32) {
+                return Err("店铺最远成员超出门槛 32 格");
+            }
+            let at = rotation.apply(delta).map_err(|_| "店铺旋转越界")?;
+            let state = palette.get(id as usize).ok_or("店铺材质索引无效")?;
+            let (state, warnings) = transform_block_state(state, rotation, Mirror::None, at);
+            if !warnings.is_empty() || cells.insert(at, state).is_some() {
+                return Err("商铺状态无法安全旋转或坐标重复");
+            }
+        }
+        if !cells.contains_key(&[0, 0, 0])
+            || cells.contains_key(&[0, 1, 0])
+            || cells.contains_key(&[0, 2, 0])
+        {
+            return Err("保存的门槛缺失或门洞受阻");
+        }
+        Ok(cells.into_iter().collect())
+    }
+}
 pub(super) struct Building {
+    source: Option<Ref>,
     kind: Kind,
     group: usize,
     previous: Option<Shop>,
@@ -11,7 +99,12 @@ pub(super) struct Building {
 pub(super) fn load(e: &Editor, r: &Request, src: &mut Source) -> Result<Vec<Building>> {
     if let Some(id) = r.id {
         let (_, event) = latest(&e.history, Some(id)).ok_or("街道丢失")?;
-        let old = &event.report.street.as_ref().ok_or("缺少原建筑")?.shops;
+        let mut report = event.report.clone();
+        super::mark_edits(&e.history, &mut report);
+        let old = &report.street.as_ref().ok_or("缺少原建筑")?.shops;
+        if !r.templates.is_empty() {
+            return Err("改线不能覆盖既有商铺，请另画一条街道");
+        }
         if old.iter().map(|s| s.kind).ne(r.shops.iter().copied())
             || r.locked
                 .iter()
@@ -52,6 +145,7 @@ pub(super) fn load(e: &Editor, r: &Request, src: &mut Source) -> Result<Vec<Buil
                 }
             }
             result.push(Building {
+                source: shop.source.clone(),
                 kind: shop.kind,
                 group: shop.group,
                 previous: Some(shop.clone()),
@@ -61,6 +155,9 @@ pub(super) fn load(e: &Editor, r: &Request, src: &mut Source) -> Result<Vec<Buil
         }
         Ok(result)
     } else {
+        if !r.templates.is_empty() && r.templates.len() != r.shops.len() {
+            return Err("商铺与请求的独立版本数量不一致");
+        }
         if !r.locked.is_empty() {
             return Err("新街道没有可锁定的既有店铺");
         }
@@ -76,12 +173,18 @@ pub(super) fn load(e: &Editor, r: &Request, src: &mut Source) -> Result<Vec<Buil
                     Kind::FishMarket => 0,
                     Kind::Lookout => 2,
                 };
+                let template = r.templates.get(i).and_then(|v| v.as_ref());
                 Ok(Building {
+                    source: template.map(|t| t.source.clone()),
                     kind,
                     group: group_id(src.id, i),
                     previous: None,
                     locked: false,
-                    cells: crate::world_plan::street_template(index)?,
+                    cells: if let Some(t) = template {
+                        t.local()?
+                    } else {
+                        crate::world_plan::street_template(index)?
+                    },
                 })
             })
             .collect()
@@ -256,7 +359,27 @@ pub(super) fn fit(
                         break;
                     }
                     footprint.insert(col);
-                    cells.push((pos, block.clone()));
+                    let state = if b.previous.is_none() && b.source.is_some() {
+                        let rotation = [
+                            RotationY::Deg0,
+                            RotationY::Deg90,
+                            RotationY::Deg180,
+                            RotationY::Deg270,
+                        ]
+                        .into_iter()
+                        .find(|r| r.apply([0, 0, 1]).ok() == Some([toward[0], 0, toward[1]]))
+                        .ok_or("铺位朝向无效")?;
+                        let (state, warnings) =
+                            transform_block_state(block, rotation, Mirror::None, pos);
+                        if !warnings.is_empty() {
+                            valid = false;
+                            break;
+                        }
+                        state
+                    } else {
+                        block.clone()
+                    };
+                    cells.push((pos, state));
                 }
                 if valid {
                     chosen = Some((door, toward, footprint, cells));
@@ -272,6 +395,8 @@ pub(super) fn fit(
         members.push(cells.iter().map(|(at, _)| *at).collect());
         generated.extend(cells);
         records.push(Shop {
+            source: b.source.clone(),
+            edited: b.previous.as_ref().is_some_and(|s| s.edited),
             group: b.group,
             kind: b.kind,
             door,

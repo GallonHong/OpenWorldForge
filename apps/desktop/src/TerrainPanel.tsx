@@ -59,6 +59,7 @@ function makeParamDraft(item: TerrainObjectState | TerrainLayerState): ParamDraf
 export interface TerrainPanelProps extends AreaPanelInput {
   run?:(action:import('@owf/client').EditAction)=>void;
   library?:import('@owf/client').AssetLibraryStore;
+  focusGroups?:(ids:number[])=>void;
   sourceLabel: string;
   doc: TerrainDocument;
   tool: TerrainBrushTool;
@@ -101,6 +102,7 @@ const FALLOFF_OPTIONS: Record<TerrainFalloff, string> = {
 };
 
 export function TerrainPanel({
+  focusGroups,
   run,
   library,
   data,
@@ -343,7 +345,7 @@ export function TerrainPanel({
         <button className="terrain-tool-chip" aria-pressed={program==='street'} disabled={busy||!!pending} onClick={()=>setProgram('street')}>画路径</button>
         <button className="terrain-tool-chip" aria-pressed={program==='area'} disabled={busy||!!pending} onClick={()=>setProgram('area')}>圈区域</button>
       </div>}
-      {initialPage==='procedural'&&program==='street'?<StreetTools {...{data,capture,box,run,library}} disabled={busy||!!pending}/>:initialPage !== 'sculpt' ? <TerrainPanelAreas {...{data,capture,hit,box,initialPage,doc,onAction}} disabled={busy||pending>0} /> : <>
+      {initialPage==='procedural'&&program==='street'?<StreetTools {...{data,capture,box,run,library,focusGroups}} disabled={busy||!!pending}/>:initialPage !== 'sculpt' ? <TerrainPanelAreas {...{data,capture,hit,box,initialPage,doc,onAction}} disabled={busy||pending>0} /> : <>
       <Foldout label="视口笔刷">
         <div className="terrain-tool-grid" role="group" aria-label="雕刻笔刷类型">
           {(Object.keys(TOOL_LABELS) as TerrainBrushTool[]).map((id) => (

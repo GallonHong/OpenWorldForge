@@ -10,7 +10,11 @@ import type {
   DistrictRequest,
 } from '../../../../../packages/client/src/district';
 import { streetAnchors } from '../../../../../packages/client/src/street-path';
-type Props = Pick<TerrainPanelProps, 'capture' | 'data' | 'run' | 'box' | 'library'> & {
+import { StreetPresets } from './StreetPresets';
+type Props = Pick<
+  TerrainPanelProps,
+  'capture' | 'data' | 'run' | 'box' | 'library' | 'focusGroups'
+> & {
   disabled: boolean;
 };
 const styles: Record<StreetStyle, string> = {
@@ -41,7 +45,7 @@ export function StreetTools(props: Props) {
   ].join('/');
   return <Controls key={key} {...props} />;
 }
-function Controls({ data, run, capture, disabled, box }: Props) {
+function Controls({ data, run, capture, disabled, box, library, focusGroups }: Props) {
   const edit = data!.edit!;
   const actual = edit.district?.street;
   const [draft, setDraft] = useState<StreetRequest>(() =>
@@ -220,7 +224,13 @@ function Controls({ data, run, capture, disabled, box }: Props) {
                 icon={Plus}
                 label={shops[k]}
                 disabled={disabled || draft.shops.length >= 4}
-                onClick={() => setDraft({ ...draft, shops: [...draft.shops, k] })}
+                onClick={() =>
+                  setDraft({
+                    ...draft,
+                    shops: [...draft.shops, k],
+                    templates: draft.templates ? [...draft.templates, null] : undefined,
+                  })
+                }
               />
             ))}
           </div>
@@ -231,7 +241,13 @@ function Controls({ data, run, capture, disabled, box }: Props) {
             return (
               <li key={i} className="terrain-item">
                 <div className="terrain-item-meta">
-                  {shops[k]} {shop && <span>组 {shop.group}</span>}
+                  {shops[k]}{' '}
+                  {shop && (
+                    <span>
+                      组 {shop.group}
+                      {shop.edited ? ' · 已手改' : ''}
+                    </span>
+                  )}
                 </div>
                 {shop ? (
                   <>
@@ -264,7 +280,11 @@ function Controls({ data, run, capture, disabled, box }: Props) {
                     label="移除商铺"
                     disabled={disabled}
                     onClick={() =>
-                      setDraft({ ...draft, shops: draft.shops.filter((_, index) => i !== index) })
+                      setDraft({
+                        ...draft,
+                        shops: draft.shops.filter((_, index) => i !== index),
+                        templates: draft.templates?.filter((_, index) => i !== index),
+                      })
                     }
                   />
                 )}
@@ -285,6 +305,22 @@ function Controls({ data, run, capture, disabled, box }: Props) {
           </p>
         )}
       </Foldout>
+      {library && (
+        <StreetPresets
+          focusGroups={focusGroups}
+          library={library}
+          edit={edit}
+          disabled={disabled}
+          draft={draft}
+          names={shops}
+          load={(r, p) => {
+            setDraft(r);
+            setPreset(p);
+            setMove(false);
+            setError('');
+          }}
+        />
+      )}
     </>
   );
 }
