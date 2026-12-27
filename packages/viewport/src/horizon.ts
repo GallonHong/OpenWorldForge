@@ -59,7 +59,11 @@ export function handoffHorizon(
   );
 }
 
-export function horizonMesh(tiles: readonly HorizonTile[], origin: T.Vector3) {
+export function horizonMesh(
+  tiles: readonly HorizonTile[],
+  origin: T.Vector3,
+  solidMaterial?: T.MeshBasicMaterial,
+) {
   const colors: T.Color[] = [];
   const quads: DrawQuad[] = [];
   const keys = new Map<number, number>();
@@ -96,7 +100,9 @@ export function horizonMesh(tiles: readonly HorizonTile[], origin: T.Vector3) {
   if (solid) for (const key of ['normal', 'surface', 'uv']) geometry.deleteAttribute(key);
   const mesh = new T.Mesh(
     geometry,
-    new T.MeshBasicMaterial({ vertexColors: true, depthWrite: solid }),
+    solid && solidMaterial
+      ? solidMaterial
+      : new T.MeshBasicMaterial({ vertexColors: true, depthWrite: solid }),
   );
   // A tall cached roof must never cover a real selectable face.
   mesh.renderOrder = -1;

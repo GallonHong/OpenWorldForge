@@ -144,7 +144,8 @@ function thumbnail(tiles: MapTile[], at: [number, number]) {
   const canvas = document.createElement('canvas');
   canvas.width = 48;
   canvas.height = 48;
-  const ctx = canvas.getContext('2d');
+  // A one-shot 48×48 PNG should not wait for the 3D renderer's GPU queue.
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return;
   const x0 = Math.floor(at[0] / 16) - 1,
     z0 = Math.floor(at[1] / 16) - 1;

@@ -35,7 +35,7 @@ export {
   cubeThumbnailFaces,
   cubeSides,
 } from './catalog-thumbnail';
-import { buildVoxels, type BlockHit } from './voxels';
+import { buildVoxels, createVoxelMaterials, type BlockHit } from './voxels';
 export { blockColor, type BlockHit } from './voxels';
 export * from './input-settings';
 export { speeds } from './flight';
@@ -115,6 +115,8 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   controls.screenSpacePanning = true;
   controls.zoomToCursor = true;
   const model = createStudy();
+  const voxelMaterials = createVoxelMaterials();
+  const horizonMaterial = new T.MeshBasicMaterial({ vertexColors: true });
   let voxels: ReturnType<typeof buildVoxels> | undefined;
   let horizon: ReturnType<typeof horizonMesh> | undefined;
   let backdrop: ReturnType<typeof horizonMesh> | undefined;
@@ -123,7 +125,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     if (!backdrop) return;
     scene.remove(backdrop);
     backdrop.geometry.dispose();
-    backdrop.material.dispose();
+    if (backdrop.material !== horizonMaterial) backdrop.material.dispose();
     backdrop = undefined;
   }
   let liveWindow: ReturnType<typeof horizonWindow>;
@@ -135,7 +137,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     if (!horizon) return;
     scene.remove(horizon);
     horizon.geometry.dispose();
-    horizon.material.dispose();
+    if (horizon.material !== horizonMaterial) horizon.material.dispose();
     horizon = undefined;
   }
   let block: BlockHit | null = null;
@@ -1166,11 +1168,18 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       highlight(selection);
     },
     loadWorld(world: VoxelPreview | null, preserve: boolean | 'rebase' = false, plane?: Workplane) {
+      if (!world) voxelMaterials.cache.clear();
       fallbackMenu.close();
       interrupt();
       down = null;
       const next = world
-        ? buildVoxels(world, render, preserve === true ? voxels?.anchor : undefined, plane)
+        ? buildVoxels(
+            world,
+            render,
+            preserve === true ? voxels?.anchor : undefined,
+            plane,
+            voxelMaterials,
+          )
         : undefined;
       const destination = horizonWindow(world);
       const carry =
@@ -1180,7 +1189,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       clearHorizon();
       removeSkyline();
       if (next && carry.length) {
-        horizon = horizonMesh(carry, next.anchor);
+        horizon = horizonMesh(carry, next.anchor, horizonMaterial);
         horizonBatch = carry;
         scene.add(horizon);
       }
@@ -1299,7 +1308,10 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     },
     setSkyline(tile?: HorizonTile) {
       if (!backdrop && !tile?.faces?.length) return;
-      const next = voxels && tile?.faces?.length ? horizonMesh([tile], voxels.anchor) : undefined;
+      const next =
+        voxels && tile?.faces?.length
+          ? horizonMesh([tile], voxels.anchor, horizonMaterial)
+          : undefined;
       removeSkyline();
       backdrop = next;
       if (next) {
@@ -1332,7 +1344,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
           ortho.updateProjectionMatrix();
           perspective.updateProjectionMatrix();
         }
-        horizon = horizonMesh(tiles, voxels.anchor);
+        horizon = horizonMesh(tiles, voxels.anchor, horizonMaterial);
         if (collect) horizonBatch = tiles;
         collectHorizon = collect;
         scene.add(horizon);
@@ -1478,6 +1490,8 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       build.dispose();
       if (timer !== undefined) clearTimeout(timer);
       voxels?.dispose();
+      voxelMaterials.dispose();
+      horizonMaterial.dispose();
       flight.dispose();
       canvas.removeEventListener('pointerdown', startPick);
       canvas.removeEventListener('pointerdown', terrainDown, true);

@@ -3,7 +3,7 @@ import type { VoxelPreview, XYZ } from '@owf/client';
 import type { Display } from './index';
 import { createWorkplane, validWorkplane, type Workplane } from './workplane';
 import { shapeFaces, type DrawQuad } from './shapes';
-import { buildTextures, faceUV, type Textures } from './textures';
+import { buildTextures, faceUV, TileCache, type Textures } from './textures';
 import type { PackSource } from '@owf/client';
 import { pageLod, type LodCamera, type LodStats } from './lod';
 import { terrainProxy } from './lod-surface';
@@ -94,13 +94,9 @@ export function pageGeometry(quads: DrawQuad[], colors: T.Color[]) {
   return geo;
 }
 
-export function buildVoxels(
-  world: VoxelPreview,
-  redraw: () => void,
-  previousAnchor?: T.Vector3,
-  plane?: Workplane,
-) {
-  const group = new T.Group();
+// One active window per renderer. Keep its compiled shaders for the viewport
+// lifetime, while terrain buffers and atlas contents belong to a single load.
+export function createVoxelMaterials() {
   const lit = new T.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
   const flat = new T.MeshBasicMaterial({ vertexColors: true });
   const glass = lit.clone();
@@ -112,18 +108,8 @@ export function buildVoxels(
     material.opacity = 0.48;
   }
   const wire = new T.MeshBasicMaterial({ vertexColors: true, wireframe: true });
-  let textures: Textures | undefined;
-  let disposed = false;
-  let timer: ReturnType<typeof setInterval> | undefined;
   const atlas = { value: null as T.DataArrayTexture | null };
   const frame = { value: 0 };
-  function reset() {
-    clearInterval(timer);
-    textures?.pixels.dispose();
-    textures = undefined;
-    atlas.value = null;
-    frame.value = 0;
-  }
   // UV coordinates run in block units even on merged rectangles.
   for (const mat of [lit, flat, glass, glassFlat])
     mat.onBeforeCompile = (shader) => {
@@ -160,6 +146,45 @@ export function buildVoxels(
     `,
         );
     };
+  const cache = new TileCache();
+  return {
+    lit,
+    flat,
+    glass,
+    glassFlat,
+    wire,
+    atlas,
+    frame,
+    cache,
+    dispose() {
+      cache.clear();
+      for (const m of [lit, flat, glass, glassFlat, wire]) m.dispose();
+    },
+  };
+}
+
+export function buildVoxels(
+  world: VoxelPreview,
+  redraw: () => void,
+  previousAnchor?: T.Vector3,
+  plane?: Workplane,
+  shared?: ReturnType<typeof createVoxelMaterials>,
+) {
+  const group = new T.Group();
+  const materials = shared ?? createVoxelMaterials();
+  const { lit, flat, glass, glassFlat, wire, atlas, frame } = materials;
+  let textures: Textures | undefined;
+  let disposed = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  function reset() {
+    clearInterval(timer);
+    if (atlas.value === textures?.pixels) {
+      atlas.value = null;
+      frame.value = 0;
+    }
+    textures?.pixels.dispose();
+    textures = undefined;
+  }
   const colors = world.palette.map((m) => new T.Color(blockColor(m.id)));
   const bounds = plane && validWorkplane(plane) ? plane : world;
   const anchor =
@@ -299,8 +324,9 @@ export function buildVoxels(
       }
     },
     async applyPacks(packs: readonly PackSource[], limit: number, signal: AbortSignal) {
+      if (!packs.length) materials.cache.clear();
       const next = packs.length
-        ? await buildTextures({ ...world, pages: batches }, packs, limit, signal)
+        ? await buildTextures({ ...world, pages: batches }, packs, limit, signal, materials.cache)
         : undefined;
       if (signal.aborted || disposed) {
         next?.pixels.dispose();
@@ -375,11 +401,7 @@ export function buildVoxels(
       workplane?.dispose();
       for (const page of lod) page?.dispose();
       for (const mesh of targets) mesh.geometry.dispose();
-      lit.dispose();
-      glass.dispose();
-      glassFlat.dispose();
-      flat.dispose();
-      wire.dispose();
+      if (!shared) materials.dispose();
     },
   };
 }

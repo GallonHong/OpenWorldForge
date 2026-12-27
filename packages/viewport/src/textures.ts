@@ -198,11 +198,53 @@ export function* faceCandidates(
   }
 }
 
+type Tile = Awaited<ReturnType<typeof decodeTile>>;
+// CPU pixels belong to immutable pack objects, never to a numeric palette
+// index. A new layer order still resolves models and faces in the new order.
+export class TileCache {
+  private readonly rows = new Map<
+    string,
+    { pack: WeakRef<PackSource>; tile: Tile; size: number }
+  >();
+  private bytes = 0;
+  constructor(private readonly budget = 4 * 1024 * 1024) {}
+  get(pack: PackSource, path: string) {
+    const k = pack.key + '/' + path,
+      row = this.rows.get(k);
+    if (!row || row.pack.deref() !== pack) return;
+    this.rows.delete(k);
+    this.rows.set(k, row);
+    return row.tile;
+  }
+  set(pack: PackSource, path: string, tile: Tile) {
+    const k = pack.key + '/' + path;
+    const old = this.rows.get(k);
+    if (old) {
+      this.bytes -= old.size;
+      this.rows.delete(k);
+    }
+    const size = tile.pixels.byteLength + tile.thumbnail.length * 2;
+    if (size > this.budget) return;
+    while (this.rows.size && (this.bytes + size > this.budget || this.rows.size >= 256)) {
+      const [key, value] = this.rows.entries().next().value!;
+      this.bytes -= value.size;
+      this.rows.delete(key);
+    }
+    this.rows.set(k, { pack: new WeakRef(pack), tile, size });
+    this.bytes += size;
+  }
+  clear() {
+    this.rows.clear();
+    this.bytes = 0;
+  }
+}
+
 export async function buildTextures(
   world: VoxelPreview,
   packs: readonly PackSource[],
   limit: number,
   signal: AbortSignal,
+  cache?: TileCache,
 ): Promise<Textures> {
   const report: TextureReport = {
     surfaces: new Map(),
@@ -221,7 +263,8 @@ export async function buildTextures(
       visible.set(key, (visible.get(key) ?? 0) + q[4] * q[5]);
     }
   const slots = new Map<string, { layer: number; frames: number; thumbnail: string } | null>();
-  const pixels = new Uint8Array(Math.min(limit, 512) * stride);
+  const capacity = Math.min(limit, 512);
+  const parts: Uint8Array[] = [];
   let animated = false;
   for (const [key, area] of [...visible].sort((a, b) => b[1] - a[1])) {
     signal.throwIfAborted();
@@ -232,17 +275,24 @@ export async function buildTextures(
     for (const { pack, face } of faceCandidates(packs, state, idx, mapped)) {
       signal.throwIfAborted();
       const address = pack.key + '/' + face.path;
-      if (!slots.has(address) && report.layers * stride < pixels.length) {
+      if (!slots.has(address) && report.layers < capacity) {
         try {
-          const bytes = await pack.read(face.path);
-          if (!bytes) throw new Error('缺少 PNG');
-          const tile = await decodeTile(bytes);
-          const frames = report.layers + tile.frames <= pixels.length / stride ? tile.frames : 1;
+          let tile = cache?.get(pack, face.path);
+          if (!tile) {
+            const bytes = await pack.read(face.path);
+            signal.throwIfAborted();
+            if (!bytes) throw new Error('缺少 PNG');
+            tile = await decodeTile(bytes);
+            signal.throwIfAborted();
+            cache?.set(pack, face.path, tile);
+          }
+          const frames = report.layers + tile.frames <= capacity ? tile.frames : 1;
           slots.set(address, { layer: report.layers, frames, thumbnail: tile.thumbnail });
-          pixels.set(tile.pixels.subarray(0, frames * stride), report.layers * stride);
+          parts.push(frames === tile.frames ? tile.pixels : tile.pixels.slice(0, stride));
           report.layers += frames;
           animated ||= frames > 1;
         } catch {
+          signal.throwIfAborted();
           slots.set(address, null);
           report.failed++;
         }
@@ -262,7 +312,13 @@ export async function buildTextures(
   }
   report.warnings = resolver.warnings;
   const layers = Math.max(1, report.layers);
-  const texture = new T.DataArrayTexture(pixels.slice(0, layers * stride), size, size, layers);
+  const pixels = new Uint8Array(layers * stride);
+  let offset = 0;
+  for (const part of parts) {
+    pixels.set(part, offset);
+    offset += part.length;
+  }
+  const texture = new T.DataArrayTexture(pixels, size, size, layers);
   texture.colorSpace = T.SRGBColorSpace;
   texture.wrapS = texture.wrapT = T.RepeatWrapping;
   texture.magFilter = T.NearestFilter;

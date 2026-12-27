@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { writeLodFixture } from './editor-lod-fixtures';
 import { verifyLodRoof } from './editor-lod-roof';
+import { profileEditorLod } from './editor-lod-profile';
 
 const mib = 1024 * 1024;
 const p95 = (values: number[]) =>
@@ -327,9 +328,11 @@ export async function verifyEditorLodFlow(page: Page, root: string, only?: strin
   }
   try {
     for (const bedrock of [false, true])
-      for (const side of [1024, 4096] as const)
-        if (!only || only === (bedrock ? 'bedrock' : 'java') + '-' + side)
-          await measure(bedrock, side);
+      for (const side of [1024, 4096] as const) {
+        const kind = (bedrock ? 'bedrock' : 'java') + '-' + side;
+        if (!only || only === kind)
+          await profileEditorLod(page, root, kind, () => measure(bedrock, side));
+      }
     expect(output.length).toBe(only ? 1 : 4);
   } finally {
     page.off('pageerror', error);
