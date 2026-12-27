@@ -25,6 +25,14 @@ const initial = {
   bytes: 0,
   skipped: 0,
   reads: 0,
+  stacked: 0,
+  sides: 0,
+  undersides: 0,
+  highest: 0,
+  lowest: 0,
+  pixels: 0,
+  center: '',
+  gpuEstimate: 0,
 };
 const MiB = 1024 * 1024;
 function frame(viewer: Viewer): LayerCamera {
@@ -40,7 +48,13 @@ export function useWorldHorizon(
   view: BrowserView | undefined,
   atlas: SurfaceAtlas | undefined,
   enabled = true,
-  controls?: { autoLod?: boolean; setAutoLod?: (next: boolean) => void },
+  controls?: {
+    autoLod?: boolean;
+    setAutoLod?: (next: boolean) => void;
+    canvas?: HTMLCanvasElement | null;
+    showMap?: { current?: () => void };
+    blocked?: boolean;
+  },
 ) {
   const layers = atlas?.layers;
   const meshes = useMemo(() => new WorldMeshes(), [layers]);
@@ -61,6 +75,29 @@ export function useWorldHorizon(
   const trigger = useRef<() => void>(() => {});
   const refresh = useCallback(() => trigger.current(), []);
   const active = !!viewer && !!view && !!layers && enabled && view.meshY === undefined;
+  const { canvas, showMap, blocked } = controls ?? {};
+  useLayoutEffect(() => {
+    if (!active || !viewer || !canvas || !showMap || blocked) return;
+    function zoom(e: WheelEvent) {
+      if (
+        !e.deltaY ||
+        e.deltaY < 0 ||
+        e.buttons ||
+        e.ctrlKey ||
+        e.shiftKey ||
+        e.altKey ||
+        e.metaKey ||
+        !showMap?.current
+      )
+        return;
+      if (viewer!.cameraFrame().view !== 'top' || !viewer!.worldFrame().atZoomLimit) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      showMap.current();
+    }
+    canvas.addEventListener('wheel', zoom, { capture: true, passive: false });
+    return () => canvas.removeEventListener('wheel', zoom, true);
+  }, [active, viewer, canvas, showMap, blocked]);
   useLayoutEffect(() => {
     if (active)
       return () => {
@@ -176,6 +213,14 @@ export function useWorldHorizon(
             missing: available.filter((t) => t.overflow).length,
             skipped,
             reads: s.reads,
+            center: view!.center.join(','),
+            pixels: Math.round(camera.pixels * 100) / 100,
+            stacked: batch.reduce((n, t) => n + t.stacked, 0),
+            sides: batch.reduce((n, t) => n + t.sides, 0),
+            undersides: batch.reduce((n, t) => n + t.undersides, 0),
+            highest: batch.length ? Math.max(...batch.map((t) => t.highest)) : 0,
+            lowest: batch.length ? Math.min(...batch.map((t) => t.lowest)) : 0,
+            gpuEstimate: faces * 248,
           };
           setStats((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
         }
@@ -245,6 +290,17 @@ export function HorizonControls({ horizon }: { horizon: ReturnType<typeof useWor
       </select>
       <span
         aria-label="世界分层统计"
+        data-near={s.near}
+        data-center={s.center}
+        data-stacked-columns={s.stacked}
+        data-side-faces={s.sides}
+        data-under-faces={s.undersides}
+        data-highest-y={s.highest}
+        data-lowest-y={s.lowest}
+        data-pixels-per-block={s.pixels}
+        data-gpu-estimate={s.gpuEstimate}
+        data-cache-limit={budget * MiB}
+        data-reads={s.reads}
         data-middle={s.middle}
         data-far={s.far}
         data-triangles={s.triangles}

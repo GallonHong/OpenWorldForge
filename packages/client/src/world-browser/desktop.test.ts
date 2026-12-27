@@ -107,7 +107,7 @@ it('分层读取仅走后台只读协议，拒绝重叠或无效的区间', asyn
   await expect(session.scanWindow(-1, 0, live, true)).rejects.toThrow('分层范围无效');
   session.close();
 });
-async function bedrockSession() {
+async function bedrockSession(data = Uint8Array.of(2), signal = live) {
   const root = await write(
     { StorageVersion: new Int32(10) },
     { endian: 'little', rootName: '', compression: null, bedrockLevel: false },
@@ -122,12 +122,44 @@ async function bedrockSession() {
       file('level.dat', level),
       file('db/CURRENT', new TextEncoder().encode('MANIFEST-000001\n')),
       file('db/MANIFEST-000001', Uint8Array.of(1)),
-      file('db/000002.ldb', Uint8Array.of(2)),
+      file('db/000002.ldb', data),
     ],
-    live,
+    signal,
     () => {},
   );
 }
+it('stages a medium Bedrock DB in ordered packets no larger than 4 MiB and discards an interrupted stage', async () => {
+  const controller = new AbortController();
+  const db = new Uint8Array(17 * 1024 * 1024 + 1);
+  const headers: unknown[][] = [];
+  let interrupt = false;
+  ipc.mockImplementation(async (cmd, body) => {
+    if (cmd === 'world_close') return;
+    expect(cmd).toBe('world_db_stage');
+    const meta = metadata(body);
+    headers.push(meta);
+    if (meta[1] === '000002.ldb') {
+      const len = new DataView(body.buffer, body.byteOffset, 4).getUint32(0, true);
+      expect(body.length - 4 - len).toBeLessThanOrEqual(4 * 1024 * 1024);
+      expect(meta[3]).toBe(db.length);
+      if (interrupt) controller.abort();
+    }
+    if (meta[1] === '!commit')
+      return { token: meta[0], regions: [], dimensions: [0], indexBytes: 100 };
+    return null;
+  });
+  const s = await bedrockSession(db);
+  expect(headers.filter((h) => h[1] === '000002.ldb').map((h) => h[2])).toEqual(
+    [0, 4, 8, 12, 16].map((n) => n * 1024 * 1024),
+  );
+  expect(headers.at(-1)?.[1]).toBe('!commit');
+  s.close();
+  headers.length = 0;
+  interrupt = true;
+  await expect(bedrockSession(db, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(headers.at(-1)?.[1]).toBe('!discard');
+  expect(headers.some((h) => h[1] === '!commit')).toBe(false);
+}, 15000);
 
 it('binds Bedrock review and memory to the explicit extraction mode without changing legacy frames', async () => {
   const session = await bedrockSession();

@@ -82,7 +82,11 @@ async function templates() {
 
 /** Create a new Java read-only benchmark input. The caller owns the parent directory.
  * A pre-existing destination fails before any data is written. */
-export async function writeWorldFixture(root: string, side: 1024 | 4096) {
+export async function writeWorldFixture(
+  root: string,
+  side: 1024 | 4096,
+  replacement?: ReadonlyMap<string, Buffer>,
+) {
   if (side !== 1024 && side !== 4096) throw new Error('Expected 1024 or 4096 blocks');
   await mkdir(root);
   const directory = join(root, 'region');
@@ -116,6 +120,12 @@ export async function writeWorldFixture(root: string, side: 1024 | 4096) {
           cz = rz * 32 + Math.floor(slot / 32);
         const template = marked.get(cx + ',' + cz) ?? plain;
         const offset = (slot + 2) * sector;
+        const custom = replacement?.get(cx + ',' + cz);
+        if (custom) {
+          if (custom.length > sector) throw Error('World fixture chunk exceeded one sector');
+          custom.copy(buffer, offset);
+          continue;
+        }
         template.record.copy(buffer, offset);
         buffer.writeInt32BE(cx, offset + template.x);
         buffer.writeInt32BE(cz, offset + template.z);

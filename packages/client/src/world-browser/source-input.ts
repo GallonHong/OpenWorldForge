@@ -10,6 +10,8 @@ export const sourceLimits = {
   regionBytes: 128 * MiB,
   level: 4 * MiB,
   db: 64 * MiB,
+  dbIpc: 16 * MiB,
+  dbPart: 4 * MiB,
   stagedDb: 256 * MiB,
   dbFile: 32 * MiB,
   dbCount: 4096,

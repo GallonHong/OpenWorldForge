@@ -73,7 +73,9 @@ async function database(
     total += file.size;
   }
   if (total > sourceLimits.stagedDb) throw new Error('基岩数据库分段快照超过 256 MiB');
-  const stagedDb = total > sourceLimits.db;
+  // Avoid passing a large contiguous payload through WebView2. Non-desktop
+  // consumers retain the same in-memory budget and source identity as before.
+  const stagedDb = total > (stage ? sourceLimits.dbIpc : sourceLimits.db);
   const dbFiles = new Map<string, Uint8Array>();
   let loaded = 0;
   const entries: [string, Input][] = [['db/CURRENT', current], ...selected];

@@ -6,12 +6,12 @@ import {
   type CompoundTag,
 } from '../packages/client/node_modules/nbtify/dist/index.js';
 
-function u32(n: number) {
+export function u32(n: number) {
   const b = Buffer.alloc(4);
   b.writeUInt32LE(n >>> 0);
   return b;
 }
-function sized(bytes: Buffer) {
+export function sized(bytes: Buffer) {
   let n = bytes.length;
   const prefix = [];
   while (n >= 128) {
@@ -21,7 +21,7 @@ function sized(bytes: Buffer) {
   return Buffer.concat([Buffer.from([...prefix, n]), bytes]);
 }
 // Deliberately independent from the production CRC32C lookup table.
-function wal(body: Buffer) {
+export function wal(body: Buffer) {
   const fragment = Buffer.concat([Buffer.from([1]), body]);
   if (fragment.length + 6 >= 32768) throw Error('Fixture too large');
   let crc = 0xffffffff;
@@ -35,12 +35,15 @@ function wal(body: Buffer) {
   header.writeUInt16LE(body.length, 4);
   return Buffer.concat([header, fragment]);
 }
-async function nbt(tag: CompoundTag) {
+export async function nbt(tag: CompoundTag) {
   return Buffer.from(
     await write(tag, { rootName: '', endian: 'little', bedrockLevel: false, compression: null }),
   );
 }
-async function persistent(names: string[], get: (x: number, y: number, z: number) => number) {
+export async function persistent(
+  names: string[],
+  get: (x: number, y: number, z: number) => number,
+) {
   const data = Buffer.alloc(1024);
   for (let i = 0; i < 4096; i++)
     data[i >> 2] = data[i >> 2]! | (get(i >> 8, i & 15, (i >> 4) & 15) << (2 * (i % 4)));

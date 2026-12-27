@@ -26,6 +26,14 @@ struct Snapshot {
     file: File,
     size: usize,
     files: BTreeMap<String, (u64, usize)>,
+    partial: Option<(String, usize, usize)>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Header {
+    Whole(u64, String),
+    Part(u64, String, usize, usize),
 }
 
 fn scratch(generation: u64) -> Result<File> {
@@ -57,8 +65,21 @@ impl DbStage {
         if len > 4092 || body.len() > 32 * MIB {
             return Err(INVALID);
         }
-        let (generation, name): (u64, String) =
-            serde_json::from_slice(header).map_err(|_| INVALID)?;
+        let (generation, name, offset, total) =
+            match serde_json::from_slice(header).map_err(|_| INVALID)? {
+                Header::Whole(g, name) => (g, name, 0, body.len()),
+                Header::Part(g, name, offset, size)
+                    if !name.starts_with('!')
+                        && !body.is_empty()
+                        && body.len() <= 4 * MIB
+                        && size <= 32 * MIB
+                        && offset <= size
+                        && body.len() <= size - offset =>
+                {
+                    (g, name, offset, size)
+                }
+                _ => return Err(INVALID),
+            };
         if generation == 0
             || generation > 9_007_199_254_740_991
             || name.is_empty()
@@ -86,6 +107,7 @@ impl DbStage {
                 file: scratch(generation)?,
                 size: 0,
                 files: BTreeMap::new(),
+                partial: None,
             });
             return Ok(None);
         }
@@ -93,6 +115,12 @@ impl DbStage {
             return Err(STALE);
         }
         let mut snapshot = pending.snapshot.take().ok_or(STALE)?;
+        match snapshot.partial.take() {
+            Some((expected, next, size)) if name == expected && offset == next && size == total => {
+            }
+            None if offset == 0 => {}
+            _ => return Err(INVALID),
+        }
         if name == "!commit" {
             drop(pending);
             snapshot.file.flush().map_err(|_| IO)?;
@@ -108,11 +136,77 @@ impl DbStage {
             return Err(INVALID);
         }
         snapshot.file.write_all(body).map_err(|_| IO)?;
-        snapshot
-            .files
-            .insert(name, (snapshot.size as u64, body.len()));
         snapshot.size += body.len();
+        let next = offset + body.len();
+        if next == total {
+            snapshot
+                .files
+                .insert(name, ((snapshot.size - total) as u64, total));
+        } else {
+            snapshot.partial = Some((name, next, total));
+        }
         pending.snapshot = Some(snapshot);
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    fn packet(header: Value, body: &[u8]) -> Vec<u8> {
+        let head = serde_json::to_vec(&header).unwrap();
+        let mut msg = (head.len() as u32).to_le_bytes().to_vec();
+        msg.extend(head);
+        msg.extend(body);
+        msg
+    }
+    #[test]
+    fn fragments_are_contiguous_and_never_publish_partial_members() {
+        let stage = DbStage::default();
+        let browser = Browser::default();
+        let send = |header, body: &[u8]| stage.process(&browser, &packet(header, body));
+        send(json!([100, "!begin"]), &[]).unwrap();
+        send(json!([100, "CURRENT"]), b"first").unwrap();
+        send(json!([100, "000001.log", 0, 7]), b"abc").unwrap();
+        assert_eq!(
+            stage
+                .0
+                .lock()
+                .unwrap()
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .files
+                .len(),
+            1
+        );
+        send(json!([100, "000001.log", 3, 7]), b"defg").unwrap();
+        {
+            let pending = stage.0.lock().unwrap();
+            let snap = pending.snapshot.as_ref().unwrap();
+            assert_eq!(snap.size, 12);
+            assert_eq!(snap.files["000001.log"], (5, 7));
+            assert!(snap.partial.is_none());
+        }
+        send(json!([100, "000002.log", 0, 9]), b"abc").unwrap();
+        assert!(matches!(send(json!([100, "!commit"]), &[]), Err(INVALID)));
+        for (i, tail) in [
+            json!([101, "a", 1, 9]),
+            json!([102, "a", 3, 8]),
+            json!([103, "b", 3, 9]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let n = 101 + i;
+            send(json!([n, "!begin"]), &[]).unwrap();
+            send(json!([n, "a", 0, 9]), b"abc").unwrap();
+            assert!(matches!(send(tail, b"abc"), Err(INVALID)));
+        }
+        send(json!([104, "!begin"]), &[]).unwrap();
+        send(json!([104, "a", 0, 6]), b"abc").unwrap();
+        send(json!([104, "!discard"]), &[]).unwrap();
+        assert!(matches!(send(json!([104, "a", 3, 6]), b"def"), Err(STALE)));
     }
 }

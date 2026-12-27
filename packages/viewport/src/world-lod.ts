@@ -131,6 +131,11 @@ export interface HorizonEntry extends HorizonTile {
   faces: Int32Array;
   level: WorldLevel;
   serial: number;
+  stacked: number;
+  sides: number;
+  undersides: number;
+  highest: number;
+  lowest: number;
 }
 type Record = { neighbors: (WeakRef<Profile> | undefined)[]; entry: HorizonEntry };
 /** Cache keys hold weak links to source tiles. Source revisions and incoming
@@ -178,7 +183,41 @@ export class WorldMeshes {
     }
     const faces = buildFaces(tile, lookup, level);
     if (!faces) return;
-    const entry = { x: x * 16, z: z * 16, y, rgb: 0, faces, level, serial: ++this.serial };
+    let stacked = 0,
+      sides = 0,
+      undersides = 0,
+      highest = -Infinity,
+      lowest = Infinity;
+    for (let i = 0; i < 256; i++) {
+      for (let p = profile.start[i]! + 3; p < profile.start[i + 1]!; p += 3) {
+        if (profile.spans[p]! > profile.spans[p - 2]! + 1) {
+          stacked++;
+          break;
+        }
+      }
+    }
+    for (let i = 0; i < faces.length; i += 7) {
+      const dir = faces[i + 3]!;
+      if (dir === 2) undersides++;
+      else if (dir === 3) {
+        highest = Math.max(highest, faces[i + 1]!);
+        lowest = Math.min(lowest, faces[i + 1]!);
+      } else sides++;
+    }
+    const entry = {
+      x: x * 16,
+      z: z * 16,
+      y,
+      rgb: 0,
+      faces,
+      level,
+      serial: ++this.serial,
+      stacked,
+      sides,
+      undersides,
+      highest,
+      lowest,
+    };
     this.entries.set(tile, {
       entry,
       neighbors: neighbors.map((p) => (p ? new WeakRef(p) : undefined)),
