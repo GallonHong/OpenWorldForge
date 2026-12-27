@@ -34,6 +34,7 @@ struct Snapshot {
 enum Header {
     Whole(u64, String),
     Part(u64, String, usize, usize),
+    Compressed(u64, String, usize, usize, usize, String),
 }
 
 fn scratch(generation: u64) -> Result<File> {
@@ -65,9 +66,9 @@ impl DbStage {
         if len > 4092 || body.len() > 32 * MIB {
             return Err(INVALID);
         }
-        let (generation, name, offset, total) =
+        let (generation, name, offset, total, uncompressed) =
             match serde_json::from_slice(header).map_err(|_| INVALID)? {
-                Header::Whole(g, name) => (g, name, 0, body.len()),
+                Header::Whole(g, name) => (g, name, 0, body.len(), None),
                 Header::Part(g, name, offset, size)
                     if !name.starts_with('!')
                         && !body.is_empty()
@@ -76,7 +77,19 @@ impl DbStage {
                         && offset <= size
                         && body.len() <= size - offset =>
                 {
-                    (g, name, offset, size)
+                    (g, name, offset, size, None)
+                }
+                Header::Compressed(g, name, offset, size, len, codec)
+                    if codec == "zlib"
+                        && !name.starts_with('!')
+                        && !body.is_empty()
+                        && body.len() < len
+                        && len <= 4 * MIB
+                        && size <= 32 * MIB
+                        && offset <= size
+                        && len <= size - offset =>
+                {
+                    (g, name, offset, size, Some(len))
                 }
                 _ => return Err(INVALID),
             };
@@ -128,13 +141,18 @@ impl DbStage {
                 .open_staged(generation, snapshot.file, snapshot.files)
                 .map(Some);
         }
+        let len = uncompressed.unwrap_or(body.len());
         if name.starts_with('!')
             || snapshot.files.len() >= 4096
             || snapshot.files.contains_key(&name)
-            || snapshot.size + body.len() > 256 * MIB
+            || snapshot.size + len > 256 * MIB
         {
             return Err(INVALID);
         }
+        let payload = uncompressed
+            .map(|size| owf_session::world_browser::inflate_db_fragment(body, size))
+            .transpose()?;
+        let body = payload.as_deref().unwrap_or(body);
         snapshot.file.write_all(body).map_err(|_| IO)?;
         snapshot.size += body.len();
         let next = offset + body.len();
@@ -208,5 +226,61 @@ mod tests {
         send(json!([104, "a", 0, 6]), b"abc").unwrap();
         send(json!([104, "!discard"]), &[]).unwrap();
         assert!(matches!(send(json!([104, "a", 3, 6]), b"def"), Err(STALE)));
+    }
+
+    #[test]
+    fn compressed_and_plain_parts_share_one_original_offset_and_failed_streams_are_discarded() {
+        use std::io::{Read, Seek};
+        let stage = DbStage::default();
+        let browser = Browser::default();
+        let send = |header, body: &[u8]| stage.process(&browser, &packet(header, body));
+        // Independent zlib stream for "wxyz" repeated 1024 times.
+        let encoded = [
+            120, 156, 237, 195, 129, 9, 0, 0, 8, 3, 160, 179, 87, 187, 190, 63, 66, 193, 204, 54,
+            170, 170, 170, 234, 235, 7, 72, 41, 136, 106,
+        ];
+        send(json!([300, "!begin"]), &[]).unwrap();
+        send(json!([300, "a.log", 0, 4100, 4096, "zlib"]), &encoded).unwrap();
+        send(json!([300, "a.log", 4096, 4100]), b"tail").unwrap();
+        {
+            let mut state = stage.0.lock().unwrap();
+            let temp = state.snapshot.as_mut().unwrap();
+            assert_eq!(temp.files["a.log"], (0, 4100));
+            temp.file.rewind().unwrap();
+            let mut bytes = vec![];
+            temp.file.read_to_end(&mut bytes).unwrap();
+            assert_eq!(&bytes[..4096], b"wxyz".repeat(1024));
+            assert_eq!(&bytes[4096..], b"tail");
+        }
+        let mut bad = encoded.to_vec();
+        bad[6] ^= 1;
+        let mut trailing = encoded.to_vec();
+        trailing.push(0);
+        for (i, (n, input)) in [
+            (4095, &encoded[..]),
+            (4097, &encoded[..]),
+            (4096, &encoded[..encoded.len() - 1]),
+            (4096, &bad),
+            (4096, &trailing),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let g = 301 + i;
+            send(json!([g, "!begin"]), &[]).unwrap();
+            assert!(send(json!([g, "bad.log", 0, n, n, "zlib"]), input).is_err());
+            assert!(send(json!([g, "!commit"]), &[]).is_err());
+        }
+        send(json!([310, "!begin"]), &[]).unwrap();
+        for header in [
+            json!([310, "a", 0, 4 * MIB + 1, 4 * MIB + 1, "zlib"]),
+            json!([310, "a", 0, 32 * MIB + 1, 4096, "zlib"]),
+            json!([310, "a", 0, 4096, 4096, "unknown"]),
+            json!([310, "!commit", 0, 4096, 4096, "zlib"]),
+        ] {
+            assert!(send(header, &encoded).is_err());
+        }
+        send(json!([310, "!discard"]), &[]).unwrap();
+        assert!(send(json!([310, "a", 0, 4096, 4096, "zlib"]), &encoded).is_err());
     }
 }

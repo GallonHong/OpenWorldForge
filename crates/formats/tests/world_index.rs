@@ -681,3 +681,57 @@ fn w05_bedrock_four_chunks_protect_only_affected_entity_and_second_layer_cells()
     assert!(w.volume.extraction_losses.get([-1, 65, 512]).is_some());
     assert!(w.volume.extraction_losses.get([-2, 65, 512]).is_none());
 }
+
+#[test]
+fn staged_wal_offsets_span_files_but_only_fragmented_values_extend_the_spool() {
+    use std::{collections::BTreeMap, fs::OpenOptions};
+    let mut opts = OpenOptions::new();
+    opts.create_new(true).read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(0).custom_flags(0x04000000);
+    }
+    let path = std::env::temp_dir().join(format!("owf-wal-offsets-{}.tmp", std::process::id()));
+    let mut file = opts.open(&path).unwrap();
+    #[cfg(not(windows))]
+    std::fs::remove_file(&path).unwrap();
+    let mut members = files(&[
+        (key(-1, 0, 4, 0), Some(solid(4, "glass"))),
+        (b"unknown".to_vec(), Some(vec![44; 23])),
+        (key(0, 0, 4, 0), Some(solid(4, "cobblestone"))),
+    ]);
+    let split = solid(4, "gold_block");
+    let big = batch(
+        100,
+        &[
+            (b"other".to_vec(), Some(vec![17; 40000])),
+            (key(1, 0, 4, 0), Some(split.clone())),
+        ],
+    );
+    let mut log = physical(2, &big[..32761]);
+    log.extend(physical(4, &big[32761..]));
+    // Another complete batch after the reassembled record in the same file.
+    log.extend(physical(
+        1,
+        &batch(200, &[(key(-1, 0, 4, 0), Some(solid(4, "stone")))]),
+    ));
+    members.insert("000006.log".into(), log);
+    let mut offsets = BTreeMap::new();
+    let mut size = 0;
+    for (name, bytes) in &members {
+        offsets.insert(name.clone(), (size, bytes.len()));
+        file.write_all(bytes).unwrap();
+        size += bytes.len() as u64;
+    }
+    let index = BedrockIndex::open_staged(file.try_clone().unwrap(), offsets, || false).unwrap();
+    assert_eq!(file.metadata().unwrap().len(), size + split.len() as u64);
+    let window = index.window([0, 0], || false).unwrap();
+    for (x, name) in [
+        (-1, "minecraft:stone"),
+        (0, "minecraft:cobblestone"),
+        (16, "minecraft:gold_block"),
+    ] {
+        assert_eq!(id(&window, [x, 64, 0]), name);
+    }
+}

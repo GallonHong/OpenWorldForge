@@ -109,6 +109,41 @@ async function request<T>(
   }
 }
 
+// Compression is only an IPC optimisation. Probe the first 32 KiB of
+// each large part so compressed tables do not pay for a second full pass.
+export async function compressedDbPart(raw: Uint8Array, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (
+    raw.length < 128 * 1024 ||
+    raw.length > sourceLimits.dbPart ||
+    typeof CompressionStream === 'undefined'
+  )
+    return;
+  const pack = async (bytes: Uint8Array) => {
+    const input = new ReadableStream<Uint8Array<ArrayBuffer>>({
+      start(controller) {
+        controller.enqueue(bytes as Uint8Array<ArrayBuffer>);
+        controller.close();
+      },
+    });
+    const compressed = input.pipeThrough(new CompressionStream('deflate'), { signal });
+    const result = new Uint8Array(await new Response(compressed).arrayBuffer());
+    signal.throwIfAborted();
+    return result;
+  };
+  try {
+    const sample = raw.subarray(0, 32768);
+    if ((await pack(sample)).length >= sample.length * 0.8) return;
+    const body = await pack(raw);
+    return body.length < raw.length * 0.85 ? body : undefined;
+  } catch {
+    signal.throwIfAborted();
+    // Older engines may not support compression. Decide on an uncompressed
+    // transfer here, before starting the first and only IPC for this part.
+    return;
+  }
+}
+
 export const tileBudget = 64;
 
 // Probe a bounded neighbourhood on every pull so a distant jump can pre-empt
@@ -161,7 +196,11 @@ export class DesktopWorld {
     if (!isTauri()) throw new Error('读取完整世界需要桌面版，网页预览不会打开存档');
     const generation = nextGeneration();
     let staged = false;
-    const send = (name: string, data?: Uint8Array, range?: [number, number]) =>
+    const send = (
+      name: string,
+      data?: Uint8Array,
+      range?: [number, number] | [number, number, number, 'zlib'],
+    ) =>
       request<Opened | null>(
         'world_db_stage',
         generation,
@@ -174,15 +213,19 @@ export class DesktopWorld {
           staged = true;
           await send('!begin');
         }
-        if (data.length <= sourceLimits.dbPart) await send(name, data);
-        else
-          for (let start = 0; start < data.length; start += sourceLimits.dbPart) {
-            signal.throwIfAborted();
-            await send(name, data.subarray(start, start + sourceLimits.dbPart), [
-              start,
-              data.length,
-            ]);
-          }
+        if (data.length === 0) return void (await send(name, data));
+        for (let start = 0; start < data.length; start += sourceLimits.dbPart) {
+          const raw = data.subarray(start, start + sourceLimits.dbPart);
+          const packed = await compressedDbPart(raw, signal);
+          signal.throwIfAborted();
+          if (packed) await send(name, packed, [start, data.length, raw.length, 'zlib']);
+          else
+            await send(
+              name,
+              raw,
+              data.length <= sourceLimits.dbPart ? undefined : [start, data.length],
+            );
+        }
       });
       const db = source.dbFiles;
       const entries = [...(db ?? [])];

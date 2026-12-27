@@ -93,8 +93,19 @@ fn log(
     cancelled: &impl Fn() -> bool,
     mut emit: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<()> {
+    scan_log(data, cancelled, |bytes, _| emit(bytes))
+}
+
+// Only complete physical records have a direct span in the original spool.
+// Report the exclusive end of the batch; never store a pointer into scratch.
+fn scan_log(
+    data: &[u8],
+    cancelled: &impl Fn() -> bool,
+    mut emit: impl FnMut(&[u8], Option<usize>) -> Result<()>,
+) -> Result<()> {
     let mut pending = None::<Vec<u8>>;
-    for mut block in data.chunks(32768) {
+    for (index, mut block) in data.chunks(32768).enumerate() {
+        let end = index * 32768 + block.len();
         check(cancelled)?;
         while block.len() >= 7 {
             let crc = uint(&mut block)?;
@@ -106,7 +117,7 @@ fn log(
             checksum(record, crc)?;
             let body = &record[1..];
             match record[0] {
-                1 if pending.is_none() => emit(body)?,
+                1 if pending.is_none() => emit(body, Some(end - block.len()))?,
                 2 if pending.is_none() => pending = Some(body.to_vec()),
                 3 | 4 if pending.is_some() => {
                     let bytes = pending.as_mut().unwrap();
@@ -115,7 +126,7 @@ fn log(
                     }
                     bytes.extend_from_slice(body);
                     if record[0] == 4 {
-                        emit(&pending.take().unwrap())?
+                        emit(&pending.take().unwrap(), None)?
                     }
                 }
                 _ => return Err("LevelDB 日志分片类型或顺序错误"),
@@ -322,7 +333,12 @@ impl Builder {
         Ok(())
     }
 
-    fn batch(&mut self, mut data: &[u8], cancelled: &impl Fn() -> bool) -> Result<()> {
+    fn batch(
+        &mut self,
+        mut data: &[u8],
+        batch_end: Option<u64>,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<()> {
         let seq = long(&mut data)?;
         let count = uint(&mut data)?;
         for i in 0..count {
@@ -336,9 +352,10 @@ impl Builder {
                 .checked_add(u64::from(i))
                 .ok_or("LevelDB 日志序号溢出")?;
             let storage = self.storage.clone();
+            let at = batch_end.map(|end| end - (data.len() + value.len()) as u64);
             self.add(key, sequence, kind, value, || {
                 Ok(Location {
-                    block: Arc::new(Block::wal(storage, value)?),
+                    block: Arc::new(Block::wal(storage, value, at)?),
                     codec: 0,
                     range: 0..value.len() as u32,
                 })
@@ -458,8 +475,8 @@ fn build(
                     if !logs.insert(id) {
                         return Err("LevelDB 日志编号重复");
                     }
-                    log(&read(&name)?, cancelled, |batch| {
-                        builder.batch(batch, cancelled)
+                    scan_log(&read(&name)?, cancelled, |batch, end| {
+                        builder.batch(batch, end.map(|n| offset + n as u64), cancelled)
                     })?;
                 }
             }

@@ -74,10 +74,13 @@ impl Block {
             }
         }
     }
-    pub(super) fn wal(storage: Option<Storage>, value: &[u8]) -> Result<Self> {
+    pub(super) fn wal(storage: Option<Storage>, value: &[u8], at: Option<u64>) -> Result<Self> {
         let Some(storage) = storage else {
             return Ok(Self::Memory(value.into()));
         };
+        if let Some(offset) = at {
+            return Ok(Self::Disk(storage, offset, value.len()));
+        }
         // Fragmented WAL batches have no contiguous on-disk span. Append only
         // the selected values to our own scratch file (at most one extra copy).
         let offset = {

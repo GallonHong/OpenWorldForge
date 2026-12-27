@@ -509,3 +509,26 @@ impl Surface {
         Ok(())
     }
 }
+
+/// Decode one transport fragment only. The spool stores the exact original
+/// bytes; archive, manifest, checksum and LevelDB checks remain mandatory.
+pub fn inflate_db_fragment(input: &[u8], size: usize) -> Result<Vec<u8>> {
+    use flate2::{Decompress, FlushDecompress, Status};
+    const INVALID: &str = "基岩快照压缩分片损坏、超限或长度不符";
+    if size == 0 || size > 4 * MIB || input.is_empty() || input.len() >= size {
+        return Err(INVALID);
+    }
+    let mut decoder = Decompress::new(true);
+    let mut bytes = vec![0; size + 1];
+    let status = decoder
+        .decompress(input, &mut bytes, FlushDecompress::Finish)
+        .map_err(|_| INVALID)?;
+    if status != Status::StreamEnd
+        || decoder.total_in() != input.len() as u64
+        || decoder.total_out() != size as u64
+    {
+        return Err(INVALID);
+    }
+    bytes.truncate(size);
+    Ok(bytes)
+}
