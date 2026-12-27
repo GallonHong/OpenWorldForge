@@ -187,7 +187,7 @@ export function SelectionBar({ tools, disabled }: { tools: SelectionTools; disab
               {
                 replace: '重新框选',
                 add: 'Ctrl / Cmd + 单击或拖动',
-                subtract: 'Alt / Option + 单击或拖动',
+                subtract: 'Alt / Option + 单击扣一格。拖框扣除请先选「减去」，Alt 拖动旋转视角。',
               }[m]
             }
             disabled={disabled}

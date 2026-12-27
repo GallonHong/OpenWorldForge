@@ -468,26 +468,43 @@ function App() {
     },
     onUndo: () => void run({ action: 'undo' }),
     onRedo: () => void run({ action: 'redo' }),
-    onLocate: (at) => {
-      const go = () => {
-        const v = viewer.current;
-        if (!v) return;
-        const pose = v.capture(),
-          origin = v.worldFrame().origin;
-        const target = at.map((n, i) => n + 0.5 - origin[i]!) as XYZ;
-        v.restore({ ...pose, target, position: [target[0] + 5, target[1] + 5, target[2] + 7] });
-        setNotice('已定位到需核对的方块 · ' + at.join(', '));
-      };
-      const current = edit?.worldProject;
-      if (
-        current &&
-        locate.current &&
-        [at[0], at[2]].some((n, i) => Math.abs(Math.floor(n / 16) - current.center[i]!) > 1)
-      )
-        locate.current(at, go);
-      else go();
-    },
+    onLocate: locateEditorCell,
   });
+  function locateEditorCell(at: XYZ, label = '需核对的方块') {
+    const go = () => {
+      const v = viewer.current;
+      if (!v) return;
+      v.cancelGesture();
+      const pose = v.capture(),
+        frame = v.worldFrame();
+      const target = at.map((n, i) => n + 0.5 - frame.origin[i]!) as XYZ;
+      const offset = pose.position.map((n, i) => n - pose.target[i]!) as XYZ;
+      const perspective = pose.view === 'perspective';
+      const scale = perspective ? 10 / Math.max(0.001, Math.hypot(...offset)) : 1;
+      const position = target.map((n, i) => n + offset[i]! * scale) as XYZ;
+      // Recenter the existing view without changing a top view into an
+      // unlabelled oblique view. The current selection and tool stay intact.
+      const zoom = perspective
+        ? pose.zoom
+        : Math.max(
+            pose.zoom,
+            Math.min(24, (pose.zoom * 24) / Math.max(0.001, frame.pixelsPerBlock)),
+          );
+      v.restore({ ...pose, target, position, zoom });
+      setNotice('已定位到' + label + ' · ' + at.join(', '));
+    };
+    const current = edit?.worldProject;
+    if (
+      current &&
+      [at[0], at[2]].some((n, i) => Math.abs(Math.floor(n / 16) - current.center[i]!) > 1)
+    ) {
+      if (busy || pending || !locate.current) {
+        setNotice('目标在当前窗口外，请先结束预览或等待操作完成后重试');
+        return;
+      }
+      locate.current(at, go);
+    } else go();
+  }
   const inGroup = useMemo(
     () => (block ? groupAt(edit, block.at) : undefined),
     [edit?.groups, block],
@@ -2384,6 +2401,7 @@ function App() {
               <ToolBarHost.Provider
                 value={{
                   host: toolHost,
+                  locate: locateEditorCell,
                   reveal: () => {
                     if (!sidebar) toggleSidebar();
                   },
@@ -2557,6 +2575,7 @@ function App() {
                         run={run}
                         mask={selection.selected}
                         activate={selection.activate}
+                        onLocate={(at) => locateEditorCell(at, '保护格')}
                         change={(box) =>
                           selection.selected ? selection.apply(box, 'adjust') : setCorners(box)
                         }

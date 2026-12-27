@@ -114,6 +114,7 @@ export function EditPanel({
   openMaterials,
   mask,
   activate,
+  onLocate,
   hit,
   box,
   data,
@@ -126,6 +127,7 @@ export function EditPanel({
   openMaterials: () => void;
   mask?: SelectedMask;
   activate: (id: number) => void;
+  onLocate?: (at: XYZ) => void;
   hit: BlockHit | null;
   box: Selection | null;
   data: VoxelPreview;
@@ -263,6 +265,13 @@ export function EditPanel({
     );
   }
   const needsHit = (op === 'match' || op === 'place') && !selected;
+  const locked = data.edit?.protected;
+  // For sparse selection trust the measured mask, not its bounding box.
+  const protectedCell = mask
+    ? mask.summary.conflict
+    : locked && target.min.every((lo, i) => lo <= locked[1][i]! && target.max[i]! >= locked[0][i]!)
+      ? (target.min.map((lo, i) => Math.max(lo, locked[0][i]!)) as XYZ)
+      : null;
   const detachableContent = (
     <div className="edit-panel">
       <div className="selection-head">
@@ -277,6 +286,19 @@ export function EditPanel({
         </b>
       </div>
       {mask && <MaskDetails selected={mask} activate={activate} />}
+      {protectedCell && onLocate && (
+        <div className="edit-row">
+          <button
+            type="button"
+            className="ms-chip"
+            disabled={busy}
+            onClick={() => onLocate(protectedCell)}
+          >
+            定位保护格
+          </button>
+          {!mask && <small>选区含受保护方块，请调整范围。</small>}
+        </div>
+      )}
       <div className="edit-row tool-picker">
         <ToolButton
           compact

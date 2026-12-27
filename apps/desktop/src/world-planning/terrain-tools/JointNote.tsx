@@ -1,4 +1,21 @@
+import { useContext } from 'react';
+import type { XYZ } from '@owf/client';
 import type { StreetReport } from '../../../../../packages/client/src/district';
+import { ToolBarHost } from '../../editor/ContextBar';
+
+export function DoorButton({ at, group }: { at: XYZ; group: number }) {
+  const { locate } = useContext(ToolBarHost);
+  return locate ? (
+    <button
+      type="button"
+      className="terrain-mini-btn"
+      title={'组 ' + group + ' · ' + at.join(', ')}
+      onClick={() => locate(at, '店门')}
+    >
+      定位店门
+    </button>
+  ) : null;
+}
 
 export function JointNote({ street }: { street?: StreetReport }) {
   if (!street?.joint) return null;
@@ -28,6 +45,7 @@ export function JointNote({ street }: { street?: StreetReport }) {
             : s.previous && s.previous.join() !== s.door.join()
               ? s.previous.join(' / ') + ' → ' + s.door.join(' / ')
               : '保留原址'}
+          <DoorButton at={s.door} group={s.group} />
         </p>
       ))}
       <p>应用或撤销时山体、道路与门前设施一起变化。取消会保留原方案。</p>

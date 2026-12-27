@@ -8,12 +8,17 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import type { XYZ } from '@owf/client';
 import './editor.css';
 import './context-bar.css';
 
 // A docked or detached inspector owns the live tool draft. Render its controls
 // in the remaining main viewport without mirroring or reinitialising that draft.
-export const ToolBarHost = createContext<{ host: HTMLElement | null; reveal: () => void }>({
+export const ToolBarHost = createContext<{
+  host: HTMLElement | null;
+  reveal: () => void;
+  locate?: (at: XYZ, label: string) => void;
+}>({
   host: null,
   reveal: () => {},
 });

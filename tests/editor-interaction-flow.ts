@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test';
+import { createSchematic, encodeSchematic } from '../packages/client/src/archivox';
 
 // The native test profile belongs to withDesktop. Never use the OS clipboard,
 // an installed save, a foreground window, or screenshots to infer writes.
@@ -10,7 +11,7 @@ export async function verifyEditorInteractions(page: Page, _root: string) {
   const setting = page.getByRole('dialog', { name: '视口与按键', exact: true });
   const cfg = (name: string) => setting.getByRole('button', { name, exact: true });
   const count = async (n: number) =>
-    expect(page.getByText(n + ' 个方块', { exact: true }).first()).toBeVisible();
+    expect(page.locator('.stats')).toHaveText(new RegExp('^' + n + ' 个方块(?:XYZ|$)'));
   const settled = () =>
     page.evaluate(
       () =>
@@ -76,6 +77,22 @@ export async function verifyEditorInteractions(page: Page, _root: string) {
   await filter.fill('Ctrl+K');
   await expect(cfg('改键 · 旋转方块')).toBeVisible();
   await filter.fill('');
+  await cfg('改键 · 上升').click();
+  await key('u');
+  await cfg('UE 飞行').click();
+  await cfg('MC 建造').click();
+  await expect(cfg('改键 · 上升')).toContainText('E');
+  await expect(cfg('改键 · 旋转方块')).toContainText('R');
+  await setting.getByLabel('快捷菜单组合').selectOption('Alt');
+  await cfg('MC 飞行').click();
+  await cfg('编辑器建造').click();
+  await expect(cfg('改键 · 上升')).toContainText('U');
+  await expect(cfg('改键 · 旋转方块')).toContainText('Ctrl+K');
+  await apply();
+  await controls();
+  await cfg('MC 建造').click();
+  await expect(setting.getByLabel('快捷菜单组合')).toHaveValue('Alt');
+  await cfg('编辑器建造').click();
   await cfg('恢复建造预设').click();
   await expect(cfg('改键 · 旋转方块')).toContainText('R');
   await cfg('恢复默认按键').click();
@@ -96,6 +113,11 @@ export async function verifyEditorInteractions(page: Page, _root: string) {
   await top();
   await b('建造').click();
   await expect(page.getByLabel('自由建造', { exact: true })).toBeVisible();
+  await b('移动任务栏').focus();
+  await key('ArrowUp');
+  await fit('.fb-panel');
+  await b('恢复底部居中').click();
+  await count(0);
   for (const flight of ['MC 飞行', 'UE 飞行']) {
     for (const preset of ['编辑器建造', 'MC 建造']) {
       const mc = preset === 'MC 建造';
@@ -212,6 +234,124 @@ export async function verifyEditorInteractions(page: Page, _root: string) {
   await b('素材库').click();
   await expect(revision).toHaveText(unchanged);
   await page.setViewportSize({ width: 1170, height: 780 });
+  // Operate on the clicked workplane cell, not the selected source.
+  await top();
+  const [cx, cy] = await center();
+  const action = (name: string) => menu.getByRole('menuitem', { name, exact: true });
+  await page.mouse.click(cx, cy, { button: 'right' });
+  await action('复制选区').click();
+  await expect(page.getByText('已复制 1 × 1 × 1', { exact: true })).toBeVisible();
+  await settled();
+  const workplane = async () => {
+    await page.mouse.click(cx + 30, cy, { button: 'right' });
+    await expect(menu.locator('small')).toContainText('工作面');
+    return (await menu.locator('small').innerText()).split(' · ')[1]!;
+  };
+  const at = await workplane();
+  await action('记录机位 1').click();
+  await expect(page.getByText('已记录机位 1', { exact: true })).toBeVisible();
+  expect(await workplane()).toBe(at);
+  await action('从素材库放到这里…').click();
+  await expect(page.getByLabel('素材放置目标')).toContainText(at);
+  await b('取消指定位置').click();
+  await b('素材库').click();
+  await settled();
+  expect(await workplane()).toBe(at);
+  await action('从素材库放到这里…').click();
+  const drawer = page.getByLabel('本地素材库', { exact: true });
+  const shop = '街角商店-' + Date.now();
+  await drawer.getByLabel('搜索素材库').fill('街角商店');
+  await drawer.getByLabel('添加素材到素材库').setInputFiles({
+    name: shop + '.schem',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from(
+      await encodeSchematic(createSchematic({ width: 1, height: 1, length: 1 }, 3465), [
+        { x: 0, y: 0, z: 0, state: 'minecraft:stone_bricks' },
+      ]),
+    ),
+  });
+  await drawer.getByRole('option').filter({ hasText: shop }).click();
+  const heldLibrary = await drawer.elementHandle();
+  if (!heldLibrary) throw Error('素材库未挂载');
+  await b('移到独立窗口 · 素材库').click();
+  await expect
+    .poll(() =>
+      heldLibrary.evaluate(
+        (el) => el.ownerDocument !== document && !!el.querySelector('.lib-card.selected'),
+      ),
+    )
+    .toBe(true);
+  const heldState = await heldLibrary.evaluate((el) => {
+    const child = el.ownerDocument.defaultView!;
+    const input = el.querySelector<HTMLInputElement>('[aria-label="搜索素材库"]')!;
+    input.focus();
+    const handled = !input.dispatchEvent(
+      new child.KeyboardEvent('keydown', {
+        key: 'z',
+        code: 'KeyZ',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    return {
+      handled,
+      search: input.value,
+      at: el.querySelector('[aria-label="素材放置目标"]')?.textContent,
+    };
+  });
+  expect(heldState.handled).toBe(false);
+  expect(heldState.search).toBe('街角商店');
+  expect(heldState.at).toContain(at);
+  await b('窗口').click();
+  await page.getByRole('menuitem', { name: '收回 · 素材库', exact: true }).click();
+  await expect(drawer.getByLabel('搜索素材库')).toHaveValue('街角商店');
+  await expect(revision).toHaveText(unchanged);
+  await drawer.getByRole('button', { name: '放置', exact: true }).click();
+  await expect(b('取消预览')).toBeEnabled();
+  await fit('.confirm-edit');
+  await b('取消预览').click();
+  await drawer.getByRole('button', { name: '收起', exact: true }).click();
+  await expect(b('应用修改')).toHaveCount(0);
+  const coordinates = at.split(', ');
+  for (const [i, axis] of ['X', 'Y', 'Z'].entries()) {
+    await expect(page.getByLabel('放置目标' + axis, { exact: true })).toHaveValue(coordinates[i]!);
+  }
+  await settled();
+  await count(1);
+  expect(await workplane()).toBe(at);
+  await action('粘贴到这里').click();
+  await expect(b('应用修改')).toBeEnabled();
+  await b('移动任务栏').focus();
+  await key('ArrowUp');
+  await fit('.confirm-edit');
+  await b('恢复底部居中').click();
+  await key('Escape');
+  await expect(b('应用修改')).toHaveCount(0);
+  await count(1);
+  await b('生态').click();
+  await page.getByLabel('任务栏林区密度').fill('37');
+  await expect(page.getByLabel('密度 %', { exact: true })).toHaveValue('37');
+  await b('程序化').click();
+  await page.getByLabel('任务栏路宽').selectOption('5');
+  await expect(page.getByLabel('街道路宽')).toHaveValue('5');
+  const graph = page.locator('[data-panel-host="graph-street"]');
+  const nodes = await graph.elementHandle();
+  if (!nodes) throw Error('缺少街道节点蓝图');
+  await b('移到独立窗口 · 街道节点蓝图').click();
+  await expect
+    .poll(() =>
+      nodes.evaluate((el) => el.ownerDocument !== document && el.querySelector('details')?.open),
+    )
+    .toBe(true);
+  await nodes.evaluate((el) => el.querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+  await b('窗口').click();
+  await page.getByRole('menuitem', { name: '收回 · 街道节点蓝图', exact: true }).click();
+  await expect(graph.getByRole('checkbox')).toBeChecked();
+  await expect(page.getByLabel('任务栏路宽')).toHaveValue('5');
+  await canvas.focus();
+  await key('q');
+  await expect(revision).toHaveText(unchanged);
   const outline = page.locator('[data-panel-host="outliner"]');
   const handle = await outline.elementHandle();
   if (!handle) throw Error('大纲面板未挂载');
@@ -241,6 +381,42 @@ export async function verifyEditorInteractions(page: Page, _root: string) {
   await page.getByRole('menuitem', { name: '收回全部独立窗口', exact: true }).click();
   await expect(b('移到独立窗口 · 大纲')).toBeVisible();
   await expect(revision).toHaveText(unchanged);
+  await expect(b('撤销')).toHaveAttribute('title', /放置方块/);
+  await b('移到独立窗口 · 大纲').click();
+  await expect.poll(() => handle.evaluate((el) => el.ownerDocument !== document)).toBe(true);
+  const childKey = (shiftKey: boolean) =>
+    handle.evaluate((el, shiftKey) => {
+      const child = el.ownerDocument.defaultView!;
+      return !el.dispatchEvent(
+        new child.KeyboardEvent('keydown', {
+          key: 'z',
+          code: 'KeyZ',
+          ctrlKey: true,
+          shiftKey,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }, shiftKey);
+  expect(await childKey(false)).toBe(true);
+  await count(0);
+  await expect(b('重做')).toHaveAttribute('title', /放置方块/);
+  expect(await childKey(true)).toBe(true);
+  await count(1);
+  await b('窗口').click();
+  await page.getByRole('menuitem', { name: '收回全部独立窗口', exact: true }).click();
+  await expect(b('移到独立窗口 · 大纲')).toBeVisible();
+  await top();
+  await canvas.click();
+  await b('锁定选区').click();
+  await expect(b('解除保护')).toBeEnabled();
+  const protectedRevision = await revision.innerText();
+  await b('定位保护格').click();
+  await expect(page.getByText(/^已定位到保护格 · /)).toBeVisible();
+  await expect(page.getByLabel('切换视角', { exact: true })).toHaveValue('top');
+  await expect(revision).toHaveText(protectedRevision);
+  await b('解除保护').click();
+  await expect(b('锁定选区')).toBeEnabled();
   page.once('dialog', (d) => void d.accept());
   await b('返回小屋').click();
   await expect(page.getByText('7 / 7 部件可见')).toBeVisible();

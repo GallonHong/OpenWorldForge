@@ -16,6 +16,7 @@ import type { TerrainStrokeEvent } from '@owf/viewport';
 import { StreetPresets } from './StreetPresets';
 import { outlineOf } from '../../TerrainPanelAreas';
 import { StreetNodes } from './StreetNodes';
+import { DoorButton } from './JointNote';
 type Props = Pick<
   TerrainPanelProps,
   'capture' | 'data' | 'run' | 'box' | 'library' | 'focusGroups'
@@ -542,6 +543,7 @@ function Controls({
                         ? shop.previous.join(' / ') + ' → '
                         : ''}
                       {shop.door.join(' / ')}
+                      <DoorButton at={shop.door} group={shop.group} />
                     </p>
                     <label className="terrain-hint">
                       <input

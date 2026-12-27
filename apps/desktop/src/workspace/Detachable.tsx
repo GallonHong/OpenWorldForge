@@ -33,6 +33,9 @@ function MountedFrame({
     if (!slot.current || release.current || !active) return;
     setError('');
     try {
+      // Also applies when restoring a previously detached graph on startup.
+      const details = host.querySelector('summary[data-dock-bar]')?.closest('details');
+      if (details) details.open = true;
       release.current = floatPanel(latest.current, host, slot.current, (message) => {
         release.current = undefined;
         setError(message ?? '');
@@ -222,12 +225,7 @@ function MountedFrame({
                 e.preventDefault();
                 e.stopPropagation();
                 if (current) current.dock();
-                else {
-                  // A dock button inside a collapsed details summary should open
-                  // its content, never toggle it closed during reparenting.
-                  if (bar.tagName === 'SUMMARY') bar.closest('details')!.open = true;
-                  detach();
-                }
+                else detach();
               }}
             />
             {error && (

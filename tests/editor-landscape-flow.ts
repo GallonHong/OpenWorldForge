@@ -59,6 +59,18 @@ export async function verifyEditorBridgeFlow(page: Page, root: string) {
   await panel.getByLabel('预览门前踏步').check();
   await button('预览街道').click();
   await expect(panel).toContainText('补一格石砖踏步');
+  const view = page.getByLabel('方块世界视口', { exact: true });
+  await view.focus();
+  await page.keyboard.press('Shift+1');
+  const door = panel.getByRole('button', { name: '定位店门', exact: true });
+  const address = (await door.getAttribute('title'))!.split(' · ')[1]!;
+  await door.click();
+  await expect(page.getByText('已定位到店门 · ' + address, { exact: true })).toBeVisible();
+  await expect(page.getByLabel('切换视角', { exact: true })).toHaveValue('top');
+  await expect(panel).toContainText('r0');
+  await expect(button('取消预览')).toBeEnabled();
+  await view.focus();
+  await page.keyboard.press('1');
   await button('应用修改').click();
   await expect(panel).toContainText('r1');
   await undo(2);
