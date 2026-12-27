@@ -131,6 +131,7 @@ impl Host {
                     trigger: Trigger::McpRequest,
                     budget: r.max_changed_cells,
                     road: None,
+                    street: None,
                 };
                 self.editor
                     .run(self.state.token, Action::District { op: Box::new(op) })
