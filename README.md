@@ -2,17 +2,19 @@
 
 **面向 Minecraft 的离线优先世界编辑器。** 目标是在同一个工程中支持建筑编辑、地形雕刻、程序化生成和可选的 MCP 建筑工作台。
 
-OpenWorldForge is an early-stage desktop editor for Minecraft worlds. Create and edit bounded projects, export Java or Bedrock structures, and browse supported world folders and .mcworld archives in a separate read-only view.
+OpenWorldForge is an offline desktop editor. Open a supported Java or Bedrock save, explore it in the main viewport, edit a local working copy and export a new world. The source remains untouched.
 
-**下一轮最高优先级 · [编辑器产品化重构](docs/ROADMAP.md#编辑器产品化重构)。** 暂缓新增独立功能，优先解决大地图加载、完整三维 LOD、主视口自由编辑与交互一致性。以[从打开存档到导出新世界](docs/prd/008-world-import-and-editing.md#产品化重构验收)的实际操作验收，各平台进度分别记录。
+**[主视口快速上手](docs/EDITING.md#打开完整世界并开始编辑)**　从「文件 → 打开存档目录或压缩包」进入地图，双击街区后即可选方块、打点提取、雕刻地形或布置道路。支持 Java、基岩目录、ZIP 与 .mcworld。首次修改自动保留本机工作副本。完整世界输出、游戏重进与硬件实测按[验收记录](docs/tasks/EDITOR-PRODUCTIZATION.md)分别报告。
 
-> **从空白项目到可编辑街区。** 用 Ctrl/Cmd + N 新建工程，点「建造」拖铺方块。打开「选址与智能放置」比较仓库方案，或选「场景 → 街区示例 · 河湾街区」体验改线和恢复。见[使用指南](docs/EDITING.md)与[七轮集成结果](docs/qa/P1-22-28-WINDOWS.md)。
+> **滨水山城与坐标返图。** 在「编辑 → 世界规划 → 城市生成 → 滨水山城」比较建筑位置、街道和楼内外路线。使用本机原版资源的步骤见[资源包](docs/RESOURCE_PACKS.md)，范围与测量见[联合规划验证](docs/qa/P1-49-56-INTEGRATION.md)。
 
-> **P1-34 · 智能提取与个人素材库。** 在 Windows 桌面版「场景」菜单试用连排商街和靠墙书桌。支持层级识别、局部复核、批次续作和本机自动入库。查看[操作](docs/EDITING.md#智能提取建筑和内饰)、[算法与限制](docs/qa/P1-34-RECOGNITION.md)和 [MCP 接入](docs/qa/P1-34-MCP.md)。
+> **从空白项目到可编辑街区。** 用 Ctrl/Cmd + N 新建工程，点「建造」拖铺方块。打开「选址与智能放置」比较仓库方案，或选「帮助 → 街区示例 · 河湾街区」体验改线和恢复。见[使用指南](docs/EDITING.md)与[七轮集成结果](docs/qa/P1-22-28-WINDOWS.md)。
+
+> **P1-34 · 智能提取与个人素材库。** 在 Windows 桌面版「帮助」菜单试用连排商街和靠墙书桌。支持层级识别、局部复核、批次续作和本机自动入库。查看[操作](docs/EDITING.md#智能提取建筑和内饰)、[算法与限制](docs/qa/P1-34-RECOGNITION.md)和 [MCP 接入](docs/qa/P1-34-MCP.md)。
 >
 > **P1-15 · 早期独立测试。** [商铺测试宿主](docs/qa/P1-15-MCP.md)支持受限预览和独立审批。[Windows 集成验收](docs/qa/P1-15-WINDOWS.md)涵盖离线建筑样本与两版塔桥存档逐格回读。当前测试宿主只操作内存商铺。
 
-> **地形与真实地理输入。** 可用命令行[生成河谷蓝图](docs/qa/P1-14-TERRAIN.md)，或用外部 Arnis [生成伦敦塔桥](docs/qa/P1-14-WINDOWS.md)。桌面端已有地形笔刷、图层编辑和只读主世界浏览。真实地理生成仍需外部流程。
+> **地形与真实地理输入。** 可用命令行[生成河谷蓝图](docs/qa/P1-14-TERRAIN.md)，或用外部 Arnis [生成伦敦塔桥](docs/qa/P1-14-WINDOWS.md)。桌面端可在主世界圈地、雕刻、刷林与规划街道。真实地理生成仍需外部流程。
 
 > **本地素材库。** 从底栏打开[素材库](docs/EDITING.md#本地素材库p1-13)，添加并收藏结构。下次启动可在另一工程选择版本，拖到方块表面预览，确认后应用。查看 [Windows 验收与限制](docs/qa/P1-13-ASSET-LIBRARY.md)。
 
