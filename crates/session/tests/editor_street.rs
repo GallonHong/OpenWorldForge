@@ -522,3 +522,28 @@ fn protected_column_routes_around_real_land_and_forbidden_endpoint_refuses_atomi
             .is_err()
     );
 }
+
+#[test]
+fn manual_membership_cannot_detach_doors_reassign_locked_shops_or_absorb_the_road() {
+    let mut e = open(ground());
+    let first = apply(&mut e, street(0, 0, None, vec![]));
+    let summary = &first["district"]["street"];
+    let shops = &summary["shops"];
+    let [a, b] = [0, 1].map(|i| shops[i]["group"].as_u64().unwrap() as usize);
+    let reject = |e: &mut Editor, kind: &str, id: usize, pos: &Value, reason: &str| {
+        let token = e.token();
+        let action = json!({"action":"group","op":{"kind":kind,"id":id,"cells":[pos]}});
+        let error = e
+            .run(token, serde_json::from_value(action).unwrap())
+            .err()
+            .unwrap();
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(e.token(), token);
+    };
+    reject(&mut e, "remove", a, &shops[0]["door"], "入口");
+    reject(&mut e, "add", a, &summary["path"][2], "路面");
+    let moved = apply(&mut e, street(1, 10, Some(1), vec![b]));
+    let fixed = &moved["district"]["street"]["shops"][1];
+    assert_eq!(fixed["locked"], true);
+    reject(&mut e, "remove", b, &fixed["door"], "锁定");
+}

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AssetLibraryStore, EditStatus, XYZ } from '@owf/client';
 import {
   selectionOwner,
+  changedMembership,
   groupBounds,
   type GroupAction,
 } from '../../../../packages/client/src/groups';
@@ -65,7 +66,7 @@ export type EditorSelectionInput = {
   onHistory?: (event: HistoryEvent) => void;
 };
 type Live = { frame: Frame; mark: Bookmark; revision: number };
-type Step = { before?: Bookmark; after?: Bookmark };
+type Step = { before?: Bookmark; after?: Bookmark; membership?: number };
 const hint = '点墙面或屋顶选建筑，也可直接单选、框选或打点';
 const busyHint = '正在处理上一笔，可取消后重新选择';
 
@@ -93,7 +94,9 @@ export function useEditorSelection(options: EditorSelectionInput) {
   // A world edit still consumes just the native cursor step. These are
   // selection bookmarks for that step, not extra undo commands or voxels.
   const linked = useRef(new Map<number, Step>());
-  const queued = useRef<{ cursor: number; batch: string } | undefined>(undefined);
+  const queued = useRef<{ cursor: number; batch: string; membership?: number } | undefined>(
+    undefined,
+  );
   const busy = !!progress;
   function cancel() {
     operation.current?.abort();
@@ -199,12 +202,13 @@ export function useEditorSelection(options: EditorSelectionInput) {
     }
     if (action.op.kind === 'transform' && !action.op.copy && action.op.id === undefined)
       trackFirstGroup();
+    if (action.op.kind === 'add' || action.op.kind === 'remove') trackFirstGroup(action.op.id);
     send(action);
   }
-  function trackFirstGroup() {
+  function trackFirstGroup(membership?: number) {
     const cursor = opts.current.edit?.cursor,
       mark = present.current?.mark;
-    if (cursor !== undefined && mark) queued.current = { cursor, batch: mark.batch };
+    if (cursor !== undefined && mark) queued.current = { cursor, batch: mark.batch, membership };
   }
   useEffect(() => {
     const edit = options.edit,
@@ -222,6 +226,27 @@ export function useEditorSelection(options: EditorSelectionInput) {
     queued.current = undefined;
     const back = step < prior;
     const record = linked.current.get(back ? prior : step);
+    const membership =
+      requested?.cursor === prior && requested.batch === base?.mark.batch
+        ? requested.membership
+        : record?.after?.batch === base?.mark.batch
+          ? record?.membership
+          : undefined;
+    if (
+      base &&
+      membership &&
+      changedMembership(prev.groups, edit.groups, membership, selectedWorld(base.frame))
+    ) {
+      if (!back) {
+        for (const n of linked.current.keys()) if (n >= step) linked.current.delete(n);
+        linked.current.set(step, { before: base.mark, after: base.mark, membership });
+      }
+      update(
+        { ...base, revision: opts.current.revision },
+        '已更新分组归属，所选方块位置和材质未变',
+      );
+      return;
+    }
     if (back && record && base?.mark.batch === record.after?.batch) {
       const mark = record.before;
       void run('恢复移动前的选区', async (signal) => {
@@ -635,6 +660,17 @@ export function useEditorSelection(options: EditorSelectionInput) {
   return {
     mode,
     dispatchGroup,
+    canAssign:
+      !!frame &&
+      !busy &&
+      !firstCorner &&
+      !stale &&
+      !restriction &&
+      !frame.draft.target &&
+      !frame.draft.positive.length &&
+      !frame.draft.negative.length &&
+      !frame.draft.shared.length &&
+      !!frame.draft.include.length,
     canGroup:
       !!frame &&
       !busy &&

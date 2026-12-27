@@ -105,7 +105,10 @@ impl Editor {
         let owners;
         let (points, motion) = match action {
             Action::Group {
-                op: Operation::Start { cells },
+                op:
+                    Operation::Start { cells }
+                    | Operation::Add { cells, .. }
+                    | Operation::Remove { cells, .. },
             } => (cells, None),
             Action::Group {
                 op:

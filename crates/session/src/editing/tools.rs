@@ -920,7 +920,14 @@ impl Patch {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(untagged)]
 pub(super) enum Step {
-    GroupStart { group_size: usize },
+    GroupStart {
+        group_size: usize,
+    },
+    MemberEdit {
+        member_group: usize,
+        member_count: usize,
+        member_add: bool,
+    },
     Brush(Stroke),
     Patch(Patch),
     Terrain(terrain::TerrainStep),
@@ -932,7 +939,11 @@ pub(super) enum Step {
 impl Step {
     pub(super) fn size(&self) -> Result<usize> {
         match self {
-            Self::GroupStart { group_size } => {
+            Self::GroupStart { group_size }
+            | Self::MemberEdit {
+                member_count: group_size,
+                ..
+            } => {
                 if !(1..=MAX_CELLS).contains(group_size) {
                     return Err("分组成员数量无效");
                 }
@@ -949,7 +960,7 @@ impl Step {
     }
     pub(super) fn apply(&self, world: &mut Volume) -> Result<Effect> {
         match self {
-            Self::GroupStart { .. } => Ok(Effect::default()),
+            Self::GroupStart { .. } | Self::MemberEdit { .. } => Ok(Effect::default()),
             Self::Brush(s) => s.apply(world),
             Self::Patch(p) => p.apply(world),
             Self::Terrain(t) => t.apply(world),

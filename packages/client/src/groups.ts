@@ -7,6 +7,7 @@ export type GroupAction = {
   op:
     | { kind: 'enter'; id: number }
     | { kind: 'start'; cells: XYZ[] }
+    | { kind: 'add' | 'remove'; id: number; cells: XYZ[] }
     | { kind: 'leave' }
     | ({ kind: 'transform'; delta: XYZ; copy: boolean; rotation: 0 | 90 | 180 | 270 } & (
         { id: number; cells?: never } | { cells: XYZ[]; id?: never }
@@ -86,4 +87,25 @@ export function groupBounds(action: GroupAction, cells: readonly XYZ[]): [XYZ, X
     }
   }
   return [min, max];
+}
+
+// A hand selection should stay on the exact edited subset while membership
+// changes. A failed command followed by an unrelated edit is not a match.
+export function changedMembership(
+  before: EditGroup[] | undefined,
+  after: EditGroup[] | undefined,
+  id: number,
+  cells: readonly XYZ[],
+) {
+  const positions = (groups: EditGroup[] | undefined) =>
+    new Set(groups?.find((g) => g.id === id)?.cells.map((p) => p.join(',')));
+  const a = positions(before),
+    b = positions(after);
+  const [small, large] = a.size < b.size ? [a, b] : [b, a];
+  return (
+    !!cells.length &&
+    large.size - small.size === cells.length &&
+    cells.every((p) => !small.has(p.join(',')) && large.has(p.join(','))) &&
+    Array.from(small).every((p) => large.has(p))
+  );
 }

@@ -215,3 +215,104 @@ fn entering_a_hand_selection_is_an_undoable_step_and_leaving_stops_ownership() {
     let (_, view) = Editor::open(saved, i32::MIN, i32::MAX).unwrap();
     assert_owner(&view.edit.unwrap(), id, &[a, b, pane]);
 }
+
+#[test]
+fn repair_replaces_exactly_one_known_solid_retains_its_group_and_undo_step() {
+    let mut e = project();
+    let p = [-17, 66, 16];
+    paint(&mut e, p, "minecraft:stone");
+    let id = group(&mut e, json!({"kind":"start","cells":[p]})).groups[0].id;
+    let repair = |a, b, id: &str| {
+        serde_json::from_value(
+            json!({"action":"repair","stroke":{"min":a,"max":b,"brush":{"id":id}}}),
+        )
+        .unwrap()
+    };
+    let valid = || repair(p, p, "minecraft:glass");
+    let token = e.token();
+    let bytes = e.export(token).unwrap();
+    for action in [
+        repair(p, [-16, 66, 16], "minecraft:glass"),
+        repair([4, 99, 4], [4, 99, 4], "minecraft:glass"),
+        repair(p, p, "minecraft:air"),
+    ] {
+        assert!(e.run_interactive(token, action, None).is_err());
+        assert_eq!(e.token(), token);
+    }
+    assert_eq!(e.export(token).unwrap(), bytes);
+    let after = e
+        .run_interactive(token, valid(), None)
+        .unwrap()
+        .edit
+        .unwrap();
+    assert_eq!((after.cursor, after.pending), (3, 0));
+    assert_owner(&after, id, &[p]);
+    let undo = run(&mut e, json!({"action":"undo"}));
+    assert_eq!(undo.cursor, 2);
+    assert_owner(&undo, id, &[p]);
+    assert_owner(&run(&mut e, json!({"action":"redo"})), id, &[p]);
+    run(&mut e, json!({"action":"protect","min":p,"max":p}));
+    let token = e.token();
+    assert!(
+        e.run_interactive(token, repair(p, p, "minecraft:gold_block"), None)
+            .is_err()
+    );
+    assert_eq!(e.token(), token);
+}
+
+#[test]
+fn precise_membership_uses_one_reversible_step_and_never_writes_materials() {
+    let mut e = project();
+    let (a, b, lamp) = ([-17, 66, 1], [-16, 66, 1], [-15, 66, 1]);
+    for (p, id) in [
+        (a, "minecraft:stone"),
+        (b, "minecraft:glass"),
+        (lamp, "minecraft:gold_block"),
+    ] {
+        paint(&mut e, p, id);
+    }
+    let first = group(&mut e, json!({"kind":"start","cells":[a]}));
+    let id = first.active_group.unwrap();
+    let joined = group(&mut e, json!({"kind":"add","id":id,"cells":[b]}));
+    assert_eq!((joined.cursor, joined.pending), (first.cursor + 1, 0));
+    assert_owner(&joined, id, &[a, b]);
+    let removed = group(&mut e, json!({"kind":"remove","id":id,"cells":[b]}));
+    assert_owner(&removed, id, &[a]);
+    let (mut restored, preview) =
+        Editor::open(e.export(e.token()).unwrap(), i32::MIN, i32::MAX).unwrap();
+    assert_owner(&preview.edit.unwrap(), id, &[a]);
+    assert_owner(&run(&mut restored, json!({"action":"undo"})), id, &[a, b]);
+    assert_owner(&run(&mut restored, json!({"action":"redo"})), id, &[a]);
+    let lamp_group = group(&mut restored, json!({"kind":"start","cells":[lamp]}))
+        .active_group
+        .unwrap();
+    group(&mut restored, json!({"kind":"leave"}));
+    let before = restored.export(restored.token()).unwrap();
+    for op in [
+        json!({"kind":"add","id":id,"cells":[b,lamp]}),
+        json!({"kind":"remove","id":id,"cells":[a,lamp]}),
+        json!({"kind":"add","id":id,"cells":[b,b]}),
+        json!({"kind":"add","id":id,"cells":[[-14,66,1]]}),
+        json!({"kind":"add","id":999,"cells":[b]}),
+    ] {
+        let cmd = serde_json::from_value(json!({"action":"group","op":op})).unwrap();
+        assert!(restored.run(restored.token(), cmd).is_err());
+    }
+    assert_eq!(restored.export(restored.token()).unwrap(), before);
+    // Existing glass is available to join another group. No brush operation
+    // was required to keep this cell after the first group relinquished it.
+    let new = group(
+        &mut restored,
+        json!({"kind":"add","id":lamp_group,"cells":[b]}),
+    );
+    assert_owner(&new, lamp_group, &[lamp, b]);
+    let empty = group(&mut restored, json!({"kind":"remove","id":id,"cells":[a]}));
+    assert!(empty.groups.iter().all(|g| g.id != id));
+    assert_owner(&run(&mut restored, json!({"action":"undo"})), id, &[a]);
+    run(&mut restored, json!({"action":"protect","min":b,"max":b}));
+    let remove = serde_json::from_value(
+        json!({"action":"group","op":{"kind":"remove","id":lamp_group,"cells":[b]}}),
+    )
+    .unwrap();
+    assert!(restored.run(restored.token(), remove).is_err());
+}

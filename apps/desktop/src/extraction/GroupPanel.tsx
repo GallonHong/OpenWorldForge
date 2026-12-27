@@ -25,6 +25,16 @@ export function GroupPanel({ edit, selection: s, run, disabled }: Props) {
   const group = edit.groups?.find((g) => g.id === (edit.activeGroup ?? chosen ?? matched?.id));
   const n = group?.cells.length ?? s.count;
   const busy = disabled || s.busy;
+  const members = useMemo(() => new Set(group?.cells.map((p) => p.join(','))), [group]);
+  const owned = s.selectedCells.filter((p) => members.has(p.join(','))).length;
+  const assign = (kind: 'add' | 'remove') => {
+    if (group)
+      void s.dispatchGroup(
+        { action: 'group', op: { kind, id: group.id, cells: s.selectedCells } },
+        s.selectedCells,
+        run,
+      );
+  };
   function transform(copy: boolean) {
     const motion = { delta, rotation, copy, kind: 'transform' as const };
     void s.dispatchGroup(
@@ -94,6 +104,37 @@ export function GroupPanel({ edit, selection: s, run, disabled }: Props) {
             选中整组
           </button>
         </div>
+      )}
+      {group && s.count > 0 && (
+        <>
+          <div>
+            <button
+              type="button"
+              disabled={busy || !s.canAssign || owned > 0}
+              onClick={() => assign('add')}
+            >
+              加入组
+            </button>
+            <button
+              type="button"
+              disabled={busy || !s.canAssign || owned !== s.count}
+              onClick={() => assign('remove')}
+            >
+              移出组
+            </button>
+          </div>
+          <small>
+            {!s.canAssign
+              ? '请用单选或框选明确要调整归属的方块。'
+              : owned === s.count
+                ? owned === members.size
+                  ? '移出全部成员会解散本组，方块仍在原地。'
+                  : '只移出选中成员，方块仍在原地。'
+                : owned
+                  ? '选区中有本组成员，请分别选择组内或组外方块。'
+                  : '加入后，选中的方块会随整组移动。'}
+          </small>
+        </>
       )}
       <small>
         {edit.activeGroup

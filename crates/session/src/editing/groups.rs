@@ -25,6 +25,14 @@ pub enum Operation {
     Start {
         cells: Vec<Point>,
     },
+    Add {
+        id: usize,
+        cells: Vec<Point>,
+    },
+    Remove {
+        id: usize,
+        cells: Vec<Point>,
+    },
     Leave,
     Transform {
         id: Option<usize>,
@@ -41,6 +49,11 @@ pub(super) enum Intent {
     Ordinary,
     Place,
     Paint,
+    Members {
+        id: usize,
+        adding: bool,
+        cells: Vec<Point>,
+    },
     Transform {
         owner: Option<usize>,
         dest: Vec<Point>,
@@ -99,6 +112,24 @@ fn owners(h: &History, until: usize) -> Result<BTreeMap<Point, usize>> {
         {
             return Err("工程分组记录无效");
         }
+        if let Step::MemberEdit {
+            member_group,
+            member_count,
+            member_add,
+        } = step
+        {
+            let group_exists = sizes.get(member_group).copied().unwrap_or_default() > 0;
+            let valid = if *member_add {
+                d.owner == *member_group && d.remove.is_empty() && d.add.len() == *member_count
+            } else {
+                d.add.is_empty()
+                    && d.remove.len() == *member_count
+                    && d.remove.iter().all(|p| index.get(p) == Some(member_group))
+            };
+            if !group_exists || !valid {
+                return Err("工程分组的成员变更与原归属不一致");
+            }
+        }
         last = d.step;
         for p in &d.remove {
             let owner = index.remove(p).ok_or("工程分组出现无效移除")?;
@@ -124,6 +155,10 @@ fn owners(h: &History, until: usize) -> Result<BTreeMap<Point, usize>> {
 }
 pub(super) fn validate(h: &History) -> Result<()> {
     for (i, step) in h.steps.iter().enumerate() {
+        if matches!(step, Step::MemberEdit { .. }) && !h.memberships.iter().any(|d| d.step == i + 1)
+        {
+            return Err("工程缺少组成员变更记录");
+        }
         if let Step::GroupStart { group_size } = step
             && !h.memberships.iter().any(|d| {
                 d.step == i + 1
@@ -216,6 +251,14 @@ pub(super) fn record(
             _ => {}
         }
     }
+    if let Intent::Members { id, adding, cells } = intent {
+        owner = *id;
+        if *adding {
+            add.extend(cells.iter().copied());
+        } else {
+            remove.extend(cells.iter().copied());
+        }
+    }
     if let Intent::Transform { owner: id, dest } = intent {
         owner = id.unwrap_or(h.cursor);
         let targets: BTreeSet<_> = dest.iter().copied().collect();
@@ -256,6 +299,95 @@ pub(super) fn record(
 type Prepared = (Patch, [Point; 2], Intent);
 
 impl Editor {
+    // Metadata-only edits use the same exact world-space coordinates, entity
+    // guards, backups and history cursor as real voxel edits.
+    pub(super) fn member_edit(&mut self, op: Operation) -> Result<(Step, Intent)> {
+        let (id, adding, cells) = match op {
+            Operation::Add { id, cells } => (id, true, cells),
+            Operation::Remove { id, cells } => (id, false, cells),
+            _ => return Err("请选择加入组或移出组"),
+        };
+        if self.active_group.is_some_and(|active| active != id) {
+            return Err("请先退出当前组编辑，再选择其他组");
+        }
+        self.exact_solids(&cells)?;
+        self.guard_material_cells(&cells)?;
+        let index = owners(&self.history, self.history.cursor)?;
+        let count = index.values().filter(|&&owner| owner == id).count();
+        if count == 0 {
+            return Err("指定组已不存在，请重新选择");
+        }
+        let protected = self
+            .history
+            .protected
+            .map(|[min, max]| Box3i::from_corners(min, max));
+        for &p in &cells {
+            if protected.is_some_and(|b| b.contains(p)) {
+                self.instance_conflict = Some(p);
+                return Err("选区含受保护的方块，归属保持不变");
+            }
+            match (adding, index.get(&p)) {
+                (true, None) => (),
+                (false, Some(&owner)) if owner == id => (),
+                (true, Some(&owner)) if owner == id => {
+                    return Err("所选方块已经在该组内，请只选新增部分");
+                }
+                (true, Some(_)) => return Err("所选方块属于其他组，请先从原组移出"),
+                (false, _) => return Err("请仅选中属于指定组的方块"),
+            }
+        }
+        let selected = cells.iter().copied().collect::<BTreeSet<_>>();
+        let mut latest = BTreeSet::new();
+        for step in self.history.steps[..self.history.cursor].iter().rev() {
+            let Step::District(event) = step else {
+                continue;
+            };
+            let Some(street) = &event.report.street else {
+                continue;
+            };
+            if !latest.insert(street.id) {
+                continue;
+            }
+            if let Some(shop) = street.shops.iter().find(|s| s.group == id) {
+                if shop.locked {
+                    return Err("这家店铺已锁定，请先解除保留");
+                }
+                if !adding && selected.contains(&shop.door) {
+                    return Err("店铺入口不能移出组，请先修改街道规划");
+                }
+                if adding
+                    && (count + cells.len() > 2048
+                        || cells
+                            .iter()
+                            .any(|p| (0..3).any(|i| p[i].abs_diff(shop.door[i]) > 32)))
+                {
+                    return Err("加入后店铺超过 2,048 格或距入口超过 32 格");
+                }
+            }
+            if adding {
+                let old = event
+                    .street
+                    .as_ref()
+                    .map(|state| state.members.iter().flatten().collect::<BTreeSet<_>>());
+                if let Some(&[x, y, z, _]) =
+                    event.district_patch.writes.iter().find(|&&[x, y, z, _]| {
+                        let at = [x, y, z];
+                        selected.contains(&at) && !old.as_ref().is_some_and(|set| set.contains(&at))
+                    })
+                {
+                    self.instance_conflict = Some([x, y, z]);
+                    return Err("不能把程序化街道路面或公共设施加入分组");
+                }
+            }
+        }
+        let step = Step::MemberEdit {
+            member_group: id,
+            member_count: cells.len(),
+            member_add: adding,
+        };
+        Ok((step, Intent::Members { id, adding, cells }))
+    }
+
     pub(super) fn prepare_group(
         &mut self,
         op: Operation,
@@ -263,7 +395,9 @@ impl Editor {
     ) -> Result<Option<Prepared>> {
         let owners = owners(&self.history, self.history.cursor)?;
         let (id, mut cells, delta, rotation, copy) = match op {
-            Operation::Start { .. } => return Err("请从当前选区建立新组"),
+            Operation::Start { .. } | Operation::Add { .. } | Operation::Remove { .. } => {
+                return Err("请从手选范围调整分组");
+            }
             Operation::Leave => {
                 *active = None;
                 return Ok(None);

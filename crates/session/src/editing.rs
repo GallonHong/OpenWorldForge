@@ -355,6 +355,9 @@ pub enum Action {
         max: [i32; 3],
     },
     Unlock,
+    Repair {
+        stroke: Stroke,
+    },
     Preview {
         stroke: Stroke,
     },
@@ -626,6 +629,7 @@ impl Editor {
             }
             | Action::PlacementPreview { .. } => groups::Intent::Place,
             Action::Build { .. }
+            | Action::Repair { .. }
             | Action::Preview { .. }
             | Action::Masked { .. }
             | Action::Tool {
@@ -642,7 +646,9 @@ impl Editor {
         }
         let cancel = matches!(action, Action::Cancel);
         let brush = match &action {
-            Action::Preview { stroke } | Action::Masked { stroke, .. } => Some(&stroke.brush),
+            Action::Preview { stroke } | Action::Repair { stroke } | Action::Masked { stroke, .. } => {
+                Some(&stroke.brush)
+            }
             Action::Tool {
                 tool: Tool::Flood { brush, .. },
             } => Some(brush),
@@ -654,7 +660,9 @@ impl Editor {
             return Err("选材只能用于笔刷或填充操作");
         }
         let building = matches!(action, Action::Build { .. });
+        let repair = matches!(action, Action::Repair { .. });
         let guard_paint = building
+            || repair
             || (brush.is_some() && interactive)
             || (self.pending_paint && matches!(action, Action::Commit));
         match action {
@@ -670,6 +678,14 @@ impl Editor {
                     owner: None,
                     dest: cells,
                 };
+                commit = true;
+            }
+            Action::Group {
+                op: op @ (groups::Operation::Add { .. } | groups::Operation::Remove { .. }),
+            } => {
+                let (step, intent) = self.member_edit(op)?;
+                pending = Some(step);
+                group_intent = intent;
                 commit = true;
             }
             Action::Group { op } => {
@@ -807,8 +823,18 @@ impl Editor {
             Action::Masked { stroke, selection } => {
                 pending = Some(Step::Patch(self.mask_patch(&selection, &stroke)?));
             }
-            Action::Preview { stroke } => {
-                stroke.size()?;
+            Action::Preview { stroke } | Action::Repair { stroke } => {
+                let size = stroke.size()?;
+                if repair {
+                    if size != 1 || stroke.brush.state()?.is_air() {
+                        return Err("原地替换仅支持一个非空气方块");
+                    }
+                    if tools::known(&self.current, stroke.min).is_none_or(|id| id == 0) {
+                        self.instance_conflict = Some(stroke.min);
+                        return Err("原地替换只适用于已载入、可安全替换的实心方块");
+                    }
+                    commit = true;
+                }
                 if stroke.min[1] < low || stroke.max[1] > high {
                     return Err("选区超出可见高度");
                 }
@@ -997,7 +1023,10 @@ impl Editor {
         let changed = effect.changed;
         if pending.is_some()
             && changed == 0
-            && !matches!(&pending, Some(Step::Linked(_) | Step::GroupStart { .. }))
+            && !matches!(
+                &pending,
+                Some(Step::Linked(_) | Step::GroupStart { .. } | Step::MemberEdit { .. })
+            )
         {
             return Err("没有匹配的变化");
         }

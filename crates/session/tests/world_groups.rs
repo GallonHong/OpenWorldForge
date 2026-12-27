@@ -263,3 +263,33 @@ fn modified_extra_record_does_not_replace_the_projects_saved_original() {
     assert!(err.contains("已经变化"));
     assert_eq!(before, w.archive());
 }
+
+#[test]
+fn adding_a_western_member_requires_a_verified_page_and_creates_no_overrides() {
+    let mut w = World::open();
+    let start = w
+        .go(
+            json!({"action":"group","op":{"kind":"start","cells":[[0,64,513]]}}),
+            None,
+        )
+        .unwrap();
+    assert_eq!(start["activeGroup"], 1);
+    let add = json!({"action":"group","op":{"kind":"add","id":1,"cells":[[-1,64,513]]}});
+    assert!(w.go(add.clone(), None).is_err());
+    let mut all = w.body.clone();
+    all.extend(&w.west);
+    let req = frame(
+        json!({"generation":3,"token":1,"mesh":false,"center":[1,32],"records":w.front,"district":w.extra,"prepareGroup":true,
+        "extract":{"generation":2,"bounds":[[-1,64,513],[-1,64,513]],"observe":true,"geometry":true,"mode":"lossless","subtract":[]}}),
+        &all,
+    );
+    assert!(w.b.window(&req).unwrap().observation.unwrap().is_ok());
+    let joined = w.go(add, Some(3)).unwrap();
+    assert_eq!(joined["groups"][0]["cells"].as_array().unwrap().len(), 2);
+    assert_eq!(joined["worldProject"]["overrides"], json!([]));
+    assert_eq!(joined["worldProject"]["changed"], json!([]));
+    let undo = w.go(json!({"action":"undo"}), None).unwrap();
+    assert_eq!(undo["groups"][0]["cells"], json!([[0, 64, 513]]));
+    let redo = w.go(json!({"action":"redo"}), None).unwrap();
+    assert_eq!(redo["groups"][0]["cells"], joined["groups"][0]["cells"]);
+}
