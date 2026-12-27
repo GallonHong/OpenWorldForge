@@ -12,7 +12,7 @@ const COVERED: u8 = BLOCKED - 1;
 // entrances visible, without following a connected tunnel through the map.
 const REACH: u8 = 12;
 
-pub(super) struct Exposure {
+pub(crate) struct Exposure {
     origin: Coord,
     base: i32,
     height: usize,
@@ -30,6 +30,38 @@ fn horizontal(col: usize) -> [Option<usize>; 4] {
     ]
 }
 impl Exposure {
+    /// Recalculate open air from the committed/preview volume, not the read-only
+    /// source tiles. A door or a roof can change exposure across a page seam.
+    pub(crate) fn edited(volume: &mut Volume, center: Coord) -> Result<Self> {
+        let bounds = (volume.min, volume.max);
+        super::hide_markers(volume, &|| false)?;
+        (volume.min, volume.max) = bounds;
+        let columns: std::collections::BTreeSet<_> = volume
+            .known_pages
+            .iter()
+            .filter(|&&p| volume.in_view(p))
+            .map(|p| [p[0], p[2]])
+            .collect();
+        let mut tiles = Vec::with_capacity(columns.len());
+        for [chunk_x, chunk_z] in columns {
+            let mut tile = Surface {
+                chunk_x,
+                chunk_z,
+                status: "loaded",
+                diagnostic: None,
+                ids: vec![],
+                top: vec![],
+                bands: None,
+                open_y: None,
+            };
+            tile.scan(volume, &|| false)?;
+            tiles.push(tile);
+        }
+        Self::build(volume, center, &mut tiles, || false)
+    }
+    pub(crate) fn into_columns(self) -> Vec<i32> {
+        self.open
+    }
     pub(super) fn build(
         volume: &Volume,
         center: Coord,
@@ -157,7 +189,7 @@ impl Exposure {
         })
     }
 
-    pub(super) fn visible(&self, [x, y, z]: [i32; 3], face: usize, kind: Kind) -> bool {
+    pub(crate) fn visible(&self, [x, y, z]: [i32; 3], face: usize, kind: Kind) -> bool {
         let x = (x - self.origin[0]) as usize;
         let z = (z - self.origin[1]) as usize;
         let col = x + z * SIDE;

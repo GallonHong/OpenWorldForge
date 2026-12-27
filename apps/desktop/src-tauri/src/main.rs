@@ -1,14 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod benchmark;
 mod construction;
+mod drafts;
 mod extraction;
 mod extraction_mcp;
 mod generation;
+mod panel_windows;
 mod planning;
 mod recognition;
 mod resources;
+mod streaming;
 mod world_browser;
+mod world_export;
 mod world_plan;
+mod world_sync;
 use owf_session::editing::{Action, Editor};
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
@@ -76,7 +81,12 @@ async fn voxel_preview(
     } else {
         0
     };
-    if data.len() > 18 * 1024 * 1024 + 17 + extra {
+    let limit = if data[9..].starts_with(b"OWE1") && data.get(17..21) == Some(b"OWM1") {
+        owf_session::editing::streaming::MAX_ARCHIVE + 2 * 1024 * 1024 + 17
+    } else {
+        18 * 1024 * 1024 + 17 + extra
+    };
+    if data.len() > limit {
         return Err("预览数据过大".into());
     }
     let low = i32::from_le_bytes(data[1..5].try_into().unwrap());
@@ -174,6 +184,21 @@ async fn bridge_probe(
     })
     .await
     .map_err(|_| "接驳检查中断".to_owned())?
+}
+#[tauri::command]
+async fn terrain_feedback(
+    workspace: tauri::State<'_, Workspace>,
+    token: u64,
+    op: owf_session::editing::terrain::TerrainAction,
+) -> Result<owf_session::editing::terrain::Feedback, String> {
+    let handle = workspace.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = handle.lock().map_err(|_| "工作区不可用")?;
+        let editor = guard.as_ref().ok_or("请先打开方块场景")?;
+        editor.terrain_feedback(token, op)
+    })
+    .await
+    .map_err(|_| "地形反馈中断".to_owned())?
 }
 #[tauri::command]
 async fn voxel_edit(
@@ -300,7 +325,7 @@ async fn read_recent_project(
             return Err("最近工程必须为原目录中的常规文件".into());
         }
         let mut data = Vec::new();
-        const LIMIT: u64 = 18 * 1024 * 1024 + 8;
+        const LIMIT: u64 = 66 * 1024 * 1024 + 8;
         std::fs::File::open(path)
             .map_err(|_| "工程副本不可读")?
             .take(LIMIT + 1)
@@ -308,7 +333,7 @@ async fn read_recent_project(
             .map_err(|_| "读取工程副本失败")?;
         if data.len() as u64 > LIMIT
             || !data.starts_with(b"OWE1")
-            || data.get(8..12) != Some(b"OWP1")
+            || !matches!(data.get(8..12), Some(b"OWP1" | b"OWM1"))
         {
             return Err("该文件不是支持的新建工程副本，请重新打开".into());
         }
@@ -323,15 +348,19 @@ async fn save_copy(
     workspace: tauri::State<'_, Workspace>,
     token: u64,
     folder: Option<String>,
+    name: Option<String>,
 ) -> Result<String, String> {
     let handle = workspace.inner().clone();
     let dir = output_dir(&app, "Projects")?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut guard = handle.lock().map_err(|_| "工作区不可用")?;
         let editor = guard.as_mut().ok_or("请先打开方块场景")?;
-        let stem = editor
+        let fallback = editor
             .project()
             .map_or("world", |p| p.display_name.as_str());
+        let stem = name.as_deref().unwrap_or(fallback);
+        owf_session::project_origin::validate_name(stem)
+            .map_err(|_| "工程名称无效，请使用 1 到 64 个字，去掉路径和特殊字符")?;
         let bytes = editor.export(token)?;
         let dir = project_dir(&dir, folder.as_deref(), true)?;
         let path = write_new(&dir, stem, "owfedit", &bytes)?;
@@ -493,15 +522,18 @@ async fn clear_assets(
 
 fn main() {
     tauri::Builder::default()
+        .on_window_event(panel_windows::lifecycle)
         .manage(Workspace::default())
         .manage(extraction_mcp::Bridge::default())
         .manage(recognition::Studio::default())
         .manage(owf_session::editing::generation::Clock::default())
         .manage(owf_session::world_browser::Browser::default())
         .manage(world_browser::DbStage::default())
+        .manage(world_sync::Staging::default())
         .manage(world_plan::Planner::default())
         .invoke_handler(tauri::generate_handler![
             bootstrap,
+            panel_windows::workspace_panel_bounds,
             construction::rotate_build_material,
             generation::district_report,
             world_plan::world_plan_map,
@@ -521,10 +553,23 @@ fn main() {
             world_browser::world_window,
             world_browser::world_cancel,
             world_browser::world_close,
+            streaming::edit_world_window,
+            world_sync::compare_world_version,
+            world_sync::apply_world_version,
+            world_sync::cancel_world_version,
+            world_export::begin_world_export,
+            world_export::world_export_part,
+            world_export::finish_world_export,
+            world_export::cancel_world_export,
+            drafts::list_drafts,
+            drafts::save_draft,
+            drafts::read_draft,
+            drafts::discard_draft,
             voxel_preview,
             create_project,
             read_recent_project,
             voxel_edit,
+            terrain_feedback,
             block_snapshot,
             block_capabilities,
             block_probe,

@@ -40,6 +40,8 @@ pub struct Volume {
     /// Never synthesize a bare shell if an entity has no supported payload.
     pub java_entities: std::collections::BTreeMap<[i32; 3], std::sync::Arc<[u8]>>,
     pub bedrock_entities: std::collections::BTreeMap<[i32; 3], BedrockEntity>,
+    /// Original multilayer subchunks, retained on precise reads only.
+    pub multi_layer: std::collections::BTreeMap<[i32; 3], std::sync::Arc<[u8]>>,
     /// Exact persistent state version by internal palette id. Zero means that
     /// the source is ambiguous and cannot authorize a native-state copy.
     pub bedrock_versions: std::collections::BTreeMap<u16, i32>,
@@ -68,6 +70,7 @@ impl Volume {
             known_pages: BTreeSet::new(),
             java_entities: Default::default(),
             bedrock_entities: Default::default(),
+            multi_layer: Default::default(),
             bedrock_versions: Default::default(),
             extraction_losses: SparseGrid::snapshotting(),
             entity_cells: BTreeSet::new(),

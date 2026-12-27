@@ -27,7 +27,7 @@ fn explain(error: ToolError) -> &'static str {
 /// Anvil previews can show approximations and reserved slots. A visible
 /// palette index alone cannot authorize copying or changing one in a project.
 pub(crate) fn java_loss(world: &Volume, at: Point) -> Option<&'static str> {
-    if world.source == "java" {
+    if world.source == "java" || world.render_center.is_some() {
         world.extraction_losses.get(at).copied()
     } else {
         None
@@ -53,6 +53,7 @@ fn known_cell(
     let loaded = match world.source {
         "demo" => (-64..64).contains(&x) && (-64..64).contains(&z) && (0..128).contains(&y),
         "java" => world.known_pages.contains(&split(at).0),
+        "bedrock" if world.render_center.is_some() => world.known_pages.contains(&split(at).0),
         project_origin::JAVA_SOURCE | project_origin::BEDROCK_SOURCE => {
             project_origin::contains(world, at)
         }
@@ -94,6 +95,13 @@ pub struct Region {
     max: Point,
 }
 impl Region {
+    pub(super) fn exact(bounds: Box3i) -> Self {
+        Self {
+            selection: None,
+            min: bounds.min(),
+            max: bounds.max(),
+        }
+    }
     fn bounds(&self, low: i32, high: i32) -> Result<Box3i> {
         if self.selection.is_some() {
             return Err("这个工具只支持单个完整选框");
@@ -214,7 +222,7 @@ impl Snapshot {
         let sel = Selection::from_box(b, TOOL_BUDGET).map_err(explain)?;
         Self::capture_selected(world, managed, b, &sel, repeats)
     }
-    fn capture_selected(
+    pub(super) fn capture_selected(
         world: &Volume,
         managed: &BTreeMap<Point, entity::EntityPayload>,
         b: Box3i,
@@ -283,6 +291,12 @@ pub struct Orientation {
     include_air: bool,
 }
 impl Orientation {
+    pub(super) fn group_rotation(rotation: u16) -> Self {
+        Self {
+            rotation,
+            ..Default::default()
+        }
+    }
     pub(super) fn rotation_y(&self) -> Result<RotationY> {
         match self.rotation {
             0 => Ok(RotationY::Deg0),
@@ -304,7 +318,12 @@ impl Orientation {
         self.include_air
     }
     // Anchor at the minimum corner of the transformed footprint, including for mirrors.
-    fn placement(&self, size: Point, target: Point, empty: bool) -> Result<(PasteOptions, Box3i)> {
+    pub(super) fn placement(
+        &self,
+        size: Point,
+        target: Point,
+        empty: bool,
+    ) -> Result<(PasteOptions, Box3i)> {
         let mut transform = Transform {
             rotation: self.rotation_y()?,
             mirror: self.mirror_axis()?,
@@ -393,6 +412,13 @@ impl Editor {
                 .transpose()?,
             _ => None,
         };
+        self.plan_selected(tool, selected)
+    }
+    pub(super) fn plan_selected(
+        &mut self,
+        tool: Tool,
+        selected: Option<(Box3i, Selection)>,
+    ) -> Result<Plan> {
         let mut explain_at = |e: ToolError| {
             if let ToolError::UnknownBlock { at } = e {
                 self.instance_conflict = Some(at);
@@ -894,6 +920,7 @@ impl Patch {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(untagged)]
 pub(super) enum Step {
+    GroupStart { group_size: usize },
     Brush(Stroke),
     Patch(Patch),
     Terrain(terrain::TerrainStep),
@@ -905,6 +932,12 @@ pub(super) enum Step {
 impl Step {
     pub(super) fn size(&self) -> Result<usize> {
         match self {
+            Self::GroupStart { group_size } => {
+                if !(1..=MAX_CELLS).contains(group_size) {
+                    return Err("分组成员数量无效");
+                }
+                Ok(*group_size)
+            }
             Self::Brush(s) => s.size(),
             Self::Patch(p) => p.size(),
             Self::Terrain(t) => t.size(),
@@ -916,6 +949,7 @@ impl Step {
     }
     pub(super) fn apply(&self, world: &mut Volume) -> Result<Effect> {
         match self {
+            Self::GroupStart { .. } => Ok(Effect::default()),
             Self::Brush(s) => s.apply(world),
             Self::Patch(p) => p.apply(world),
             Self::Terrain(t) => t.apply(world),

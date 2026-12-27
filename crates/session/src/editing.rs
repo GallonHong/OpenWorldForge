@@ -9,6 +9,7 @@ pub mod district;
 pub(crate) mod entity;
 pub mod extraction;
 pub mod generation;
+pub mod groups;
 pub mod linked;
 pub mod materials;
 pub mod planning;
@@ -19,11 +20,13 @@ pub use entity::{EntitySummary, ItemSummary};
 mod schematic;
 pub mod selection;
 pub use schematic::{SchematicDelta, SchematicEntityWrite};
+pub mod streaming;
 mod structure;
 pub mod terrain;
 #[cfg(test)]
 mod tool_tests;
 pub(crate) mod tools;
+pub mod world_export;
 use crate::voxels::{self, Preview};
 use owf_formats::Volume;
 use owf_world::tools::{BatchOp, BlockFilter, Box3i, Budget, Selection, apply_operation};
@@ -220,11 +223,18 @@ impl Stroke {
     }
 }
 fn write_cell(world: &mut Volume, at: [i32; 3], target: u16) -> Result<()> {
+    if world.render_center.is_some()
+        && (!world.known_pages.contains(&split(at).0) || world.extraction_losses.get(at).is_some())
+    {
+        return Err("这处方块尚未加载或包含不能无损修改的数据");
+    }
     if project_origin::is_project(world) && !project_origin::contains(world, at) {
         return Err("超出新建工程可写范围");
     }
     if target == 0 {
-        if let Some(old) = world.grid.insert(at, 0).filter(|&v| v != 0) {
+        if let Some(old) = world.grid.insert(at, 0).filter(|&v| v != 0)
+            && world.in_view(split(at).0)
+        {
             world.counts[old as usize] -= 1;
         }
     } else {
@@ -235,6 +245,8 @@ fn write_cell(world: &mut Volume, at: [i32; 3], target: u16) -> Result<()> {
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct History {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    memberships: Vec<groups::Delta>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hotbar: materials::Slots,
     #[serde(default)]
@@ -253,6 +265,7 @@ impl History {
         materials::validate_slots(&self.hotbar)?;
         self.terrain.validate()?;
         linked::validate_history(self)?;
+        groups::validate(self)?;
         if self.steps.len() > MAX_STEPS || self.cursor > self.steps.len() {
             return Err("工程历史无效或超过 256 步");
         }
@@ -269,6 +282,12 @@ impl History {
 
 #[derive(Serialize)]
 pub struct Status {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<groups::Info>,
+    #[serde(rename = "activeGroup", skip_serializing_if = "Option::is_none")]
+    pub active_group: Option<usize>,
+    #[serde(rename = "worldProject", skip_serializing_if = "Option::is_none")]
+    pub world_project: Option<streaming::Status>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectCreateIntent>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -302,6 +321,8 @@ pub struct Status {
     pub terrain: terrain::TerrainDocument,
     pub token: u64,
     pub revision: u32,
+    /// Disambiguates a recordable edit from a change of tool or view.
+    pub cursor: usize,
     pub undo: bool,
     pub redo: bool,
     pub pending: usize,
@@ -310,6 +331,9 @@ pub struct Status {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum Action {
+    Group {
+        op: groups::Operation,
+    },
     // Only the Rust validator may construct this patch. IPC cannot deserialize it.
     #[serde(skip)]
     Building(Box<building::Prepared>),
@@ -373,6 +397,9 @@ pub enum Action {
     },
 }
 pub struct Editor {
+    active_group: Option<usize>,
+    pending_group: groups::Intent,
+    stream: Option<streaming::Document>,
     graph: generation::Runtime,
     project: Option<ProjectCreateIntent>,
     source: Vec<u8>,
@@ -429,12 +456,20 @@ impl Editor {
         let project = project_origin::is_source(&source)
             .then(|| project_origin::decode_source(&source))
             .transpose()?;
-        let data_version = if project.as_ref().is_some_and(|p| p.platform == "java") {
+        let stream = streaming::Document::decode(&source)?;
+        let data_version = if let Some(stream) = &stream {
+            stream.source.data_version
+        } else if project.as_ref().is_some_and(|p| p.platform == "java") {
             3465
         } else {
             data_version
         };
-        let base = if let Some(view) = blueprint {
+        let base = if let Some(stream) = &stream {
+            if blueprint.is_some() {
+                return Err("存档工程不能包含额外的蓝图数据");
+            }
+            stream.restore()?
+        } else if let Some(view) = blueprint {
             let valid = match view.source {
                 "nbt" => {
                     source.starts_with(b"OWJ1N")
@@ -455,7 +490,10 @@ impl Editor {
             owf_formats::decode(&source)?
         };
         let mut material_origin = materials::Origin::default();
-        let base_entities = if base.source == "bedrock" {
+        let base_entities = if let Some(_stream) = &stream {
+            material_origin = materials::Origin::from_window(&base);
+            BTreeMap::new()
+        } else if base.source == "bedrock" {
             if let Ok(input) =
                 owf_formats::structure::BedrockStructure::from_bytes(&source, Default::default())
             {
@@ -471,6 +509,58 @@ impl Editor {
         for &at in base_entities.keys() {
             base.entity_cells.insert(at);
         }
+        let mut editor = Self::empty(base, history, low, high);
+        editor.source = if stream.is_some() { Vec::new() } else { source };
+        editor.stream = stream;
+        editor.project = project;
+        editor.data_version = data_version;
+        editor.material_origin = material_origin;
+        editor.base_entities = base_entities;
+        if new_project {
+            editor.saved = u32::MAX;
+        }
+        Self::from_source(editor)
+    }
+    fn empty(base: Volume, history: History, low: i32, high: i32) -> Self {
+        Self {
+            active_group: None,
+            pending_group: groups::Intent::Ordinary,
+            source: vec![],
+            stream: None,
+            project: None,
+            data_version: 0,
+            material_origin: materials::Origin::default(),
+            base,
+            base_entities: BTreeMap::new(),
+            graph: generation::Runtime::default(),
+            saved: history.revision,
+            history,
+            current: Volume::new("demo"),
+            live_entities: BTreeMap::new(),
+            effects: vec![],
+            cache: vec![],
+            preview_effect: Effect::default(),
+            pending: None,
+            pending_paint: false,
+            pending_asset: None,
+            instance_conflict: None,
+            assets: BTreeMap::new(),
+            next_asset_id: 1,
+            clipboard: None,
+            token: 0,
+            low,
+            high,
+        }
+    }
+    fn from_source(mut editor: Self) -> Result<(Self, Preview)> {
+        let Self {
+            ref base,
+            ref history,
+            ref base_entities,
+            low,
+            high,
+            ..
+        } = editor;
         let mut live_entities = base_entities.clone();
         let mut current = base.clone();
         let mut effects = Vec::new();
@@ -488,36 +578,9 @@ impl Editor {
             }
             effects.push(eff);
         }
-        let mut editor = Self {
-            graph: generation::Runtime::default(),
-            material_origin,
-            pending_paint: false,
-            current,
-            base_entities,
-            live_entities,
-            data_version,
-            effects,
-            cache: Vec::new(),
-            preview_effect: Effect::default(),
-            source,
-            base,
-            project,
-            saved: if new_project {
-                u32::MAX
-            } else {
-                history.revision
-            },
-            history,
-            pending: None,
-            pending_asset: None,
-            instance_conflict: None,
-            assets: BTreeMap::new(),
-            next_asset_id: 1,
-            clipboard: None,
-            token: 0,
-            low,
-            high,
-        };
+        editor.current = current;
+        editor.live_entities = live_entities;
+        editor.effects = effects;
         let view = editor.run(0, Action::Slice { low, high })?;
         Ok((editor, view))
     }
@@ -555,6 +618,21 @@ impl Editor {
         let mut warning = None;
         let mut placement = None;
         let mut next_pending_asset = self.pending_asset;
+        let mut active_group = self.active_group;
+        let mut group_intent = match &action {
+            Action::Commit => self.pending_group.clone(),
+            Action::Tool {
+                tool: Tool::Place { .. },
+            }
+            | Action::PlacementPreview { .. } => groups::Intent::Place,
+            Action::Build { .. }
+            | Action::Preview { .. }
+            | Action::Masked { .. }
+            | Action::Tool {
+                tool: Tool::Flood { .. },
+            } => groups::Intent::Paint,
+            _ => groups::Intent::Ordinary,
+        };
         let mut commit = false;
         let mut world = self.current.clone();
         let mut effect = Effect::default();
@@ -580,6 +658,27 @@ impl Editor {
             || (brush.is_some() && interactive)
             || (self.pending_paint && matches!(action, Action::Commit));
         match action {
+            Action::Group {
+                op: groups::Operation::Start { cells },
+            } => {
+                self.exact_solids(&cells)?;
+                active_group = Some(next.cursor + 1);
+                pending = Some(Step::GroupStart {
+                    group_size: cells.len(),
+                });
+                group_intent = groups::Intent::Transform {
+                    owner: None,
+                    dest: cells,
+                };
+                commit = true;
+            }
+            Action::Group { op } => {
+                if let Some((patch, dest, intent)) = self.prepare_group(op, &mut active_group)? {
+                    pending = Some(Step::Patch(patch));
+                    destination = Some(dest);
+                    group_intent = intent;
+                }
+            }
             Action::Hotbar { index, record } => {
                 if index >= 9 {
                     return Err("快捷栏槽位必须在 1 至 9 之间");
@@ -761,22 +860,22 @@ impl Editor {
                 pending = Some(Step::Linked(Box::new(plan.event)));
             }
             Action::Terrain { op } => {
-                let mut manual_cells = BTreeSet::new();
-                for eff in &self.effects[..self.history.cursor] {
-                    if !eff.is_terrain {
-                        manual_cells.extend(eff.cells.iter().copied());
-                    }
-                }
-                manual_cells.extend(self.live_entities.keys().copied());
+                let auto = matches!(&op, terrain::TerrainAction::Brush { .. });
+                let manual_cells = self.terrain_manual_cells();
                 match terrain::plan_terrain(
                     &self.base,
                     &world,
                     &self.history.terrain,
                     op,
-                    &manual_cells,
+                    terrain::Guards {
+                        manual: &manual_cells,
+                        protected: self.history.protected,
+                        streaming: self.stream.is_some(),
+                    },
                     low,
                     high,
                 )? {
+                    terrain::TerrainPlanResult::Conflict(message) => warning = Some(message),
                     terrain::TerrainPlanResult::MetadataOnly(doc) => {
                         if doc != self.history.terrain {
                             let step = Step::Terrain(terrain::TerrainStep {
@@ -802,8 +901,15 @@ impl Editor {
                         doc,
                         patch,
                         destination: dest,
+                        impact,
                     } => {
-                        destination = Some(dest);
+                        if auto {
+                            next.terrain = doc.clone();
+                            commit = true;
+                        } else {
+                            destination = Some(dest);
+                            warning = impact;
+                        }
                         pending = Some(Step::Terrain(terrain::TerrainStep {
                             terrain_doc: doc,
                             patch: Some(patch),
@@ -872,6 +978,8 @@ impl Editor {
             next.steps.truncate(next.cursor);
             next.steps.push(stroke.clone());
             next.cursor += 1;
+            effect = stroke.apply(&mut world)?;
+            groups::record(&mut next, &group_intent, active_group, &effect, &world)?;
             next.validate()?;
             if serde_json::to_vec(&next)
                 .map_err(|_| "工程序列化失败")?
@@ -881,14 +989,14 @@ impl Editor {
                 return Err("工程记录过大，无法保存本次操作");
             }
         }
-        if let Some(s) = &pending {
-            effect = s.apply(&mut world)?;
-        }
         if guard_paint {
             self.guard_material_cells(&effect.cells)?;
         }
         let changed = effect.changed;
-        if pending.is_some() && changed == 0 && !matches!(&pending, Some(Step::Linked(_))) {
+        if pending.is_some()
+            && changed == 0
+            && !matches!(&pending, Some(Step::Linked(_) | Step::GroupStart { .. }))
+        {
             return Err("没有匹配的变化");
         }
         if commit {
@@ -918,12 +1026,19 @@ impl Editor {
             if rebuild_all { &[] } else { &self.cache },
             &effect.invalidate,
             !rebuild_all
-                || (self.project.is_some() && world.max[1] >= low && world.min[1] <= high)
+                || ((self.project.is_some() || self.stream.is_some())
+                    && world.max[1] >= low
+                    && world.min[1] <= high)
                 || (matches!(world.source, "bedrock" | "schem" | "nbt" | "litematic")
                     && world.pages.is_empty()
                     && world.max[1] >= low
                     && world.min[1] <= high),
         )?;
+        if next.revision != self.history.revision
+            && let Some(doc) = self.stream.as_mut()
+        {
+            doc.backup(&self.base, &effect.cells)?;
+        }
         self.cache = result.pages.clone();
         if pending.is_some() {
             self.preview_effect = effect;
@@ -959,7 +1074,15 @@ impl Editor {
         if let Some(snapshot) = copied {
             self.clipboard = Some(snapshot);
         }
+        let groups = groups::summaries(&next)?;
+        active_group = active_group.filter(|id| groups.iter().any(|g| g.id == *id));
         result.edit = Some(Status {
+            groups,
+            active_group,
+            world_project: self
+                .stream
+                .as_ref()
+                .map(|doc| doc.status(&self.current, &self.effects[..next.cursor])),
             project: self.project.clone(),
             built: building.then_some(changed),
             graph_settings: generation::settings(&next),
@@ -985,12 +1108,19 @@ impl Editor {
                 .unwrap_or_else(|| next.terrain.clone()),
             token,
             revision: next.revision,
+            cursor: next.cursor,
             undo: next.cursor > 0,
             redo: next.cursor < next.steps.len(),
             pending: if pending.is_some() { changed.max(1) } else { 0 },
             dirty: next.revision != self.saved,
         });
         self.history = next;
+        self.active_group = active_group;
+        self.pending_group = if pending.is_some() {
+            group_intent
+        } else {
+            groups::Intent::Ordinary
+        };
         self.pending_paint = guard_paint && pending.is_some();
         self.pending = pending;
         self.pending_asset = next_pending_asset;
@@ -1020,13 +1150,34 @@ impl Editor {
         if token != self.token || self.pending.is_some() {
             return Err("请先应用或取消当前预览");
         }
+        self.serialize_project()
+    }
+    /// Autosave must be able to finish even if another preview has started.
+    /// The committed source and history contain no pending tool state.
+    pub fn committed_draft(&self, token: u64, revision: u32) -> Result<Vec<u8>> {
+        if token != self.token || revision != self.history.revision {
+            return Err("工作区已变化，草稿请求已过期");
+        }
+        if revision == 0 && (self.project.is_none() || self.saved != u32::MAX) {
+            return Err("工程没有需要暂存的修改");
+        }
+        self.serialize_project()
+    }
+    fn serialize_project(&self) -> Result<Vec<u8>> {
         let metadata = serde_json::to_vec(&self.history).map_err(|_| "工程序列化失败")?;
         if metadata.len() > 2_097_152 {
             return Err("工程记录过大");
         }
         let mut output = MAGIC.to_vec();
-        output.extend_from_slice(&(self.source.len() as u32).to_le_bytes());
-        output.extend_from_slice(&self.source);
+        let saved_source;
+        let source = if let Some(doc) = &self.stream {
+            saved_source = doc.encode(&self.base)?;
+            saved_source.as_slice()
+        } else {
+            &self.source
+        };
+        output.extend_from_slice(&(source.len() as u32).to_le_bytes());
+        output.extend_from_slice(source);
         output.extend(metadata);
         Ok(output)
     }

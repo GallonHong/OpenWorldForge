@@ -37,6 +37,9 @@ fn page_digest(v: &Volume, at: Point) -> Result<[u8; 32]> {
         return Err(format!("源页 {at:?} 未完整读取"));
     }
     let mut hash = Sha256::new();
+    if let Some(layers) = v.multi_layer.get(&at) {
+        hash.update(layers);
+    }
     let mut palette = BTreeMap::new();
     let slots = v.grid.slots(at);
     let losses = v.extraction_losses.slots(at);
@@ -51,6 +54,12 @@ fn page_digest(v: &Volume, at: Point) -> Result<[u8; 32]> {
         });
         hash.update(value);
         let point = owf_world::grid::join(at, index as u16).ok_or("导出页坐标无效")?;
+        if let Some(raw) = v.java_entities.get(&point) {
+            hash.update(raw);
+        }
+        if let Some(entity) = v.bedrock_entities.get(&point) {
+            hash.update(&entity.raw);
+        }
         hash.update([
             u8::from(v.entity_cells.contains(&point)),
             u8::from(losses.is_some_and(|s| s[index].is_some())),

@@ -212,6 +212,7 @@ fn section(
     mut versions: Option<&mut BTreeMap<(i16, u16), i32>>,
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
+    let original = data;
     let version = byte(&mut data)?;
     if !matches!(version, 8 | 9) {
         return Err(UNSUPPORTED_SECTION);
@@ -339,6 +340,9 @@ fn section(
     }
     if !data.is_empty() {
         return Err("基岩子区块含尾随数据");
+    }
+    if layers > 1 && versions.is_some() {
+        world.multi_layer.insert([x, y, z], original.into());
     }
     world.known_pages.insert([x, y, z]);
     Ok(())

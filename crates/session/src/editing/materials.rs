@@ -31,6 +31,23 @@ pub(super) struct Origin {
     guarded: Selection,
 }
 impl Origin {
+    pub(super) fn from_window(world: &Volume) -> Self {
+        let mut origin = Self::default();
+        if world.source == "bedrock" {
+            let mut versions = BTreeSet::new();
+            for (&id, &version) in &world.bedrock_versions {
+                if let Some(state) = world.states.get(id as usize) {
+                    origin.palette.insert(state.clone(), version > 0);
+                    versions.insert(version);
+                }
+            }
+            origin.version = versions
+                .first()
+                .copied()
+                .filter(|n| versions.len() == 1 && *n > 0);
+        }
+        origin
+    }
     pub(super) fn from_bedrock(input: &BedrockStructure) -> Self {
         let mut index = Self::default();
         let mut versions = BTreeSet::new();

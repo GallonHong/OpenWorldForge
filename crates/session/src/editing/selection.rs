@@ -39,6 +39,34 @@ pub struct Measurement {
     conflict: Option<[i32; 3]>,
 }
 impl Editor {
+    /// A hand-picked set is a request, never proof that a cell is readable.
+    /// Keep gaps and neighbouring street furniture out of transforms.
+    pub(super) fn exact_solids(&self, points: &[[i32; 3]]) -> Result<(Box3i, Selection)> {
+        if points.is_empty() || points.len() > MAX_CELLS {
+            return Err("请选择 1 到 65,536 个实心方块");
+        }
+        let selected =
+            Selection::from_coords(points.iter().copied(), Budget::new(MAX_CELLS, MAX_CELLS))
+                .map_err(|_| "精确选区超出预算")?;
+        if selected.len() != points.len() {
+            return Err("选区含重复位置");
+        }
+        let bounds = selected.bounds().ok_or("选区为空")?;
+        bounds
+            .check_scan_budget(MAX_CELLS)
+            .map_err(|_| "组的外框超过单件 65,536 格预算")?;
+        if bounds.min()[1] < self.low || bounds.max()[1] > self.high {
+            return Err("组超出可见高度，请先恢复显示");
+        }
+        for &p in points {
+            if tools::known_allowing_managed(&self.current, &self.live_entities, p)
+                .is_none_or(|id| id == 0)
+            {
+                return Err("组内有空气、未载入或不可安全读取的方块");
+            }
+        }
+        Ok((bounds, selected))
+    }
     pub(super) fn resolve_selection(
         &self,
         spec: &Spec,

@@ -3,7 +3,7 @@
 mod background;
 mod district;
 mod edit_window;
-mod exposure;
+pub(crate) mod exposure;
 mod extraction;
 mod skyline;
 use crate::voxels::{Preview, render_cached};

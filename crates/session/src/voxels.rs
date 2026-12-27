@@ -31,6 +31,8 @@ pub(crate) struct Page {
 pub struct Preview {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edit: Option<crate::editing::Status>,
+    #[serde(rename = "skyline", skip_serializing_if = "Option::is_none")]
+    skyline: Option<Vec<i32>>,
     version: u8,
     source: &'static str,
     min: [i32; 3],
@@ -94,13 +96,41 @@ pub fn preview_range(bytes: &[u8], low: i32, high: i32) -> Result<Preview, &'sta
 }
 
 pub(crate) fn render_cached(
-    world: Volume,
+    mut world: Volume,
     low: i32,
     high: i32,
     cache: &[Page],
     dirty: &std::collections::BTreeSet<[i32; 3]>,
     allow_empty: bool,
 ) -> Result<Preview, &'static str> {
+    if let Some(center) = world.render_center {
+        let exposure = crate::world_browser::exposure::Exposure::edited(&mut world, center)?;
+        let surface = low == i32::MIN && high == i32::MAX;
+        // A new opening can illuminate a neighbouring page even if none of
+        // its voxels were edited. Invalidate only columns within sky reach.
+        let mut changed = dirty.clone();
+        if surface && !cache.is_empty() && !dirty.is_empty() {
+            for &p in &world.pages {
+                if dirty
+                    .iter()
+                    .any(|q| q[0].abs_diff(p[0]) <= 1 && q[2].abs_diff(p[2]) <= 1)
+                {
+                    changed.insert(p);
+                }
+            }
+        }
+        let mut view = render_filtered(
+            world,
+            low,
+            high,
+            cache,
+            &changed,
+            allow_empty,
+            |at, face, kind| !surface || exposure.visible(at, face, kind),
+        )?;
+        view.skyline = Some(exposure.into_columns());
+        return Ok(view);
+    }
     render_filtered(world, low, high, cache, dirty, allow_empty, |_, _, _| true)
 }
 
@@ -207,6 +237,7 @@ pub(crate) fn render_filtered(
         .collect();
     Ok(Preview {
         edit: None,
+        skyline: None,
         version: 1,
         source: world.source,
         min: world.min,

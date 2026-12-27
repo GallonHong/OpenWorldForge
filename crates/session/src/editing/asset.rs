@@ -613,6 +613,12 @@ impl Editor {
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
         self.token = token;
         result.edit = Some(Status {
+            groups: groups::summaries(&self.history)?,
+            active_group: self.active_group,
+            world_project: self
+                .stream
+                .as_ref()
+                .map(|d| d.status(&self.current, &self.effects[..self.history.cursor])),
             built: None,
             graph_settings: generation::settings(&self.history),
             project: self.project.clone(),
@@ -636,6 +642,7 @@ impl Editor {
                 .unwrap_or_else(|| self.history.terrain.clone()),
             token,
             revision: self.history.revision,
+            cursor: self.history.cursor,
             undo: self.history.cursor > 0,
             redo: self.history.cursor < self.history.steps.len(),
             pending: if self.pending.is_some() {

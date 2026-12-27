@@ -48,6 +48,15 @@ fn location(dir: &Path, key: &str) -> Result<PathBuf> {
     Ok(dir.join(format!("{key}.draft")))
 }
 fn directory(app: &tauri::AppHandle) -> Result<PathBuf> {
+    // A dedicated WebView2 profile must not see or mutate another profile's
+    // private drafts, including when the desktop suite runs in isolation.
+    #[cfg(windows)]
+    if let Some(profile) = std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").map(PathBuf::from)
+        && profile.is_absolute()
+        && profile.is_dir()
+    {
+        return Ok(profile.join("project-drafts-v1"));
+    }
     Ok(app
         .path()
         .app_local_data_dir()
