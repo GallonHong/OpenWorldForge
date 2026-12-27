@@ -15,11 +15,13 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createStudy, type SceneId, type PartId } from './study';
 import { viewMenu } from './view-menu';
 import { attachFlight } from './flight';
-import { attachBuild, type BuildEvents } from './build-stroke';
+import { attachBuild, buildTarget, type BuildEvents } from './build-stroke';
+import { getInputSettings } from './input-settings';
 export type { BuildStroke, BuildEvents } from './build-stroke';
 import type { VoxelPreview, Selection, XYZ } from '@owf/client';
 import type { PackSource } from '@owf/client';
 export type { TextureReport } from './textures';
+export { faceUV, faceCandidates, decodeTile } from './textures';
 export {
   catalogThumbnail,
   thumbnailFaces,
@@ -45,6 +47,7 @@ export type Display = 'lit' | 'unlit' | 'wire';
 export type TerrainBrushConfig = {
   area?: boolean;
   openPath?: () => boolean;
+  brushRadius?: () => number | undefined;
   flattenTarget?: number;
   tool: 'raise' | 'lower' | 'flatten' | 'smooth';
   radius: number;
@@ -158,7 +161,16 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   lockedBox.renderOrder = 5;
   lockedBox.visible = false;
   let previewing = false;
-  scene.add(frameBox, fillBox, lockedBox);
+  const aimed = new T.Box3Helper(new T.Box3(), 0xfff2ae);
+  aimed.visible = false;
+  aimed.renderOrder = 12;
+  const aimMaterial = aimed.material as T.LineBasicMaterial;
+  aimMaterial.depthTest = false;
+  aimMaterial.depthWrite = false;
+  let aimActive = false;
+  let aimAction: 'place' | 'erase' = 'place';
+  let smartLabel = '选择方块';
+  scene.add(frameBox, fillBox, lockedBox, aimed);
   const mask = maskOverlay(scene);
   const annotation = smartMask(scene);
   let maskSummary: MaskSummary | null = null;
@@ -238,7 +250,13 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
   const feedback = terrainQueue(
     (stroke) => options.onTerrainFeedback?.(stroke) ?? Promise.resolve(null),
     (result) => {
-      if (!terrainBrush || !voxels || !trail || terrainBrush.area) return;
+      if (
+        !terrainBrush ||
+        !voxels ||
+        !trail ||
+        (terrainBrush.area && !terrainBrush.brushRadius?.())
+      )
+        return;
       brushConflict = !!result.warning;
       dragLineMat.color.setHex(brushConflict ? 0xef4444 : 0xfacc15);
       outerRing.material.color.setHex(brushConflict ? 0xef4444 : brushColors[terrainBrush.tool]);
@@ -278,13 +296,17 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     if (!terrainBrush) return;
     terrainGizmo.visible = true;
     terrainGizmo.position.copy(pos);
-    outerRing.scale.setScalar(terrainBrush.area ? 0.5 : Math.max(0.5, terrainBrush.radius));
+    outerRing.scale.setScalar(
+      terrainBrush.area
+        ? (terrainBrush.brushRadius?.() ?? 0.5)
+        : Math.max(0.5, terrainBrush.radius),
+    );
     innerRing.visible = !terrainBrush.area;
     innerRing.scale.setScalar(
       Math.max(0.25, terrainBrush.radius * Math.max(0.25, 1 - terrainBrush.strength * 0.55)),
     );
     outerRing.material.color.setHex(
-      terrainBrush.area ? 0x43cfbe : brushConflict ? 0xef4444 : brushColors[terrainBrush.tool],
+      brushConflict ? 0xef4444 : terrainBrush.area ? 0x43cfbe : brushColors[terrainBrush.tool],
     );
   }
   function cancelTerrain() {
@@ -332,7 +354,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
         brushStartScene.y,
         brushStartScene.z,
       );
-    } else if (!terrainBrush?.area && options.onTerrainFeedback) {
+    } else if ((!terrainBrush?.area || terrainBrush.brushRadius?.()) && options.onTerrainFeedback) {
       const path = trail,
         end = pt.world,
         hitY = brushStartY;
@@ -392,7 +414,10 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     if ((canvas.ownerDocument ?? document).pointerLockElement !== canvas)
       canvas.setPointerCapture(e.pointerId);
     updateBrushGizmo(pt.scene);
-    trail = new TerrainTrail(pt.world, terrainBrush.area ? 2 : terrainBrush.radius);
+    trail = new TerrainTrail(
+      pt.world,
+      terrainBrush.area ? (terrainBrush.brushRadius?.() ?? 2) : terrainBrush.radius,
+    );
     trailLength = 0;
     trace(pt);
     render();
@@ -641,8 +666,49 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     lastFrame = performance.now();
     options.onCameraChange(frame);
   }
+  // A crosshair follows the camera, including keyboard-only movement.
+  // This display-only ray can never commit an operation or pick coarse LOD.
+  function refreshAim() {
+    aimed.visible = false;
+    if (!aimActive) return;
+    if (!voxels || previewing) {
+      flight.hint(previewing ? '预览中 · Tab 操作面板' : 'Tab 释放鼠标');
+      return;
+    }
+    raycaster.setFromCamera(new T.Vector2(0, 0), camera);
+    const target = voxels.target(raycaster);
+    let at = target?.at;
+    let label = smart.enabled ? smartLabel : boxing ? '指定选框一角' : '选择方块';
+    aimMaterial.color.setHex(0xfff2ae);
+    if (terrainBrush) {
+      label = terrainBrush.area
+        ? '绘制范围'
+        : { raise: '抬高地面', lower: '降低地面', flatten: '刷到指定高度', smooth: '平滑地面' }[
+            terrainBrush.tool
+          ];
+    } else if (build.enabled) {
+      const keys = getInputSettings();
+      const action = keys.primary === 'tool' ? aimAction : keys.primary;
+      at = buildTarget(target, action)?.at;
+      label =
+        '左键' +
+        (action === 'erase' ? '拆除' : '放置') +
+        (keys.secondary === 'menu'
+          ? ''
+          : ' · 右键' + (keys.secondary === 'erase' ? '拆除' : '放置'));
+      aimMaterial.color.setHex(action === 'erase' ? 0xff8a70 : 0x75ffd0);
+    }
+    if (at) {
+      aimed.box.min.fromArray(at).sub(voxels.anchor);
+      aimed.box.max.copy(aimed.box.min).addScalar(1);
+      aimed.box.expandByScalar(0.012);
+      aimed.visible = true;
+    }
+    flight.hint(at ? label + ' · ' + at.join(' ') : '瞄准方块 · Tab 释放鼠标');
+  }
   const render = () => {
     camera.updateMatrixWorld();
+    refreshAim();
     const stats =
       voxels?.updateLod(
         camera,
@@ -714,7 +780,9 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     interrupt,
     onSpectator(active, released) {
       controls.enabled = !active || released;
+      aimActive = active && !released;
       options.onSpectator?.(active, released);
+      render();
     },
     shortcut: (code) => build.shortcut(code),
     tap(e) {
@@ -940,12 +1008,18 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
     },
     cancelSelectionDrag,
     setBuildMode,
-    setBuildAction: build.setAction,
+    setBuildAction(action: 'place' | 'erase') {
+      aimAction = action;
+      build.setAction(action);
+      if (aimActive) render();
+    },
     setSpectator: flight.setSpectator,
     cameraFrame,
-    setSmartSelection(config: SmartSelection | null) {
+    setSmartSelection(config: SmartSelection | null, label = '选择方块') {
       if (config && !smart.enabled) interrupt();
+      smartLabel = label;
       smart.set(config);
+      if (aimActive) render();
     },
     setSmartMask(value: ReadonlyMap<string, number> | null) {
       annotation.show(value, voxels);
@@ -1240,6 +1314,7 @@ export function createViewport(canvas: HTMLCanvasElement, options: Options) {
       canvas.removeEventListener('pointerup', finish, true);
       canvas.removeEventListener('lostpointercapture', finish);
       lockedBox.dispose();
+      aimed.dispose();
       outerRing.geometry.dispose();
       outerRing.material.dispose();
       innerRing.geometry.dispose();

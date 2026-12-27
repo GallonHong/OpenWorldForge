@@ -160,20 +160,6 @@
 .editor-floor button[aria-pressed='true'] {
   border-color: var(--ui-focus);
 }
-.editor-crosshair {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  pointer-events: none;
-  transform: translate(-50%, -50%);
-  z-index: 8;
-  width: 17px;
-  height: 17px;
-  background:
-    linear-gradient(white 0 0) center / 1px 100% no-repeat,
-    linear-gradient(white 0 0) center / 100% 1px no-repeat;
-  filter: drop-shadow(0 0 2px #000);
-}
 .editor-context {
   position: absolute;
   left: 50%;

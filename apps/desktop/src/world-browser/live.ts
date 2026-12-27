@@ -21,7 +21,7 @@ export type WorldMode = 'map' | '3d' | 'open';
 export type LiveWindow = { session: DesktopWorld; view: BrowserView };
 export type LiveWorldHost = {
   canvas?: HTMLCanvasElement | null;
-  intent: 'open' | 'attach' | 'sync';
+  intent: 'open' | 'attach' | 'sync' | 'library';
   viewer: ReturnType<typeof createViewport> | null;
   edit?: EditStatus;
   packs: readonly PackSource[];

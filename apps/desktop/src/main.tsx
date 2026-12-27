@@ -152,6 +152,7 @@ import { FreeBuildWorkbench, StructureExportForm } from './free-build';
 import { useBuild } from './free-build/useBuild';
 import { outputProjectStructure } from '../../../packages/client/src/free-build/output';
 import { WorldBrowser } from './world-browser';
+import { isWorldFile, readWorldDrop } from './world-browser/world-launch';
 import { ExtractionStudio } from './extraction/ExtractionStudio';
 import { recognitionSample } from '../../../packages/client/src/extraction/recognition-samples';
 import { digest as sourceDigest } from '../../../packages/client/src/world-browser/source';
@@ -234,6 +235,9 @@ function App() {
     intent: LiveWorldHost['intent'];
   }>();
   const live = useRef<LiveWindow | undefined>(undefined);
+  const returnFiles = useRef<readonly File[] | undefined>(undefined);
+  const dropTask = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => dropTask.current?.abort(), []);
   const showMap = useRef<(() => void) | undefined>(undefined);
   const clickEpoch = useRef(0);
   const navigation = useRef<LiveWorldHost['navigation']['current']>(undefined);
@@ -401,6 +405,15 @@ function App() {
   const [libraryNote, setLibraryNote] = useState('');
   const finite = !!world && !edit?.worldProject && !world.input.region;
   const picked = useEditorSelection({
+    edit,
+    prepareGroup:
+      live.current && edit?.worldProject
+        ? (bounds, signal) => {
+            const w = live.current;
+            if (!w) throw Error('存档已切换');
+            return w.session.prepareGroup(w.view, bounds, signal);
+          }
+        : undefined,
     sourceKey: edit ? sourceKey : '',
     revision: edit?.revision ?? 0,
     enabled: !!(
@@ -460,8 +473,19 @@ function App() {
   const buildRef = useRef(build);
   buildRef.current = build;
   useLayoutEffect(() => {
-    viewer.current?.setSmartSelection(picked.config);
-  }, [picked.config, ready]);
+    const aimLabels: Record<SelectionMode, string> = {
+      building: '识别整栋',
+      object: '识别内饰',
+      positive: '加正点',
+      negative: '加负点',
+      shared: '标记共用部分',
+      erase: '移除标记',
+      single: '选择方块',
+      visible: '框选可见面',
+      volume: '指定三维选框一角',
+    };
+    viewer.current?.setSmartSelection(picked.config, aimLabels[picked.mode]);
+  }, [picked.config, picked.mode, ready]);
   useLayoutEffect(() => {
     const highlighted = new Map<string, number>();
     if (terrainMode && planSection === '程序化')
@@ -492,17 +516,49 @@ function App() {
     setLoadError('');
     setLibraryOpen(false);
     setDialog(undefined);
-    if (browser && !files && intent === 'open') {
-      if (browser.mode === '3d') showMap.current?.();
-      return;
-    }
-    if (browser) live.current = undefined;
+    if (live.current) returnFiles.current = live.current.session.sourceFiles;
+    live.current = undefined;
     setBrowser({ mode: 'open', files, key: crypto.randomUUID(), intent });
   }
   function closeBrowser() {
+    const previous = returnFiles.current;
+    const library = browser?.intent === 'library';
     live.current = undefined;
-    setBrowser(undefined);
-    if (edit?.worldProject) setNotice('已断开原存档，仍可编辑当前区域并保存工程。');
+    returnFiles.current = undefined;
+    if (previous && edit?.worldProject) {
+      setBrowser({
+        mode: 'open',
+        files: [...previous],
+        key: crypto.randomUUID(),
+        intent: 'attach',
+      });
+    } else {
+      setBrowser(undefined);
+      if (edit?.worldProject) setNotice('已断开原存档，仍可编辑当前区域并保存工程。');
+    }
+    if (library) setLibraryOpen(true);
+  }
+  function openDroppedFiles(transfer: DataTransfer) {
+    if (!desktop || busy || pending || selection.checking) return;
+    dropTask.current?.abort();
+    const task = new AbortController();
+    dropTask.current = task;
+    void readWorldDrop(transfer, task.signal)
+      .then((list) => {
+        if (task.signal.aborted) return;
+        const single = list[0]!;
+        if (
+          list.length === 1 &&
+          !isWorldFile(single) &&
+          !single.webkitRelativePath &&
+          !/^level\.dat$/i.test(single.name)
+        ) {
+          void openWorld(fileInput(single));
+        } else openBrowser(list);
+      })
+      .catch((e) => {
+        if (!task.signal.aborted) setLoadError(e instanceof Error ? e.message : String(e));
+      });
   }
   const activePacks = useMemo(
     () => resources.layers.filter((l) => l.enabled).map((l) => l.pack),
@@ -548,6 +604,10 @@ function App() {
       setBrowser((prev) => (prev ? { ...prev, mode, title, readOnly, files: undefined } : prev)),
     install(next, data, entry, continuing, fork = false) {
       const project = data.edit!.worldProject!;
+      const reconnecting =
+        browser?.intent === 'attach' &&
+        edit?.worldProject?.source.sourceId === project.source.sourceId;
+      returnFiles.current = undefined;
       if (!fork && edit?.worldProject?.source.sourceId === project.source.sourceId && world) {
         viewer.current?.loadWorld(data, 'rebase');
         setWorld({ ...world, data });
@@ -556,7 +616,7 @@ function App() {
         switchWorld({ input: { name: project.source.name, bytes: new Uint8Array() }, data }, true);
       }
       live.current = next;
-      if (!continuing && viewer.current) {
+      if (!continuing && !reconnecting && viewer.current) {
         floor.travel.current = false;
         setView(frameEntry(viewer.current, next.view, entry));
       }
@@ -585,8 +645,10 @@ function App() {
     if (busy || pending || selection.checking) return;
     viewer.current?.cancelBuildStroke();
     setLoadError('');
-    if (name === '浏览完整世界') openBrowser();
-    else setDialog(name);
+    if (name === '浏览完整世界') {
+      if (browser?.mode === '3d' && showMap.current) showMap.current();
+      else openBrowser();
+    } else setDialog(name);
   }
   function inspectBuilding(src: Snapshot, automatic = false) {
     setSmart(automatic);
@@ -793,7 +855,14 @@ function App() {
     (s: TerrainStrokeEvent) => Promise<Awaited<ReturnType<typeof terrainFeedbackFor>> | null>
   >(async () => null);
   terrainFeedback.current = async (stroke) => {
-    if (!edit || !desktop || busy || activeTerrainPending || planSection !== '地形') return null;
+    if (!edit || !desktop || busy || activeTerrainPending) return null;
+    if (terrainCapture.current) {
+      const { terrainIntent } = terrainCapture.current as {
+        terrainIntent?: (s: TerrainStrokeEvent) => ReturnType<typeof buildBrushTerrainAction>;
+      };
+      return terrainIntent ? terrainFeedbackFor(edit.token, terrainIntent(stroke)) : null;
+    }
+    if (planSection !== '地形') return null;
     return terrainFeedbackFor(edit.token, strokeIntent(stroke));
   };
   const terrainStrokeHandler = useRef<(stroke: TerrainStrokeEvent) => void>(() => {});
@@ -1193,6 +1262,8 @@ function App() {
     if (!busy && (await mayLeave())) switchWorld();
   }
   function switchWorld(next?: LoadedWorld, keepBrowser = false) {
+    dropTask.current?.abort();
+    returnFiles.current = undefined;
     if (!keepBrowser) {
       setBrowser(undefined);
       live.current = undefined;
@@ -1384,6 +1455,8 @@ function App() {
             area: planSection !== '地形',
             flattenTarget: terrainFlattenTarget,
             openPath: () => !!(terrainCapture.current as { openPath?: boolean } | null)?.openPath,
+            brushRadius: () =>
+              (terrainCapture.current as { brushRadius?: number } | null)?.brushRadius,
             radius: terrainRadius,
             strength: terrainStrength,
             falloff: terrainFalloff,
@@ -1913,10 +1986,10 @@ function App() {
           label={desktop ? '打开世界' : '体素示例'}
           title={
             desktop
-              ? '打开 Java 区域 (.mca)、蓝图 (.schem / .litematic / .nbt)、基岩版结构 (.mcstructure) 或工程副本 (.owfedit)'
+              ? '打开 Java 或基岩版存档、压缩包、蓝图、结构或工程副本，也可拖入视口'
               : '查看石门遗址 · 本地文件请用桌面版'
           }
-          onClick={desktop ? () => files.current?.click() : demo}
+          onClick={desktop ? () => openBrowser() : demo}
           disabled={!ready || busy}
         />
         {desktop && (
@@ -2410,11 +2483,19 @@ function App() {
           data-box={boxing}
           data-build={build.active}
           onDragOver={(e) => {
-            if (edit && e.dataTransfer.types.includes(LIBRARY_DRAG_MIME)) {
+            if (
+              (desktop && e.dataTransfer.types.includes('Files')) ||
+              (edit && e.dataTransfer.types.includes(LIBRARY_DRAG_MIME))
+            ) {
               e.preventDefault();
             }
           }}
           onDrop={(e) => {
+            if (e.dataTransfer.types.includes('Files')) {
+              e.preventDefault();
+              if (!overlay) openDroppedFiles(e.dataTransfer);
+              return;
+            }
             const raw = e.dataTransfer.getData(LIBRARY_DRAG_MIME);
             if (!raw || !edit || build.active) return;
             e.preventDefault();
@@ -2529,12 +2610,13 @@ function App() {
               host={host}
               onExtract={inspectBuilding}
               onClose={closeBrowser}
+              onFile={(file: File) => {
+                closeBrowser();
+                void openWorld(fileInput(file));
+              }}
             />
           )}
           {edit?.worldProject && !overlay && floor.controls}
-          {spectator.active && !spectator.released && (
-            <span className="editor-crosshair" aria-hidden />
-          )}
           {edit &&
             !overlay &&
             !pending &&
@@ -2783,6 +2865,7 @@ function App() {
             focusAsset={libraryFocus}
             store={libraryStore.current!}
             thumbs={libraryThumbs.current!}
+            onWorldOpen={() => openBrowser(undefined, 'library')}
             canPlace={!!edit && desktop}
             busy={busy || !!pending}
             onClose={() => setLibraryOpen(false)}
