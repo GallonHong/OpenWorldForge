@@ -895,7 +895,11 @@ impl Editor {
             }
             Action::Terrain { op } => {
                 let support = matches!(&op, terrain::TerrainAction::Supports { .. });
-                let auto = matches!(&op, terrain::TerrainAction::Brush { .. } | terrain::TerrainAction::ForestBrush { .. });
+                let auto = matches!(
+                    &op,
+                    terrain::TerrainAction::Brush { .. }
+                        | terrain::TerrainAction::ForestBrush { .. }
+                );
                 match self.terrain_preview(op, None)? {
                     terrain::TerrainPlanResult::Conflict(message)
                     | terrain::TerrainPlanResult::StreetContact(_, message) => {
@@ -941,10 +945,14 @@ impl Editor {
                             destination = Some(dest);
                             warning = impact;
                         }
-                        pending = Some(if support { Step::Patch(patch) } else { Step::Terrain(terrain::TerrainStep {
-                            terrain_doc: doc,
-                            patch: Some(patch),
-                        })});
+                        pending = Some(if support {
+                            Step::Patch(patch)
+                        } else {
+                            Step::Terrain(terrain::TerrainStep {
+                                terrain_doc: doc,
+                                patch: Some(patch),
+                            })
+                        });
                     }
                 }
             }

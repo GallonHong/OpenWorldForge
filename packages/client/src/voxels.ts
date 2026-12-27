@@ -453,7 +453,8 @@ export function parsePreview(raw: unknown): VoxelPreview {
           typeof status.warning !== 'string' ||
           !status.warning.trim() ||
           status.warning.length > 4096
-        : status.warning !== undefined && (!status.pending || typeof status.warning !== 'string')) ||
+        : status.warning !== undefined &&
+          (!status.pending || typeof status.warning !== 'string')) ||
       (status.placement !== undefined &&
         (!status.placement ||
           ![
