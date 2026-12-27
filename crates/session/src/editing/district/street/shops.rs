@@ -219,6 +219,90 @@ fn floor(f: &Facts, q: Xz) -> Option<i32> {
 
 type Layout = (Vec<Shop>, Vec<Vec<Point>>);
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Access {
+    group: usize,
+    at: Point,
+    rise: i32,
+    pub(super) stair: bool,
+    note: String,
+}
+
+/// Inspect the final road grade, including any shoulder cut. Never raise
+/// a through lane, replace a lamp, or fill an unobserved doorway.
+pub(super) fn entrances(
+    stores: &[Shop],
+    generated: &mut Cells,
+    center: &BTreeSet<Xz>,
+    facts: &Facts,
+    ground: &Volume,
+    requested: bool,
+    terrain_change: Option<&[Point]>,
+) -> Result<Vec<Access>> {
+    let mut result = vec![];
+    for shop in stores {
+        let [x, y, z] = shop.door;
+        let [dx, dz] = shop.toward;
+        let [u, v] = [x + dx, z + dz];
+        let g = floor(facts, [u, v]).ok_or("店铺门口缺少完整的落脚点")?;
+        let rise = y - g;
+        if !(-1..=1).contains(&rise) {
+            return Err("门槛高差超过一格，无法安全接路");
+        }
+        let at = [u, g + 1, v];
+        let involved = terrain_change.is_some_and(|writes| {
+            shop.previous != Some(shop.door)
+                || writes
+                    .iter()
+                    .any(|&[a, _, b]| a.abs_diff(u) + b.abs_diff(v) <= 2)
+        });
+        if !requested && !involved {
+            continue;
+        }
+        let clear = |p: Point| {
+            generated
+                .get(&p)
+                .map_or_else(|| tools::known(ground, p) == Some(0), BlockState::is_air)
+        };
+        if !(1..=2).all(|dy| clear([u, g + dy, v]) && clear([x, y + dy, z])) {
+            return Err("路肩或店铺门洞没有两格通行净空，未修改");
+        }
+        let back = [u + dx, v + dz];
+        let mut stair = false;
+        let note = if rise == 0 {
+            "门前平接"
+        } else if rise < 0 {
+            "门前下行一格，保留原门槛"
+        } else if center.contains(&[u, v]) {
+            "门前为主路，保留净宽"
+        } else if generated
+            .get(&[u, g, v])
+            .is_none_or(|b| b.is_air() || b.id() == "minecraft:sea_lantern")
+        {
+            "保留原有路面或地灯"
+        } else if !clear([u, g + 3, v])
+            || floor(facts, back) != Some(g)
+            || !(1..=2).all(|dy| clear([back[0], g + dy, back[1]]))
+        {
+            "没有足够净空或平直落脚点，保留一格高差"
+        } else {
+            let state = terrain::uphill_stair(ground, [-dx, -dz])?.state()?;
+            generated.insert(at, state);
+            stair = true;
+            "补一格石砖踏步"
+        };
+        result.push(Access {
+            group: shop.group,
+            at,
+            rise,
+            stair,
+            note: note.into(),
+        });
+    }
+    Ok(result)
+}
+
 pub(super) fn connect_locked(
     stores: &[Shop],
     generated: &mut Cells,

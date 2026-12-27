@@ -196,6 +196,76 @@ fn two_streets_or_a_hand_edited_paving_refuse_a_joint_preview_atomically() {
 }
 
 #[test]
+fn a_mountain_proposes_access_for_a_moved_shop_and_preserves_its_manual_sign() {
+    let mut e = open(ground());
+    let built = apply(&mut e, street(0, 0, None, vec![]));
+    let old = &built["district"]["street"]["shops"][0];
+    let [x, y, z]: Point = serde_json::from_value(old["door"].clone()).unwrap();
+    let edited = paint(&mut e, [x, y + 3, z], "minecraft:gold_block");
+    let cmd = hill([x - 1, z], [x + 1, z]);
+    let candidate = run(&mut e, cmd);
+    assert!(
+        candidate["pending"].as_u64().unwrap() > 0,
+        "{}",
+        candidate["warning"]
+    );
+    let summary = &candidate["district"]["street"];
+    assert!(
+        summary["access"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["group"] == old["group"] && a["stair"] == true),
+        "{}",
+        summary["access"]
+    );
+    let new = &summary["shops"][0];
+    assert_ne!(new["door"], old["door"]);
+    let [u, v, w]: Point = serde_json::from_value(new["door"].clone()).unwrap();
+    let done = run(&mut e, json!({"action":"commit"}));
+    assert_eq!(at(&done, [u, v + 3, w]), Some("minecraft:gold_block"));
+    let undone = run(&mut e, json!({"action":"undo"}));
+    assert_eq!(
+        edited["worldProject"]["changed"],
+        undone["worldProject"]["changed"]
+    );
+}
+#[test]
+fn entrance_suggestions_use_the_final_shoulder_and_do_not_occupy_a_one_wide_lane() {
+    for width in [3, 1] {
+        let mut e = open(ground());
+        let mut op = street(0, 0, None, vec![]);
+        op["op"]["street"]["entrances"] = json!(true);
+        op["op"]["street"]["width"] = json!(width);
+        let old = e.export(e.token()).unwrap();
+        let pending = run(&mut e, op.clone());
+        let summary = &pending["district"]["street"];
+        assert_eq!(summary["access"].as_array().unwrap().len(), 2);
+        for i in 0..2 {
+            let entry = &summary["access"][i];
+            let shop = &summary["shops"][i];
+            let [x, y, z]: Point = serde_json::from_value(shop["door"].clone()).unwrap();
+            let [dx, dz]: [i32; 2] = serde_json::from_value(shop["toward"].clone()).unwrap();
+            assert_eq!(entry["group"], shop["group"]);
+            assert_eq!(entry["at"], json!([x + dx, y, z + dz]));
+            assert_eq!(entry["rise"], 1);
+            assert_eq!(entry["stair"], width == 3);
+        }
+        run(&mut e, json!({"action":"cancel"}));
+        assert_eq!(old, e.export(e.token()).unwrap());
+        let done = apply(&mut e, op);
+        let count = done["district"]["writes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["block"] == "minecraft:stone_brick_stairs")
+            .count();
+        assert_eq!(count, if width == 3 { 2 } else { 0 });
+        let undone = run(&mut e, json!({"action":"undo"}));
+        assert_eq!(undone["worldProject"]["changed"], json!([]));
+    }
+}
+#[test]
 fn a_locked_store_and_its_door_can_never_move_with_a_hill() {
     let mut e = open(ground());
     let old = apply(&mut e, street(0, 0, None, vec![]));

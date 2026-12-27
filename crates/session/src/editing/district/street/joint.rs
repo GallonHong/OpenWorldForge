@@ -74,6 +74,7 @@ impl Editor {
                     s.anchors.clone()
                 },
                 preserve_trees: s.preserve_trees,
+                entrances: s.entrances,
                 lamp_spacing: s.lamp_spacing,
                 refit: true,
                 shops: s.shops.iter().map(|s| s.kind).collect(),

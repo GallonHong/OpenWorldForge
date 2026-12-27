@@ -38,6 +38,8 @@ pub enum Kind {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
+    #[serde(default)]
+    entrances: bool,
     zone: Option<zone::Zone>,
     #[serde(default)]
     refit: bool,
@@ -74,6 +76,10 @@ pub struct Shop {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Summary {
+    #[serde(default)]
+    entrances: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    access: Vec<shops::Access>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     joint: Option<joint::Counts>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -456,6 +462,15 @@ pub(super) fn plan(
         &src.ground,
         preset,
     )?;
+    let access = shops::entrances(
+        &stores,
+        &mut generated,
+        &center,
+        &facts,
+        &src.ground,
+        request.entrances,
+        joint.as_ref().map(|(_, positions)| positions.as_slice()),
+    )?;
     for &p in generated.keys() {
         if !prior.contains(&p) {
             trace.assign(p, Node::BridgeTransition);
@@ -495,6 +510,8 @@ pub(super) fn plan(
                 .is_none_or(|d| d > 8)
     });
     let mut summary = Summary {
+        entrances: request.entrances || access.iter().any(|v| v.stair),
+        access,
         joint: joint
             .as_ref()
             .map(|(_, writes)| joint::counts(&e.history, id, &path, writes.len())),

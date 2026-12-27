@@ -115,6 +115,8 @@ pnpm exec tsc --noEmit --pretty false
 
 ## W10a 单街与山体联合预览
 
+后续门前踏步补测令 `editor_street` 增至 22 项，全部通过。三格宽街道的两家店都能在路肩布置踏步，单格路保持中心净宽。移动受影响店铺时保留原门头方块，核对搬迁与门前踏步随山形改变，一次撤销同时恢复所有格。
+
 使用 `cargo test --locked -p owf-session --test editor_landscape --test editor_street --test editor_groups --test terrain_contract --test terrain_handoff`。本轮分别通过 18、20、6、7、3 项。新用例将山移回已建设的街道，比较读回反馈、取消前后的工程字节和重开后的联合撤销重做。一次提交后旧峰与新峰两处路面高程互换，再把路移走，两处恢复到新的山体基底。另测重叠两条道路、后改金块路面、锁定的店铺和门口均不能自动覆盖。
 
 桌面 helper 新增 r14 至 r17，画山跨越一条现有街道，希望看到一次联合预览，提交后仅需一次撤销，原街道仍可编辑。这一段待桌面集成复跑。当前不自动替换手绘路面或跨水桥梁。

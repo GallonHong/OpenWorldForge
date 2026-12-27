@@ -20,6 +20,7 @@ pub use trees::{Sapling, TreeAsset};
 mod guards;
 mod support;
 pub use areas::Area;
+pub(super) use support::uphill_stair;
 
 const MAX_OBJECTS: usize = 128;
 const MAX_LAYERS: usize = 256;

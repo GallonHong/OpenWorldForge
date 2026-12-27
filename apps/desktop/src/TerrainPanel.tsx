@@ -32,6 +32,7 @@ import './terrain.css';
 import { TerrainPanelAreas, type AreaPanelInput } from './TerrainPanelAreas';
 import { StreetTools } from './world-planning/terrain-tools/StreetTools';
 import { RidgeTools } from './world-planning/terrain-tools/RidgeTools';
+import { JointNote } from './world-planning/terrain-tools/JointNote';
 
 interface ParamDraft {
   startX: string;
@@ -320,14 +321,7 @@ export function TerrainPanel({
           </div>
         </div>
       )}
-      {!!pending&&data?.edit?.district?.street?.joint&&(
-        <div role="status" className="terrain-hint" aria-label="山路联动预览">
-          <strong>山体与街道 {data.edit.district.street.id} 一起核对</strong>
-          <p>调坡 {data.edit.district.street.joint.regraded} 格 · 新路线 {data.edit.district.street.joint.rerouted} 格 · 接驳 {data.edit.district.street.connectors} 格</p>
-          {data.edit.district.street.shops.map(s=><p key={s.group}>组 {s.group} · {s.locked?'锁定原址':s.previous&&s.previous.join()!==s.door.join()?s.previous.join(' / ')+' → '+s.door.join(' / '):'保留原址'}</p>)}
-          <p>应用或撤销时山体、道路和店铺一起变化。取消会保留原方案。</p>
-        </div>
-      )}
+      {!!pending && <JointNote street={data?.edit?.district?.street} />}
 
       {!error&&conflict?.startsWith('圈地预览 · ') ? <p role="status" className="terrain-hint">{conflict}</p>:(error || (!pending&&conflict)) && (
         <div className="terrain-error" role="alert">

@@ -32,6 +32,7 @@ export interface ShopTemplate {
   blocks: [number, number, number, number][];
 }
 export interface StreetRequest {
+  entrances?: boolean;
   zone?: StreetZone;
   refit?: boolean;
   preserveTrees?: boolean;
@@ -55,6 +56,8 @@ export interface StreetShop {
   source?: ShopRef;
 }
 export interface StreetReport {
+  entrances?: boolean;
+  access?: { group: number; at: XYZ; rise: number; stair: boolean; note: string }[];
   joint?: { terrainWrites: number; regraded: number; rerouted: number };
   zone?: StreetZone;
   preserveTrees?: boolean;
@@ -120,6 +123,20 @@ export function validDistrict(r: DistrictReport) {
           s.zone.outline.length > 256 ||
           !s.zone.outline.every(xz))) ||
       (s.preserveTrees !== undefined && typeof s.preserveTrees !== 'boolean') ||
+      (s.entrances !== undefined && typeof s.entrances !== 'boolean') ||
+      (s.access !== undefined &&
+        (!Array.isArray(s.access) ||
+          s.access.length > 4 ||
+          !s.access.every(
+            (a) =>
+              a &&
+              Number.isSafeInteger(a.group) &&
+              point(a.at) &&
+              [-1, 0, 1].includes(a.rise) &&
+              typeof a.stair === 'boolean' &&
+              typeof a.note === 'string' &&
+              a.note.length <= 128,
+          ))) ||
       (s.joint !== undefined &&
         (!s.joint ||
           ![s.joint.terrainWrites, s.joint.regraded, s.joint.rerouted].every(

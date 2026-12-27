@@ -73,6 +73,7 @@ function Controls({
     actual
       ? {
           id: actual.id,
+          entrances: actual.entrances,
           width: actual.width,
           lampSpacing: actual.lampSpacing,
           path: actual.zone?.outline ?? actual.anchors,
@@ -417,6 +418,17 @@ function Controls({
             ))}
           </div>
         )}
+        {java && draft.shops.length > 0 && (
+          <label className="terrain-hint">
+            <input
+              type="checkbox"
+              checked={!!draft.entrances}
+              disabled={disabled}
+              onChange={(e) => setDraft({ ...draft, entrances: e.target.checked })}
+            />
+            预览门前踏步
+          </label>
+        )}
         <ul className="terrain-list">
           {draft.shops.map((k, i) => {
             const shop = old?.shops[i];
@@ -485,6 +497,11 @@ function Controls({
             鱼市附近八格内未找到可靠水岸。保留沿街鱼摊，不建设水岸设施。
           </p>
         )}
+        {actual?.access?.map((a) => (
+          <p key={a.group} className="terrain-hint">
+            组 {a.group} · {a.note} · {a.at.join(' / ')}
+          </p>
+        ))}
         {old && (
           <button
             className="terrain-mini-btn"

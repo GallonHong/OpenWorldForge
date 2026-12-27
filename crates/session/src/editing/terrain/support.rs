@@ -6,6 +6,31 @@ use owf_world::tools::line;
 
 type Xz = [i32; 2];
 
+pub(in crate::editing) fn uphill_stair(
+    current: &Volume,
+    [dx, dz]: Xz,
+) -> Result<crate::block_eligibility::Material> {
+    let (face, dir) = match (dx, dz) {
+        (1, 0) => ("east", 0),
+        (-1, 0) => ("west", 1),
+        (0, 1) => ("south", 2),
+        (0, -1) => ("north", 3),
+        _ => return Err("台阶朝向必须沿主轴"),
+    };
+    let bedrock = matches!(current.source, "bedrock" | "project_bedrock");
+    let platform = if bedrock { "bedrock" } else { "java" };
+    let mut stair =
+        default_material(platform, "minecraft:stone_brick_stairs").ok_or("当前版本无石砖楼梯")?;
+    if bedrock {
+        stair
+            .properties
+            .insert("weirdo_direction".into(), dir.into());
+    } else {
+        stair.properties.insert("facing".into(), face.into());
+    }
+    Ok(stair)
+}
+
 fn reject([x, z]: Xz, problem: &str) -> TerrainPlanResult {
     TerrainPlanResult::Conflict(format!("X {x} Z {z} · {problem}。原坡面已保留"))
 }
@@ -49,23 +74,9 @@ pub(super) fn preview(
     }
     let dx = (to[0] - from[0]).signum();
     let dz = (to[1] - from[1]).signum();
-    let (face, dir) = match (dx, dz) {
-        (1, 0) => ("east", 0),
-        (-1, 0) => ("west", 1),
-        (0, 1) => ("south", 2),
-        _ => ("north", 3),
-    };
+    let stair = uphill_stair(current, [dx, dz])?;
     let bedrock = matches!(current.source, "bedrock" | "project_bedrock");
     let platform = if bedrock { "bedrock" } else { "java" };
-    let mut stair =
-        default_material(platform, "minecraft:stone_brick_stairs").ok_or("当前版本无石砖楼梯")?;
-    if bedrock {
-        stair
-            .properties
-            .insert("weirdo_direction".into(), dir.into());
-    } else {
-        stair.properties.insert("facing".into(), face.into());
-    }
     let wall = default_material(
         platform,
         if bedrock {

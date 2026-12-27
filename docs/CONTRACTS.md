@@ -2,6 +2,8 @@
 
 ## 当前工程的地形与街道联动
 
+- `op.street.entrances` 为可选布尔值。启用时按门前实际路肩和门槛逐家检查，山路联动会自动检查受影响或搬迁的店铺。返回 `district.street.access`，各项 `{group,at,rise,stair,note}` 描述组号、候选踏步位置、高差、是否建议建造和说明。只有宽路侧面的已核对铺装、直线落脚点和两格净空满足时才补一级朝向门槛的石砖楼梯。楼梯与主候选同时应用、取消和撤销。
+
 - `terrain_feedback(token,op)` 与 `street_feedback(token,op)` 只读当前编辑会话，返回 `columns` 数组及可选 `warning`。每项为世界坐标 `[x,z,旧高,新高]`，联动与道路候选按格显示填挖位置，最多抽取 4096 项。遇到待应用候选或过期令牌拒绝，结果不能直接写入。
 - `voxel_edit` 的 `action:"district"` 可带 `op.street.zone={layout:"block"|"market",outline:[[x,z],…]}`，此时 `path` 传空数组。未指定区域时沿用 2 至 16 点路径。可选 `preserveTrees` 禁止自动清出林地，`refit` 明确允许按当前地表重选线路。只换铺装或灯距时禁止自动改线。返回的 `district.street.nodes` 是本次六个注册节点的读写统计，`enclosed` 只计算实际围合、有临街面的可建地块。
 - 山脊增改或移动、山地区域调整若触及单条可调整的程序街道，先恢复临时基底，再合并当前地形、铺装、商铺与植被。只读反馈与正式预览使用同一求解过程。返回的 `district.street.joint` 包含 `terrainWrites`、`regraded` 和 `rerouted`，依次为路面覆盖前地形写入数量、原中心线同列改标高数量和新增中心线列数。以 `district.writes` 作为最终唯一写入集，路面和铺位由 `street` 持有，外围地形和恢复格标作 `landmass`，合计最多 8192 格。
