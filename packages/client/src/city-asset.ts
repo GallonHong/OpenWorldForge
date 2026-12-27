@@ -1,6 +1,7 @@
 import type { AssetLibraryStore, LibraryVersionRef } from './library';
 import { decodeSchematic } from './archivox';
-import { cityState, isCityAsset, type CityAsset } from './city-plan';
+import { cityState, isCityAsset, isCityPlan, type CityAsset, type CityPlan } from './city-plan';
+import { isCityAssetMeta, type CityAssetMeta } from './city-asset-meta';
 
 // Resolve the requested revision exactly once for a reproducible city draft. Never fall back to latest.
 export async function readCityAsset(
@@ -89,4 +90,47 @@ export async function readCityAsset(
   };
   if (!isCityAsset(result)) throw Error('商铺版号、方块、尺寸或入口超出城市规划范围。');
   return result;
+}
+
+export * from './city-asset-meta';
+export * from './city-replacement';
+
+export * from './city-replacement-sample';
+
+// The metadata belongs to a specific bound version. Replacing it can affect
+// all its users, never silently change a locked neighbour's entrance data.
+export function bindJointAsset(
+  city: CityPlan,
+  objectId: string,
+  asset: CityAsset,
+  meta: CityAssetMeta,
+): CityPlan {
+  const spec = city.joint;
+  const program = spec?.program.find((p) => p.id === objectId);
+  if (!spec || !program || program.locked || program.state === 'removed')
+    throw Error('请先选择未锁定、未移除的建筑');
+  if (!isCityAssetMeta(meta, asset))
+    throw Error('版本或门槛无效，请核对入口是否在外沿，宽度内是否均有支撑');
+  if (meta.use !== 'unknown' && program.use !== 'unknown' && meta.use !== program.use)
+    throw Error('素材用途与当前建筑不同，请先核对用途');
+  const same = (item: { assetId?: string; version?: number }) =>
+    item.assetId === asset.id && item.version === asset.version;
+  const existing = city.assets.find((a) => a.id === asset.id && a.version === asset.version);
+  if (existing && JSON.stringify(existing) !== JSON.stringify(asset))
+    throw Error('同一素材版本的原件已变化，请重新绑定');
+  const old = spec.assets?.find(same);
+  if (JSON.stringify(old) !== JSON.stringify(meta) && spec.program.some((p) => p.locked && same(p)))
+    throw Error('同一素材还用于锁定的建筑，请先另建版本');
+  const next = structuredClone(city);
+  const joint = next.joint!;
+  if (!existing) next.assets.push(structuredClone(asset));
+  joint.assets = [...(joint.assets ?? []).filter((m) => !same(m)), structuredClone(meta)];
+  const p = joint.program.find((p) => p.id === objectId)!;
+  p.assetId = asset.id;
+  p.version = asset.version;
+  delete joint.selected;
+  delete joint.approvals;
+  if (!isCityPlan(next) || next.assets.reduce((sum, a) => sum + a.blocks.length, 0) > 65536)
+    throw Error('草稿或素材绑定超出限制，最多 8 个素材，共 65,536 格');
+  return next;
 }

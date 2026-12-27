@@ -1,0 +1,61 @@
+.joint-asset-review {
+  min-width: 0;
+  font-size: var(--ui-small);
+  color: var(--ui-text);
+  padding: 6px 0;
+}
+.joint-asset-review summary {
+  cursor: pointer;
+  line-height: 2;
+}
+.joint-asset-review fieldset,
+.joint-asset-review .replacement-trial {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  padding: 7px;
+  border: 1px solid var(--ui-edge);
+  border-radius: var(--ui-radius);
+}
+.joint-asset-review fieldset > div,
+.joint-asset-review label {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.joint-asset-review label {
+  flex: 1;
+  white-space: nowrap;
+}
+.joint-asset-review input,
+.joint-asset-review select {
+  min-width: 0;
+  width: 52px;
+  flex: 1;
+}
+.joint-asset-review :is(input, select, button) {
+  background: var(--ui-field);
+  color: var(--ui-text);
+  border: 1px solid var(--ui-edge);
+  border-radius: var(--ui-radius);
+  min-height: var(--ui-row);
+  padding: 2px 5px;
+  font: inherit;
+}
+.joint-asset-review button:enabled:hover {
+  border-color: var(--ui-focus);
+  cursor: pointer;
+}
+.joint-asset-review :disabled {
+  opacity: 0.55;
+}
+.joint-asset-review small {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--ui-muted);
+  line-height: 1.55;
+  font: inherit;
+}
