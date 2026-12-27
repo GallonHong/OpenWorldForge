@@ -3,6 +3,7 @@
 use super::*;
 use owf_world::roads::{Alignment, Section, Strip, Transition};
 
+#[derive(Clone)]
 pub(super) struct Deck {
     pub y: i32,
     pub walk: bool,

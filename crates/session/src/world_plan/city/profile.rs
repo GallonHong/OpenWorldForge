@@ -9,7 +9,7 @@ const LIMIT: i32 = 4 * SCALE;
 type Heights = BTreeMap<Point, i32>;
 type Deck = BTreeMap<Point, bridge::Deck>;
 
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Grade {
     relief: i32,

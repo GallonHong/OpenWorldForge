@@ -20,6 +20,56 @@ struct State {
     ticket: u64,
     pages: Arc<[Page]>,
     fits: city::FitCache,
+    // At most one immutable, successfully validated, pre-ecology joint city.
+    joint: Option<Arc<JointResult>>,
+    #[cfg(test)]
+    city_hits: usize,
+}
+
+// Keep this separate from Page. Reusing an asphalt-covered page as source
+// terrain would permanently erase the old surface when the street moves.
+#[derive(PartialEq, Eq)]
+struct JointInputs {
+    city: Vec<u8>,
+    seed: u32,
+    areas: Vec<Compiled>,
+    protected: Vec<bool>,
+}
+struct JointResult {
+    inputs: JointInputs,
+    report: city::Report,
+    columns: Box<[LandscapeColumn]>,
+}
+impl JointInputs {
+    fn new(
+        city: &city::City,
+        seed: u32,
+        areas: &[Compiled],
+        nature: &Option<nature::Prepared>,
+        stop: &Stop,
+    ) -> Result<Self, String> {
+        let city = serde_json::to_vec(city).map_err(|e| e.to_string())?;
+        let mut protected = Vec::with_capacity(SIDE * SIDE);
+        if nature.is_some() {
+            for z in 0..SIDE {
+                if stop.stopped() {
+                    return Err(CANCELLED.into());
+                }
+                for x in 0..SIDE {
+                    protected.push(nature::protected(
+                        nature,
+                        [ORIGIN[0] + x as i32, ORIGIN[1] + z as i32],
+                    ));
+                }
+            }
+        }
+        Ok(Self {
+            city,
+            seed,
+            areas: areas.to_vec(),
+            protected,
+        })
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -158,18 +208,28 @@ impl PlanCache {
         self.0.lock().unwrap().fits.hits
     }
 
+    #[cfg(test)]
+    pub(super) fn joint_hits(&self) -> usize {
+        self.0.lock().unwrap().city_hits
+    }
+
     pub(super) fn solve(&self, mut doc: Document, stop: &Stop) -> Result<Solution, String> {
         let seed = doc.seed;
         let nature = nature::prepare(&mut doc)?;
         let city = doc.city.take();
         let (areas, diagnostics) = compile(doc, stop)?;
-        let (ticket, previous, mut fits) = {
+        let (ticket, previous, mut fits, cached) = {
             let mut state = self.0.lock().map_err(|_| UNAVAILABLE)?;
             if stop.stopped() {
                 return Err(CANCELLED.into());
             }
             state.ticket = state.ticket.wrapping_add(1);
-            (state.ticket, state.pages.clone(), state.fits.clone())
+            (
+                state.ticket,
+                state.pages.clone(),
+                state.fits.clone(),
+                state.joint.clone(),
+            )
         };
         let mut next = Vec::with_capacity(COUNT * COUNT);
         let mut cells = vec![LandscapeColumn::default(); SIDE * SIDE];
@@ -206,19 +266,47 @@ impl PlanCache {
             .transpose()?
             .flatten();
         let reference_cells = prior.as_ref().map(|_| cells.clone());
-        let mut city = city
-            .map(|cfg| {
-                city::plan(
-                    cfg,
-                    seed,
-                    &areas,
-                    &mut cells,
-                    |at| nature::protected(&nature, at),
-                    &mut fits,
-                    stop,
-                )
-            })
+        // A local edit always verifies its predecessor and both realized
+        // volumes below. Reuse only an exact, unmodified whole-city request.
+        let key = city
+            .as_ref()
+            .filter(|c| c.is_joint() && prior.is_none())
+            .map(|c| JointInputs::new(c, seed, &areas, &nature, stop))
             .transpose()?;
+        let hit = cached.filter(|cached| key.as_ref() == Some(&cached.inputs));
+        #[cfg(test)]
+        let reused = hit.is_some();
+        let (mut city, joint) = if let Some(hit) = hit {
+            cells.copy_from_slice(&hit.columns);
+            (Some(hit.report.clone()), Some(hit))
+        } else {
+            let report = city
+                .map(|cfg| {
+                    city::plan(
+                        cfg,
+                        seed,
+                        &areas,
+                        &mut cells,
+                        |at| nature::protected(&nature, at),
+                        &mut fits,
+                        stop,
+                    )
+                })
+                .transpose()?;
+            let saved = match (key, report.as_ref()) {
+                (Some(inputs), Some(result))
+                    if result.valid && !city::local::pending(result) && !stop.stopped() =>
+                {
+                    Some(Arc::new(JointResult {
+                        inputs,
+                        report: result.clone(),
+                        columns: cells.clone().into_boxed_slice(),
+                    }))
+                }
+                _ => None,
+            };
+            (report, saved)
+        };
         let setup = nature;
         let nature = nature::compose(setup.as_ref(), &mut cells, stop)?;
         stats.painted = cells.iter().filter(|c| c.material.is_some()).count();
@@ -269,6 +357,13 @@ impl PlanCache {
             return Err(CANCELLED.into());
         }
         state.pages = next.into();
+        // A cancelled or superseded call never gets here. Keep no failed
+        // result, and do not put resolved vegetation into the pristine cache.
+        state.joint = joint;
+        #[cfg(test)]
+        if reused {
+            state.city_hits += 1;
+        }
         match &city {
             Some(c) if c.valid => state.fits = fits,
             None => state.fits = Default::default(),

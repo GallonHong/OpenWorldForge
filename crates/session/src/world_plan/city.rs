@@ -115,7 +115,7 @@ struct Stroke {
     #[serde(default)]
     bridge: bool,
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Street {
     id: String,
     manual: bool,
@@ -129,7 +129,7 @@ struct Street {
     grade: Option<profile::Grade>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Place {
     kind: &'static str,
@@ -138,7 +138,7 @@ struct Place {
     #[serde(skip_serializing_if = "Option::is_none")]
     lot_id: Option<String>,
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Lot {
     id: String,
@@ -151,7 +151,7 @@ struct Lot {
     #[serde(skip)]
     terraced: bool,
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Building {
     lot_id: String,
@@ -163,14 +163,14 @@ struct Building {
     entrance: Pos,
     path: Vec<Pos>,
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Issue {
     code: &'static str,
     message: String,
     at: Option<Point>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Report {
     #[serde(skip)]
@@ -190,6 +190,12 @@ pub(super) struct Report {
     deck: BTreeMap<Point, bridge::Deck>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     places: Vec<Place>,
+}
+
+impl City {
+    pub(super) fn is_joint(&self) -> bool {
+        self.joint.is_some()
+    }
 }
 
 fn index([x, z]: Point) -> Option<usize> {

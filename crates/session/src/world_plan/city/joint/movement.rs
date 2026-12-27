@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Proof {
     pub floors: BTreeMap<Pos, Tag>,
     pub endpoints: BTreeMap<String, (Pos, Pos)>,

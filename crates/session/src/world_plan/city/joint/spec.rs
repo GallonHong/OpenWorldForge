@@ -319,7 +319,7 @@ pub(super) struct Metrics {
     pub protected_changes: u32,
     pub unrelated_changes: u32,
 }
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Alternative {
     pub id: String,
@@ -378,7 +378,7 @@ pub(super) struct Route {
     pub climb: u32,
     pub demand: u32,
 }
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone)]
 pub(super) struct RelationCheck {
     pub id: String,
     pub status: &'static str,
@@ -386,27 +386,27 @@ pub(super) struct RelationCheck {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<Pos>,
 }
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone)]
 pub(super) struct Affected {
     pub id: String,
     pub effect: &'static str,
     pub bounds: [Pos; 2],
 }
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone)]
 pub(super) struct Change {
     pub at: Pos,
     pub before: String,
     pub after: String,
     pub owner: String,
 }
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone)]
 pub(super) struct Requirement {
     pub id: String,
     pub digest: String,
     pub reason: String,
     pub cells: Vec<Pos>,
 }
-#[derive(Serialize, Default, Debug)]
+#[derive(Serialize, Default, Debug, Clone)]
 pub(in crate::world_plan::city) struct Review {
     #[serde(skip)]
     pub(super) proof: Proof,

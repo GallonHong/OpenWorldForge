@@ -72,6 +72,7 @@ struct Area {
     graph: Option<Graph>,
 }
 
+#[derive(Clone, Eq, PartialEq)]
 struct Compiled {
     id: u32,
     region: Arc<Region>,

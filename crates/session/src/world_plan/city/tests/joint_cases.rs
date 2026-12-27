@@ -196,6 +196,53 @@ fn fixture(sealed: bool) -> Value {
     d
 }
 #[test]
+fn only_an_exact_valid_request_reuses_the_last_joint_layout() {
+    let cache = PlanCache::default();
+    let stop = Stop::default();
+    let get = |v: &Value| {
+        let out = cache.map(doc(v), &stop).unwrap();
+        serde_json::to_value(out).unwrap()["city"].clone()
+    };
+    let base = sample();
+    let original = get(&base);
+    assert_eq!(cache.joint_hits(), 0);
+    assert_eq!(get(&base), original);
+    assert_eq!(cache.joint_hits(), 1);
+    cache.blueprint(doc(&base), &stop).unwrap();
+    assert_eq!(cache.joint_hits(), 2);
+    let mut changed = base.clone();
+    changed["city"]["joint"]["protected"] = json!([[[52, 63, 53], [54, 75, 54]]]);
+    let shifted = get(&changed);
+    assert_ne!(shifted["joint"]["digest"], original["joint"]["digest"]);
+    assert_eq!(cache.joint_hits(), 2);
+    assert_eq!(get(&base), original);
+    assert_eq!(cache.joint_hits(), 2, "only the last city can be resident");
+    let mut new_seed = base.clone();
+    new_seed["seed"] = json!(1899);
+    assert_eq!(get(&new_seed), compute(&new_seed).unwrap());
+    let cancelled = Stop::default();
+    cancelled.cancel();
+    assert!(cache.map(doc(&base), &cancelled).is_err());
+    assert_eq!(get(&new_seed), compute(&new_seed).unwrap());
+    assert_eq!(cache.joint_hits(), 3);
+    let opened = fixture(false);
+    assert_eq!(get(&opened), city(&opened));
+    let blocked = fixture(true);
+    for _ in 0..2 {
+        let approval = get(&blocked);
+        assert_eq!(
+            approval["joint"]["approvals"][0]["cells"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(cache.blueprint(doc(&blocked), &stop).is_err());
+    }
+    assert_eq!(cache.joint_hits(), 3, "approval gates must be reevaluated");
+}
+
+#[test]
 fn sealed_market_needs_fresh_approval_before_real_export() {
     let original = fixture(true);
     let result = city(&original);
